@@ -25,6 +25,12 @@ export interface AccountProfile {
   active: boolean;
 }
 
+export interface AccountAuthStatus {
+  logged_in: boolean;
+  method: string;
+  detail: string;
+}
+
 export interface HandoffConfig {
   workspaces: string[];
   accounts: AccountProfile[];
@@ -36,12 +42,25 @@ export interface HandoffConfig {
 
 export interface AgentStreamEvent {
   session_id: string;
-  kind: "text" | "thought" | "tool" | "usage" | "error" | "auth_error" | "done" | "status";
+  kind:
+    | "text"
+    | "thought"
+    | "tool"
+    | "usage"
+    | "error"
+    | "auth_error"
+    | "done"
+    | "status"
+    | "session";
   content: string;
   tool_name?: string | null;
   input_tokens?: number | null;
   output_tokens?: number | null;
+  cached_tokens?: number | null;
+  thinking_tokens?: number | null;
+  usage_is_cumulative?: boolean | null;
   duration_ms?: number | null;
+  provider_session_id?: string | null;
 }
 
 export interface ChatMessage {
@@ -59,6 +78,8 @@ export interface ChatMessage {
   effort?: EffortLevel;
   inputTokens?: number;
   outputTokens?: number;
+  cachedTokens?: number;
+  thinkingTokens?: number;
   durationMs?: number;
   startedAt?: number;
 }
@@ -69,10 +90,18 @@ export interface QueuedPrompt {
   attachments: string[];
 }
 
+export interface FileEntry {
+  name: string;
+  path: string;
+  is_dir: boolean;
+  size: number;
+}
+
 export interface AgentSession {
   id: string;
   title: string;
   provider: ProviderId;
+  providerSessionId?: string | null;
   model: string;
   effort: EffortLevel;
   permission: PermissionMode;
@@ -84,6 +113,8 @@ export interface AgentSession {
   queue: QueuedPrompt[];
   inputTokens: number;
   outputTokens: number;
+  cachedTokens?: number;
+  thinkingTokens?: number;
   lastDurationMs: number;
   createdAt: number;
   updatedAt?: number;

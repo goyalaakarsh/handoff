@@ -1,8 +1,28 @@
-import React, { useState } from "react";
-import { ArrowLeft, CheckCircle2, Copy, Download, FolderSearch, LogIn, Plus, RefreshCw, Trash2, XCircle } from "lucide-react";
+import React, { useCallback, useEffect, useState } from "react";
+import {
+  ArrowLeft,
+  CheckCircle2,
+  Copy,
+  Download,
+  FolderOpen,
+  FolderSearch,
+  Loader2,
+  LogIn,
+  Plus,
+  RefreshCw,
+  ShieldCheck,
+  Trash2,
+  XCircle,
+} from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
 import { CustomSelect } from "./CustomSelect";
-import type { AccountProfile, AgentStatus, HandoffConfig, ProviderId } from "../types";
+import type {
+  AccountAuthStatus,
+  AccountProfile,
+  AgentStatus,
+  HandoffConfig,
+  ProviderId,
+} from "../types";
 
 interface Props {
   agents: AgentStatus[];
@@ -12,6 +32,13 @@ interface Props {
   onClose: () => void;
   notify: (msg: string) => void;
 }
+
+const ENV_HINT: Record<ProviderId, string> = {
+  claude: "CLAUDE_CONFIG_DIR",
+  codex: "CODEX_HOME",
+  opencode: "XDG_CONFIG_HOME + XDG_DATA_HOME + OPENCODE_CONFIG_DIR",
+  agy: "HOME + USERPROFILE",
+};
 
 export const AccountsView: React.FC<Props> = ({
   agents,
@@ -26,6 +53,36 @@ export const AccountsView: React.FC<Props> = ({
   const [newEmail, setNewEmail] = useState("");
   const [newPlan, setNewPlan] = useState("");
   const [newDir, setNewDir] = useState("");
+  const [authMap, setAuthMap] = useState<Record<string, AccountAuthStatus>>({});
+  const [checkingIds, setCheckingIds] = useState<Record<string, boolean>>({});
+
+  const checkOne = useCallback(async (acc: AccountProfile) => {
+    setCheckingIds((p) => ({ ...p, [acc.id]: true }));
+    try {
+      const res = await invoke<AccountAuthStatus>("check_account_auth", {
+        provider: acc.provider,
+        configDir: acc.config_dir || null,
+      });
+      setAuthMap((p) => ({ ...p, [acc.id]: res }));
+    } catch (e) {
+      setAuthMap((p) => ({
+        ...p,
+        [acc.id]: { logged_in: false, method: "error", detail: String(e) },
+      }));
+    } finally {
+      setCheckingIds((p) => ({ ...p, [acc.id]: false }));
+    }
+  }, []);
+
+  const checkAll = useCallback(() => {
+    for (const acc of cfg.accounts) {
+      checkOne(acc);
+    }
+  }, [cfg.accounts, checkOne]);
+
+  useEffect(() => {
+    checkAll();
+  }, [cfg.accounts.length]);
 
   const addAccount = () => {
     if (!newLabel.trim()) return;
@@ -49,7 +106,7 @@ export const AccountsView: React.FC<Props> = ({
   return (
     <div className="fixed inset-x-0 top-[48px] bottom-[24px] z-40 flex flex-col overflow-y-auto bg-zinc-950 p-6 text-xs">
       <div className="mx-auto w-full max-w-5xl space-y-6">
-        <div className="flex items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
             <button
               onClick={onClose}
@@ -58,18 +115,29 @@ export const AccountsView: React.FC<Props> = ({
               <ArrowLeft size={13} /> Back
             </button>
             <div>
-              <h2 className="text-base font-semibold text-zinc-100">Agents, Accounts & Usage</h2>
+              <h2 className="text-base font-semibold text-zinc-100">Agents, Accounts & Auth</h2>
               <p className="mt-0.5 text-[11.5px] text-zinc-400">
-                Detect local CLIs, manage isolated multi-account profiles per provider, and inspect protocol capabilities.
+                Detect local CLIs, verify live sign-in status, and run isolated personal & work accounts in parallel.
               </p>
             </div>
           </div>
-          <button
-            onClick={onRedetect}
-            className="flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-[11.5px] font-medium text-zinc-200 hover:bg-zinc-800"
-          >
-            <RefreshCw size={12} /> Re-detect CLIs
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              onClick={() => {
+                checkAll();
+                notify("Checking account auth status…");
+              }}
+              className="flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-[11.5px] font-medium text-zinc-200 hover:bg-zinc-800"
+            >
+              <ShieldCheck size={12} /> Check Auth
+            </button>
+            <button
+              onClick={onRedetect}
+              className="flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-[11.5px] font-medium text-zinc-200 hover:bg-zinc-800"
+            >
+              <RefreshCw size={12} /> Re-detect CLIs
+            </button>
+          </div>
         </div>
 
         {/* Detected Agent CLIs */}
@@ -77,7 +145,7 @@ export const AccountsView: React.FC<Props> = ({
           {agents.map((a) => (
             <div
               key={a.id}
-              className="rounded-xl border border-zinc-800 bg-zinc-900/50 p-4 space-y-2.5"
+              className="space-y-2.5 rounded-xl border border-zinc-800 bg-zinc-900/50 p-4"
             >
               <div className="flex items-start justify-between gap-2">
                 <div>
@@ -109,7 +177,7 @@ export const AccountsView: React.FC<Props> = ({
                   </span>
                   <button
                     onClick={() =>
-                      invoke("launch_login", { provider: a.id })
+                      invoke("launch_login", { provider: a.id, configDir: null })
                         .then(() => notify(`Opened ${a.name} login terminal`))
                         .catch((e) => notify(String(e)))
                     }
@@ -169,95 +237,156 @@ export const AccountsView: React.FC<Props> = ({
                   </div>
                 </div>
               )}
+              <div className="text-[10px] text-zinc-500">
+                Isolation env: <code className="font-mono text-zinc-400">{ENV_HINT[a.id]}</code>
+              </div>
             </div>
           ))}
         </div>
 
         {/* Multi-Account Profiles */}
-        <div className="rounded-xl border border-zinc-800 bg-zinc-900/40 p-5 space-y-4">
+        <div className="space-y-4 rounded-xl border border-zinc-800 bg-zinc-900/40 p-5">
           <div>
-            <h3 className="text-sm font-semibold text-zinc-100">Multi-Account Profiles</h3>
+            <h3 className="text-sm font-semibold text-zinc-100">Isolated Multi-Account Profiles</h3>
             <p className="mt-0.5 text-[11px] text-zinc-400">
-              Assign separate config directories (e.g. <code className="font-mono">CLAUDE_CONFIG_DIR</code>, <code className="font-mono">CODEX_HOME</code>, <code className="font-mono">OPENCODE_CONFIG_DIR</code>) to run personal & work subscriptions in parallel.
+              Each profile with a custom folder gets its own isolated login, credentials, and config.
+              OpenCode sets <code className="font-mono">XDG_CONFIG_HOME</code>,{" "}
+              <code className="font-mono">XDG_DATA_HOME</code>, and{" "}
+              <code className="font-mono">OPENCODE_CONFIG_DIR</code> automatically so{" "}
+              <code className="font-mono">auth.json</code> / <code className="font-mono">opencode.db</code> stay completely separated.
             </p>
           </div>
 
           <div className="space-y-2">
-            {cfg.accounts.map((acc) => (
-              <div
-                key={acc.id}
-                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-zinc-800 bg-zinc-950 px-3.5 py-2.5"
-              >
-                <div className="flex min-w-0 items-center gap-2.5">
-                  <span className="rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-[10px] uppercase text-zinc-300">
-                    {acc.provider}
-                  </span>
-                  <span className="font-semibold text-zinc-100">{acc.label}</span>
-                  <span className="text-zinc-400">· {acc.email_or_user}</span>
-                  <span className="rounded bg-zinc-900 px-1.5 py-0.5 text-[10px] text-zinc-400">
-                    {acc.plan}
-                  </span>
-                </div>
-                <div className="flex items-center gap-2">
-                  {acc.config_dir && (
-                    <span className="max-w-[200px] truncate font-mono text-[10px] text-zinc-500">
-                      {acc.config_dir}
+            {cfg.accounts.map((acc) => {
+              const auth = authMap[acc.id];
+              const checking = checkingIds[acc.id];
+              return (
+                <div
+                  key={acc.id}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-zinc-800 bg-zinc-950 px-3.5 py-2.5"
+                >
+                  <div className="flex min-w-0 flex-wrap items-center gap-2">
+                    <span className="rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-[10px] uppercase text-zinc-300">
+                      {acc.provider}
                     </span>
-                  )}
-                  <button
-                    onClick={() =>
-                      onSaveConfig({
-                        ...cfg,
-                        accounts: cfg.accounts.filter((x) => x.id !== acc.id),
-                      })
-                    }
-                    className="rounded p-1 text-zinc-500 hover:bg-zinc-800 hover:text-rose-400"
-                    title="Remove profile"
-                  >
-                    <Trash2 size={12} />
-                  </button>
+                    <span className="font-semibold text-zinc-100">{acc.label}</span>
+                    {checking ? (
+                      <span className="inline-flex items-center gap-1 rounded bg-zinc-900 px-1.5 py-0.5 text-[10px] text-zinc-400">
+                        <Loader2 size={9} className="animate-spin" /> Checking
+                      </span>
+                    ) : auth?.logged_in ? (
+                      <span
+                        className="inline-flex items-center gap-1 rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-400"
+                        title={auth.detail}
+                      >
+                        <CheckCircle2 size={9} /> {auth.detail}
+                      </span>
+                    ) : auth ? (
+                      <span
+                        className="inline-flex items-center gap-1 rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-300"
+                        title={auth.detail}
+                      >
+                        <XCircle size={9} /> {auth.detail}
+                      </span>
+                    ) : null}
+                    <span className="rounded bg-zinc-900 px-1.5 py-0.5 text-[10px] text-zinc-500">
+                      {acc.config_dir ? acc.config_dir : "Default CLI home"}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      onClick={() => checkOne(acc)}
+                      className="rounded-md border border-zinc-800 bg-zinc-900 px-2 py-1 text-[10px] font-medium text-zinc-300 hover:bg-zinc-800 hover:text-zinc-100"
+                      title="Re-check auth status"
+                    >
+                      <RefreshCw size={10} />
+                    </button>
+                    <button
+                      onClick={() =>
+                        invoke("launch_login", {
+                          provider: acc.provider,
+                          configDir: acc.config_dir || null,
+                        })
+                          .then(() => notify(`Opened login terminal for "${acc.label}"`))
+                          .catch((e) => notify(String(e)))
+                      }
+                      className="inline-flex items-center gap-1 rounded-md bg-zinc-800 px-2.5 py-1 text-[10.5px] font-medium text-zinc-100 hover:bg-zinc-700"
+                    >
+                      <LogIn size={10} /> Sign in
+                    </button>
+                    <button
+                      onClick={() =>
+                        onSaveConfig({
+                          ...cfg,
+                          accounts: cfg.accounts.filter((x) => x.id !== acc.id),
+                        })
+                      }
+                      className="rounded p-1 text-zinc-500 hover:bg-zinc-800 hover:text-rose-400"
+                      title="Remove profile"
+                    >
+                      <Trash2 size={12} />
+                    </button>
+                  </div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
 
           {/* Add new isolated account profile */}
-          <div className="grid grid-cols-1 gap-2 border-t border-zinc-800 pt-3 sm:grid-cols-5">
-            <CustomSelect
-              value={newProvider}
-              onChange={(v) => setNewProvider(v as ProviderId)}
-              ariaLabel="Provider"
-              placement="up"
-              className="rounded-md border border-zinc-700 bg-zinc-950"
-              options={[
-                { value: "agy", label: "Antigravity" },
-                { value: "claude", label: "Claude Code" },
-                { value: "codex", label: "Codex CLI" },
-                { value: "opencode", label: "OpenCode" },
-              ]}
-            />
+          <div className="grid grid-cols-1 gap-2 border-t border-zinc-800 pt-3 sm:grid-cols-12">
+            <div className="sm:col-span-2">
+              <CustomSelect
+                value={newProvider}
+                onChange={(v) => setNewProvider(v as ProviderId)}
+                ariaLabel="Provider"
+                placement="up"
+                className="w-full rounded-md border border-zinc-700 bg-zinc-950"
+                options={[
+                  { value: "agy", label: "Antigravity" },
+                  { value: "claude", label: "Claude Code" },
+                  { value: "codex", label: "Codex CLI" },
+                  { value: "opencode", label: "OpenCode" },
+                ]}
+              />
+            </div>
             <input
               value={newLabel}
               onChange={(e) => setNewLabel(e.target.value)}
-              placeholder="Profile label (Work)"
-              className="rounded-md border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-xs outline-none focus:border-accent-500"
+              placeholder="Label (e.g. Work)"
+              className="rounded-md border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-xs outline-none focus:border-accent-500 sm:col-span-2"
             />
             <input
               value={newEmail}
               onChange={(e) => setNewEmail(e.target.value)}
-              placeholder="Email / username"
-              className="rounded-md border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-xs outline-none focus:border-accent-500"
+              placeholder="Email / note"
+              className="rounded-md border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-xs outline-none focus:border-accent-500 sm:col-span-2"
             />
-            <input
-              value={newDir}
-              onChange={(e) => setNewDir(e.target.value)}
-              placeholder="Config dir (optional)"
-              className="rounded-md border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 font-mono text-[11px] outline-none focus:border-accent-500"
-            />
+            <div className="flex gap-1 sm:col-span-4">
+              <input
+                value={newDir}
+                onChange={(e) => setNewDir(e.target.value)}
+                placeholder="Isolated profile folder (optional)"
+                className="min-w-0 flex-1 rounded-md border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 font-mono text-[11px] outline-none focus:border-accent-500"
+              />
+              <button
+                type="button"
+                onClick={async () => {
+                  const picked = await invoke<string | null>("pick_folder", {
+                    title: "Select Isolated Profile Directory",
+                  });
+                  if (picked) setNewDir(picked);
+                }}
+                className="rounded-md border border-zinc-700 bg-zinc-900 px-2 text-zinc-300 hover:bg-zinc-800 hover:text-zinc-100"
+                title="Browse folder"
+              >
+                <FolderOpen size={12} />
+              </button>
+            </div>
             <button
               disabled={!newLabel.trim()}
               onClick={addAccount}
-              className="flex items-center justify-center gap-1 rounded-md bg-accent-600 px-3 py-1.5 font-medium text-white hover:bg-accent-500 disabled:opacity-40"
+              className="flex items-center justify-center gap-1 rounded-md bg-accent-600 px-3 py-1.5 font-medium text-white hover:bg-accent-500 disabled:opacity-40 sm:col-span-2"
             >
               <Plus size={12} /> Add Profile
             </button>

@@ -3,17 +3,12 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import {
   ArrowUp,
-  BookOpen,
   Bot,
-  Brain,
   ChevronRight,
-  Coins,
+  Columns2,
   Copy,
   Download,
   ExternalLink,
-  Folder,
-  FolderGit2,
-  FolderOpen,
   FolderSearch,
   GitBranch,
   Loader2,
@@ -27,27 +22,28 @@ import {
   Pin,
   Plus,
   RefreshCw,
-  Search,
-  Settings,
-  SlidersHorizontal,
   Split,
   Square,
   Sun,
   Terminal,
   Trash2,
-  Users,
-  Wrench,
   X,
 } from "lucide-react";
 import { AccountsView } from "./components/AccountsView";
+import { AttachmentChip } from "./components/AttachmentChip";
 import { CustomSelect } from "./components/CustomSelect";
+import { FileEditorModal } from "./components/FileEditorModal";
 import { GuideView } from "./components/GuideView";
+import { Inspector, type InspectorTab } from "./components/Inspector";
 import {
   formatModelName,
   getModelGroup,
   ManageModelsModal,
 } from "./components/ManageModelsModal";
+import { MarkdownView } from "./components/MarkdownView";
 import { SettingsView } from "./components/SettingsView";
+import { PROVIDER_META, Sidebar } from "./components/Sidebar";
+import { ToolCard } from "./components/ToolCard";
 import { TooltipHost } from "./components/TooltipHost";
 import { getCurrentZoom, resetZoom } from "./zoom";
 import type {
@@ -61,14 +57,6 @@ import type {
 } from "./types";
 
 type OverlayView = "none" | "accounts" | "guide" | "settings";
-type InspectorTab = "files" | "thoughts" | "tools" | "tokens";
-
-const PROVIDER_META: Record<ProviderId, { label: string; dot: string }> = {
-  agy: { label: "Antigravity", dot: "bg-emerald-400" },
-  claude: { label: "Claude Code", dot: "bg-amber-400" },
-  codex: { label: "Codex", dot: "bg-sky-400" },
-  opencode: { label: "OpenCode", dot: "bg-violet-400" },
-};
 
 function makeSession(
   provider: ProviderId,
@@ -83,6 +71,7 @@ function makeSession(
     id: `${provider}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
     title: "New conversation",
     provider,
+    providerSessionId: null,
     model: status?.models[0] ?? "default",
     effort,
     permission,
@@ -103,17 +92,29 @@ function folderLabel(p: string): string {
   return clean.split(/[\\/]/).pop() || clean;
 }
 
-function relativeTime(ts: number): string {
-  const sec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
-  if (sec < 60) return "now";
-  const min = Math.floor(sec / 60);
-  if (min < 60) return `${min}m`;
-  const hr = Math.floor(min / 60);
-  if (hr < 24) return `${hr}h`;
-  return `${Math.floor(hr / 24)}d`;
-}
-
 const SESSIONS_KEY = "ho_sessions_v1";
+const PROVIDER_PREFS_KEY = "ho_provider_prefs_v1";
+
+type ProviderPrefsMap = Partial<
+  Record<
+    ProviderId,
+    {
+      model?: string;
+      effort?: EffortLevel;
+      permission?: PermissionMode;
+      accountId?: string | null;
+    }
+  >
+>;
+
+function loadProviderPrefs(): ProviderPrefsMap {
+  try {
+    const raw = localStorage.getItem(PROVIDER_PREFS_KEY);
+    return raw ? JSON.parse(raw) : {};
+  } catch {
+    return {};
+  }
+}
 
 function loadSavedSessions(): AgentSession[] {
   try {
@@ -132,6 +133,13 @@ function loadSavedSessions(): AgentSession[] {
   }
 }
 
+const STARTER_PROMPTS = [
+  "Summarize this repository’s structure and key entry points",
+  "Review the current uncommitted git diff for bugs or regressions",
+  "Find performance bottlenecks or unused dead code in this project",
+  "Write a concise README section explaining how to build and run",
+];
+
 export default function App() {
   const [cfg, setCfg] = useState<HandoffConfig>({
     workspaces: [],
@@ -148,6 +156,8 @@ export default function App() {
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [inspectorOpen, setInspectorOpen] = useState(false);
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>("files");
+  const [splitMode, setSplitMode] = useState(false);
+  const [secondaryId, setSecondaryId] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
   const [attachments, setAttachments] = useState<string[]>([]);
   const [changedFiles, setChangedFiles] = useState<string[]>([]);
@@ -211,8 +221,13 @@ export default function App() {
   const [tickNow, setTickNow] = useState(() => Date.now());
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
-  const menuRef = useRef<HTMLDivElement | null>(null);
+  const [editingFile, setEditingFile] = useState<string | null>(null);
+  const [redetecting, setRedetecting] = useState(false);
+  const [lastDetectMsg, setLastDetectMsg] = useState<string | null>(null);
+  const [providerPrefs, setProviderPrefs] = useState<ProviderPrefsMap>(() => loadProviderPrefs());
+  const [draggingFiles, setDraggingFiles] = useState(false);
 
+  const menuRef = useRef<HTMLDivElement | null>(null);
   const scrollEndRef = useRef<HTMLDivElement | null>(null);
   const sessionsRef = useRef<AgentSession[]>([]);
   sessionsRef.current = sessions;
@@ -245,42 +260,15 @@ export default function App() {
   useEffect(() => {
     try {
       localStorage.setItem("ho_send_key", sendKey);
-    } catch {
-      /* ignore */
-    }
-  }, [sendKey]);
-
-  useEffect(() => {
-    try {
       localStorage.setItem("ho_queue_behavior", queueBehavior);
-    } catch {
-      /* ignore */
-    }
-  }, [queueBehavior]);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem("ho_hidden_models_v1", JSON.stringify(hiddenModels));
-    } catch {
-      /* ignore */
-    }
-  }, [hiddenModels]);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem("ho_hidden_providers_v1", JSON.stringify(hiddenProviders));
-    } catch {
-      /* ignore */
-    }
-  }, [hiddenProviders]);
-
-  useEffect(() => {
-    try {
       localStorage.setItem("ho_sidebar_mode", sidebarMode);
+      localStorage.setItem("ho_hidden_models_v1", JSON.stringify(hiddenModels));
+      localStorage.setItem("ho_hidden_providers_v1", JSON.stringify(hiddenProviders));
+      localStorage.setItem(PROVIDER_PREFS_KEY, JSON.stringify(providerPrefs));
     } catch {
       /* ignore */
     }
-  }, [sidebarMode]);
+  }, [sendKey, queueBehavior, sidebarMode, hiddenModels, hiddenProviders, providerPrefs]);
 
   const anyRunning = sessions.some((s) => s.status === "running");
   useEffect(() => {
@@ -324,37 +312,50 @@ export default function App() {
     invoke("save_config", { cfg: next }).catch(() => {});
   }, []);
 
-  const redetect = useCallback(() => {
-    invoke<AgentStatus[]>("detect_agents")
-      .then((list) => setAgents(list))
-      .catch(() => {});
-  }, []);
+  const redetect = useCallback(async () => {
+    setRedetecting(true);
+    try {
+      const list = await invoke<AgentStatus[]>("detect_agents");
+      setAgents(list);
+      const ready = list.filter((a) => a.installed).map((a) => a.name);
+      const missing = list.filter((a) => !a.installed).map((a) => a.name);
+      const summary =
+        missing.length > 0
+          ? `Found: ${ready.join(", ") || "none"} · Missing: ${missing.join(", ")}`
+          : `All CLIs ready: ${ready.join(", ")}`;
+      setLastDetectMsg(summary);
+      notify(summary);
+      return list;
+    } catch (e) {
+      const msg = `Re-detect failed: ${String(e)}`;
+      setLastDetectMsg(msg);
+      notify(msg);
+      return [] as AgentStatus[];
+    } finally {
+      setRedetecting(false);
+    }
+  }, [notify]);
 
+  // Frame-1 instant boot: hydrate config + saved sessions first, show window immediately, then detect CLIs off-thread
   useEffect(() => {
     let cancelled = false;
     (async () => {
       try {
-        const [loadedCfg, detected] = await Promise.all([
-          invoke<HandoffConfig>("load_config"),
-          invoke<AgentStatus[]>("detect_agents"),
-        ]);
+        const loadedCfg = await invoke<HandoffConfig>("load_config");
         if (cancelled) return;
         setCfg(loadedCfg);
-        setAgents(detected);
         const saved = loadSavedSessions();
         if (saved.length > 0) {
           setSessions(saved);
           setActiveId(saved[0].id);
         } else {
-          const firstInstalled =
-            detected.find((a) => a.installed)?.id ?? (loadedCfg.default_provider as ProviderId);
+          const prov = (loadedCfg.default_provider as ProviderId) || "claude";
           const initCwd = loadedCfg.workspaces[0] ?? "E:\\Projects";
-          const initAcc =
-            loadedCfg.accounts.find((a) => a.provider === firstInstalled)?.id ?? null;
+          const initAcc = loadedCfg.accounts.find((a) => a.provider === prov)?.id ?? null;
           const s = makeSession(
-            firstInstalled,
+            prov,
             initCwd,
-            detected,
+            [],
             initAcc,
             (loadedCfg.default_effort as EffortLevel) || "medium",
             (loadedCfg.default_permission as PermissionMode) || "ask"
@@ -365,6 +366,26 @@ export default function App() {
         requestAnimationFrame(() => {
           invoke("show_main_window").catch(() => {});
         });
+        window.setTimeout(() => {
+          if (cancelled) return;
+          invoke<AgentStatus[]>("detect_agents")
+            .then((detected) => {
+              if (cancelled) return;
+              setAgents(detected);
+              // Update default model if session still holds placeholder
+              setSessions((prev) =>
+                prev.map((s) => {
+                  if (s.messages.length > 0) return s;
+                  const meta = detected.find((a) => a.id === s.provider);
+                  if (meta && meta.models.length > 0 && s.model === "default") {
+                    return { ...s, model: meta.models[0] };
+                  }
+                  return s;
+                })
+              );
+            })
+            .catch(() => {});
+        }, 120);
       } catch (err) {
         invoke("show_main_window").catch(() => {});
         notify(String(err));
@@ -378,6 +399,85 @@ export default function App() {
   const activeSession = useMemo(
     () => sessions.find((s) => s.id === activeId) ?? null,
     [sessions, activeId]
+  );
+
+  const secondarySession = useMemo(() => {
+    if (!splitMode) return null;
+    if (secondaryId && secondaryId !== activeId) {
+      const found = sessions.find((s) => s.id === secondaryId);
+      if (found) return found;
+    }
+    return sessions.find((s) => s.id !== activeId) ?? null;
+  }, [splitMode, secondaryId, activeId, sessions]);
+
+  const handleComposerPaste = useCallback(
+    async (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+      const items = Array.from(e.clipboardData?.items ?? []);
+      const files: File[] = [];
+      for (const it of items) {
+        if (it.kind === "file") {
+          const f = it.getAsFile();
+          if (f) files.push(f);
+        }
+      }
+      if (files.length === 0) return;
+      e.preventDefault();
+      const added: string[] = [];
+      for (const file of files) {
+        try {
+          const buf = await file.arrayBuffer();
+          const bytes = Array.from(new Uint8Array(buf));
+          const isImg = file.type.startsWith("image/");
+          const savedPath =
+            isImg && !file.name
+              ? await invoke<string>("save_pasted_image", {
+                  bytes,
+                  ext: file.type.split("/")[1] || "png",
+                })
+              : await invoke<string>("save_pasted_file", {
+                  name: file.name || `paste.${file.type.split("/")[1] || "bin"}`,
+                  bytes,
+                });
+          added.push(savedPath);
+        } catch (err) {
+          notify(`Paste failed: ${String(err)}`);
+        }
+      }
+      if (added.length > 0) {
+        setAttachments((prev) => [...prev, ...added]);
+        notify(`Attached ${added.length} file${added.length === 1 ? "" : "s"}`);
+      }
+    },
+    [notify]
+  );
+
+  const handleDropFiles = useCallback(
+    async (e: React.DragEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      setDraggingFiles(false);
+      const files = Array.from(e.dataTransfer?.files ?? []);
+      if (files.length === 0) return;
+      const added: string[] = [];
+      for (const file of files) {
+        try {
+          const buf = await file.arrayBuffer();
+          const bytes = Array.from(new Uint8Array(buf));
+          const savedPath = await invoke<string>("save_pasted_file", {
+            name: file.name || "dropped-file",
+            bytes,
+          });
+          added.push(savedPath);
+        } catch (err) {
+          notify(`Drop failed: ${String(err)}`);
+        }
+      }
+      if (added.length > 0) {
+        setAttachments((prev) => [...prev, ...added]);
+        notify(`Attached ${added.length} dropped file${added.length === 1 ? "" : "s"}`);
+      }
+    },
+    [notify]
   );
 
   const refreshGitInfo = useCallback((cwd: string) => {
@@ -450,6 +550,7 @@ export default function App() {
             effort: target.effort,
             permission: target.permission,
             config_dir: acc?.config_dir || null,
+            resume_session_id: target.providerSessionId || null,
             attachments: attachList,
           },
         });
@@ -485,6 +586,9 @@ export default function App() {
         let nextPrompt: { sid: string; text: string; attachments: string[] } | null = null;
         const updated = prev.map((s) => {
           if (s.id !== p.session_id) return s;
+          if (p.kind === "session" && p.provider_session_id) {
+            return { ...s, providerSessionId: p.provider_session_id };
+          }
           if (p.kind === "done") {
             const nextQueue = [...s.queue];
             if (nextQueue.length > 0) {
@@ -496,7 +600,10 @@ export default function App() {
             if (last && last.role === "assistant") {
               msgs[msgs.length - 1] = {
                 ...last,
-                durationMs: p.duration_ms ?? last.durationMs ?? (last.startedAt ? Date.now() - last.startedAt : undefined),
+                durationMs:
+                  p.duration_ms ??
+                  last.durationMs ??
+                  (last.startedAt ? Date.now() - last.startedAt : undefined),
               };
             }
             return {
@@ -508,20 +615,40 @@ export default function App() {
             };
           }
           if (p.kind === "usage") {
+            const rawIn = p.input_tokens ?? 0;
+            const rawOut = p.output_tokens ?? 0;
+            const rawCached = p.cached_tokens ?? 0;
+            const rawThink = p.thinking_tokens ?? 0;
+            const isCum = Boolean(p.usage_is_cumulative);
+
+            // Cumulative providers (e.g. Codex) report thread totals: compute per-turn delta for the message
+            const msgIn = isCum ? Math.max(0, rawIn - s.inputTokens) : rawIn;
+            const msgOut = isCum ? Math.max(0, rawOut - s.outputTokens) : rawOut;
+            const msgCached = isCum
+              ? Math.max(0, rawCached - (s.cachedTokens ?? 0))
+              : rawCached;
+            const msgThink = isCum
+              ? Math.max(0, rawThink - (s.thinkingTokens ?? 0))
+              : rawThink;
+
             const msgs = [...s.messages];
             const last = msgs[msgs.length - 1];
             if (last && last.role === "assistant") {
               msgs[msgs.length - 1] = {
                 ...last,
-                inputTokens: (last.inputTokens ?? 0) + (p.input_tokens ?? 0),
-                outputTokens: (last.outputTokens ?? 0) + (p.output_tokens ?? 0),
+                inputTokens: (last.inputTokens ?? 0) + msgIn,
+                outputTokens: (last.outputTokens ?? 0) + msgOut,
+                cachedTokens: (last.cachedTokens ?? 0) + msgCached,
+                thinkingTokens: (last.thinkingTokens ?? 0) + msgThink,
               };
             }
             return {
               ...s,
               messages: msgs,
-              inputTokens: s.inputTokens + (p.input_tokens ?? 0),
-              outputTokens: s.outputTokens + (p.output_tokens ?? 0),
+              inputTokens: isCum ? rawIn : s.inputTokens + rawIn,
+              outputTokens: isCum ? rawOut : s.outputTokens + rawOut,
+              cachedTokens: isCum ? rawCached : (s.cachedTokens ?? 0) + rawCached,
+              thinkingTokens: isCum ? rawThink : (s.thinkingTokens ?? 0) + rawThink,
             };
           }
           const msgs = [...s.messages];
@@ -571,7 +698,10 @@ export default function App() {
 
   useEffect(() => {
     scrollEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [activeSession?.messages.length, activeSession?.messages[activeSession.messages.length - 1]?.text]);
+  }, [
+    activeSession?.messages.length,
+    activeSession?.messages[activeSession.messages.length - 1]?.text,
+  ]);
 
   const isolateInWorktree = useCallback(async () => {
     if (!activeSession) return;
@@ -634,17 +764,23 @@ export default function App() {
     return () => window.removeEventListener("keydown", onKey);
   }, [activeSession, cfg, agents, isolateInWorktree, notify]);
 
-  const spawnSession = (provider: ProviderId) => {
-    const cwd = activeSession?.cwd ?? cfg.workspaces[0] ?? "E:\\Projects";
-    const acc = cfg.accounts.find((a) => a.provider === provider)?.id ?? null;
+  const spawnSession = (provider: ProviderId, cwdOverride?: string) => {
+    const cwd = cwdOverride ?? activeSession?.cwd ?? cfg.workspaces[0] ?? "E:\\Projects";
+    const pref = providerPrefs[provider];
+    const st = agents.find((a) => a.id === provider);
+    const acc =
+      pref?.accountId ?? cfg.accounts.find((a) => a.provider === provider)?.id ?? null;
     const s = makeSession(
       provider,
       cwd,
       agents,
       acc,
-      (cfg.default_effort as EffortLevel) || "medium",
-      (cfg.default_permission as PermissionMode) || "ask"
+      pref?.effort ?? ((cfg.default_effort as EffortLevel) || "medium"),
+      pref?.permission ?? ((cfg.default_permission as PermissionMode) || "ask")
     );
+    if (pref?.model && (!st || st.models.includes(pref.model) || pref.model === "default")) {
+      s.model = pref.model;
+    }
     setSessions((p) => [s, ...p]);
     setActiveId(s.id);
     setOverlay("none");
@@ -655,6 +791,7 @@ export default function App() {
       ...src,
       id: `${src.provider}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       title: `${src.title} (fork)`,
+      providerSessionId: null,
       status: "idle",
       queue: [],
       pinned: false,
@@ -696,20 +833,57 @@ export default function App() {
   const updateActiveSession = (patch: Partial<AgentSession>) => {
     if (!activeSession) return;
     setSessions((prev) => prev.map((s) => (s.id === activeSession.id ? { ...s, ...patch } : s)));
+    // Persist user's preferred model / effort / permission / account per provider
+    if (
+      patch.model !== undefined ||
+      patch.effort !== undefined ||
+      patch.permission !== undefined ||
+      patch.accountId !== undefined
+    ) {
+      const pid = patch.provider ?? activeSession.provider;
+      setProviderPrefs((prev) => ({
+        ...prev,
+        [pid]: {
+          ...prev[pid],
+          ...(patch.model !== undefined ? { model: patch.model } : {}),
+          ...(patch.effort !== undefined ? { effort: patch.effort } : {}),
+          ...(patch.permission !== undefined ? { permission: patch.permission } : {}),
+          ...(patch.accountId !== undefined ? { accountId: patch.accountId } : {}),
+        },
+      }));
+    }
   };
 
   const switchProvider = (pid: ProviderId) => {
     if (!activeSession) return;
     const st = agents.find((a) => a.id === pid);
-    const acc = cfg.accounts.find((a) => a.provider === pid)?.id ?? null;
-    updateActiveSession({
-      provider: pid,
-      model: st?.models[0] ?? "default",
-      accountId: acc,
-    });
+    const pref = providerPrefs[pid];
+    const acc = pref?.accountId ?? cfg.accounts.find((a) => a.provider === pid)?.id ?? null;
+    const nextModel =
+      pref?.model && (!st || st.models.includes(pref.model) || pref.model === "default")
+        ? pref.model
+        : (st?.models[0] ?? "default");
+    setSessions((prev) =>
+      prev.map((s) =>
+        s.id === activeSession.id
+          ? {
+              ...s,
+              provider: pid,
+              providerSessionId: null,
+              model: nextModel,
+              effort: pref?.effort ?? s.effort,
+              permission: pref?.permission ?? s.permission,
+              accountId: acc,
+            }
+          : s
+      )
+    );
   };
 
   const activeAgentMeta = activeSession ? agents.find((a) => a.id === activeSession.provider) : null;
+  const activeAccount = activeSession
+    ? cfg.accounts.find((a) => a.id === activeSession.accountId) ?? null
+    : null;
   const providerAccounts = activeSession
     ? cfg.accounts.filter((a) => a.provider === activeSession.provider)
     : [];
@@ -769,14 +943,36 @@ export default function App() {
     () => (activeSession?.messages ?? []).flatMap((m) => m.tools ?? []),
     [activeSession?.messages]
   );
-
   const totalTokens = activeSession
     ? activeSession.inputTokens + activeSession.outputTokens
     : 0;
 
   return (
-    <div className="flex h-full w-full flex-col overflow-hidden bg-zinc-950 text-zinc-100">
-      {/* Minimal calm TopBar */}
+    <div
+      className="relative flex h-full w-full flex-col overflow-hidden bg-zinc-950 text-zinc-100"
+      onDragOver={(e) => {
+        if (Array.from(e.dataTransfer?.types ?? []).includes("Files")) {
+          e.preventDefault();
+          if (!draggingFiles) setDraggingFiles(true);
+        }
+      }}
+      onDragLeave={(e) => {
+        if (e.currentTarget === e.target) setDraggingFiles(false);
+      }}
+      onDrop={handleDropFiles}
+    >
+      {draggingFiles && (
+        <div className="pointer-events-none fixed inset-0 z-[95] flex items-center justify-center bg-zinc-950/80 backdrop-blur-sm">
+          <div className="rounded-2xl border-2 border-dashed border-accent-500 bg-zinc-900/90 px-10 py-8 text-center shadow-2xl">
+            <Paperclip size={26} className="mx-auto mb-2 text-accent-400" />
+            <div className="text-sm font-semibold text-zinc-100">Drop files to attach</div>
+            <div className="mt-1 text-[11px] text-zinc-400">
+              Images, PDFs, code, JSON, CSV, Markdown, logs, and more
+            </div>
+          </div>
+        </div>
+      )}
+      {/* Calm Minimal TopBar */}
       <header className="relative z-30 flex h-[48px] shrink-0 items-center justify-between gap-2 border-b border-zinc-800/80 bg-zinc-950 px-3 select-none">
         {activeSession?.status === "running" && (
           <div className="ho-progress-track pointer-events-none absolute inset-x-0 bottom-0 h-[2px]" />
@@ -807,6 +1003,14 @@ export default function App() {
                   <GitBranch size={10} /> {activeSession.branch}
                 </span>
               )}
+              {activeSession.providerSessionId && (
+                <span
+                  className="hidden rounded-full bg-zinc-900/80 px-2 py-0.5 font-mono text-[9.5px] text-zinc-500 ring-1 ring-zinc-800 lg:inline-flex"
+                  title={`Multi-turn resume active (${activeSession.providerSessionId})`}
+                >
+                  Resumed
+                </span>
+              )}
             </>
           )}
         </div>
@@ -818,7 +1022,7 @@ export default function App() {
                 setInspectorTab("files");
                 setInspectorOpen(true);
               }}
-              className="rounded-md px-2 py-1 text-[11px] font-medium text-zinc-300 transition hover:bg-zinc-900"
+              className="rounded-md bg-zinc-900 px-2 py-1 text-[11px] font-medium text-amber-300 ring-1 ring-zinc-800 transition hover:bg-zinc-800"
             >
               {changedFiles.length} changed
             </button>
@@ -899,38 +1103,34 @@ export default function App() {
                   <button
                     onClick={() => {
                       setMenuOpen(false);
-                      setOverlay("settings");
+                      invoke("stop_session", { sessionId: activeSession.id }).catch(() => {});
+                      setSessions((prev) => {
+                        const next = prev.filter((x) => x.id !== activeSession.id);
+                        if (activeId === activeSession.id) setActiveId(next[0]?.id ?? null);
+                        return next;
+                      });
                     }}
-                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-zinc-200 hover:bg-zinc-800"
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-rose-400 hover:bg-zinc-800"
                   >
-                    <Settings size={12} className="text-zinc-400" /> Settings
+                    <Trash2 size={12} /> Close session
                   </button>
-                  {sessions.length > 1 && (
-                    <>
-                      <div className="my-1 border-t border-zinc-800" />
-                      <button
-                        onClick={() => {
-                          setMenuOpen(false);
-                          invoke("stop_session", { sessionId: activeSession.id }).catch(() => {});
-                          setSessions((prev) => {
-                            const next = prev.filter((x) => x.id !== activeSession.id);
-                            setActiveId(next[0]?.id ?? null);
-                            return next;
-                          });
-                        }}
-                        className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-rose-400 hover:bg-rose-500/10"
-                      >
-                        <Trash2 size={12} /> Delete session
-                      </button>
-                    </>
-                  )}
                 </div>
               )}
             </div>
           )}
           <button
+            onClick={() => setSplitMode((v) => !v)}
+            className={`rounded-md p-1.5 transition ${
+              splitMode
+                ? "bg-zinc-800 text-accent-400"
+                : "text-zinc-400 hover:bg-zinc-900 hover:text-zinc-100"
+            }`}
+            title="Toggle side-by-side Split View"
+          >
+            <Columns2 size={14} />
+          </button>
+          <button
             onClick={() => setInspectorOpen((v) => !v)}
-            aria-pressed={inspectorOpen}
             className={`rounded-md p-1.5 transition ${
               inspectorOpen
                 ? "bg-zinc-800 text-zinc-100"
@@ -943,353 +1143,75 @@ export default function App() {
         </div>
       </header>
 
-      {/* Main Layout */}
+      {/* Main 3-Pane Workspace */}
       <div className="flex min-h-0 flex-1 overflow-hidden">
-        {/* OpenCode + Antigravity Hybrid Sidebar */}
         {sidebarOpen && (
-          <aside className="flex w-[258px] shrink-0 flex-col border-r border-zinc-800/70 bg-zinc-900/30">
-            {/* Compact borderless primary nav */}
-            <div className="space-y-0.5 px-2 pt-2.5 pb-1.5 text-[12px]">
-              <button
-                onClick={() => spawnSession(activeSession?.provider ?? "claude")}
-                className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 font-medium text-zinc-200 transition hover:bg-zinc-800/70 hover:text-white"
-              >
-                <Plus size={14} className="text-accent-400" />
-                <span>New session</span>
-              </button>
-              <div className="flex items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-zinc-400 transition focus-within:bg-zinc-800/60 focus-within:text-zinc-100 hover:bg-zinc-800/40">
-                <Search size={13} className="shrink-0 text-zinc-500" />
-                <input
-                  value={sessionQuery}
-                  onChange={(e) => setSessionQuery(e.target.value)}
-                  placeholder="Search sessions"
-                  className="w-full bg-transparent text-[12px] text-zinc-200 outline-none placeholder:text-zinc-500"
-                />
-                {sessionQuery && (
-                  <button
-                    onClick={() => setSessionQuery("")}
-                    className="text-zinc-500 hover:text-zinc-200"
-                    aria-label="Clear search"
-                  >
-                    <X size={11} />
-                  </button>
-                )}
-              </div>
-              <button
-                onClick={() => setManageModelsOpen(true)}
-                className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-zinc-400 transition hover:bg-zinc-800/60 hover:text-zinc-100"
-              >
-                <SlidersHorizontal size={13} className="text-zinc-500" />
-                <span>Manage models</span>
-              </button>
-            </div>
-
-            {/* Subtle view switch (By Status | By Project) */}
-            <div className="flex items-center justify-between px-3.5 pb-1.5 pt-2">
-              <span className="text-[10px] font-medium uppercase tracking-wider text-zinc-500">
-                {sidebarMode === "status" ? "Inbox" : "Projects"}
-              </span>
-              <div className="inline-flex rounded-md bg-zinc-900/90 p-0.5 ring-1 ring-zinc-800/80">
-                <button
-                  onClick={() => setSidebarMode("status")}
-                  className={`rounded px-1.5 py-0.5 text-[10px] font-medium transition ${
-                    sidebarMode === "status"
-                      ? "bg-zinc-800 text-zinc-100"
-                      : "text-zinc-500 hover:text-zinc-300"
-                  }`}
-                >
-                  Status
-                </button>
-                <button
-                  onClick={() => setSidebarMode("project")}
-                  className={`rounded px-1.5 py-0.5 text-[10px] font-medium transition ${
-                    sidebarMode === "project"
-                      ? "bg-zinc-800 text-zinc-100"
-                      : "text-zinc-500 hover:text-zinc-300"
-                  }`}
-                >
-                  Folders
-                </button>
-              </div>
-            </div>
-
-            {/* Session List */}
-            <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
-              {sidebarMode === "status" ? (
-                <div className="space-y-3.5">
-                  {statusBuckets.map((bucket) => (
-                    <div key={bucket.key}>
-                      <div className="mb-1 px-2 text-[10.5px] font-medium text-zinc-500">
-                        {bucket.label}
-                      </div>
-                      <div className="space-y-0.5">
-                        {bucket.items.map((s) => {
-                          const active = s.id === activeId;
-                          const isRenaming = renamingId === s.id;
-                          const folder = folderLabel(s.cwd);
-                          const initial = (folder[0] || "P").toUpperCase();
-                          return (
-                            <div
-                              key={s.id}
-                              onClick={() => {
-                                if (!isRenaming) setActiveId(s.id);
-                              }}
-                              onDoubleClick={() => {
-                                setRenamingId(s.id);
-                                setRenameDraft(s.title);
-                              }}
-                              className={`group flex cursor-pointer items-start gap-2.5 rounded-lg px-2 py-2 transition ${
-                                active
-                                  ? "bg-zinc-800/85 text-zinc-100"
-                                  : "text-zinc-300 hover:bg-zinc-800/40"
-                              }`}
-                            >
-                              <span
-                                className={`mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-[5px] text-[10px] font-semibold ring-1 ${
-                                  active
-                                    ? "bg-zinc-700 text-zinc-100 ring-zinc-600"
-                                    : "bg-zinc-900 text-zinc-400 ring-zinc-800"
-                                }`}
-                              >
-                                {initial}
-                              </span>
-                              <div className="min-w-0 flex-1">
-                                {isRenaming ? (
-                                  <input
-                                    autoFocus
-                                    value={renameDraft}
-                                    onChange={(e) => setRenameDraft(e.target.value)}
-                                    onBlur={() => {
-                                      const trimmed = renameDraft.trim();
-                                      if (trimmed) {
-                                        setSessions((prev) =>
-                                          prev.map((x) =>
-                                            x.id === s.id ? { ...x, title: trimmed } : x
-                                          )
-                                        );
-                                      }
-                                      setRenamingId(null);
-                                    }}
-                                    onKeyDown={(e) => {
-                                      if (e.key === "Enter") (e.target as HTMLInputElement).blur();
-                                      if (e.key === "Escape") setRenamingId(null);
-                                    }}
-                                    onClick={(e) => e.stopPropagation()}
-                                    className="w-full rounded bg-zinc-950 px-1.5 py-0.5 text-[11.5px] text-zinc-100 outline-none ring-1 ring-accent-500/60"
-                                  />
-                                ) : (
-                                  <div className="truncate text-[12px] font-medium leading-tight">
-                                    {s.title}
-                                  </div>
-                                )}
-                                <div className="mt-1 flex items-center justify-between gap-2 text-[10.5px] text-zinc-500">
-                                  <span className="truncate">{folder}</span>
-                                  <span className="flex shrink-0 items-center gap-1.5">
-                                    {s.status === "running" ? (
-                                      <Loader2 size={10} className="animate-spin text-accent-400" />
-                                    ) : s.status === "error" ? (
-                                      <span className="h-1.5 w-1.5 rounded-full bg-amber-400" />
-                                    ) : s.pinned ? (
-                                      <Pin size={9} className="text-zinc-500" />
-                                    ) : null}
-                                    <span className="font-mono text-[9.5px] text-zinc-600 group-hover:hidden">
-                                      {relativeTime(s.updatedAt ?? s.createdAt)}
-                                    </span>
-                                    {sessions.length > 1 && (
-                                      <button
-                                        onClick={(e) => {
-                                          e.stopPropagation();
-                                          invoke("stop_session", { sessionId: s.id }).catch(() => {});
-                                          setSessions((prev) => {
-                                            const next = prev.filter((x) => x.id !== s.id);
-                                            if (activeId === s.id) setActiveId(next[0]?.id ?? null);
-                                            return next;
-                                          });
-                                        }}
-                                        className="hidden text-zinc-500 hover:text-rose-400 group-hover:inline-flex"
-                                        aria-label="Close session"
-                                      >
-                                        <X size={10} />
-                                      </button>
-                                    )}
-                                  </span>
-                                </div>
-                              </div>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              ) : (
-                <div className="space-y-3">
-                  {groupedSessions.map(([cwd, list]) => (
-                    <div key={cwd}>
-                      <div className="mb-1 flex items-center justify-between px-2 text-[10.5px] font-medium text-zinc-500">
-                        <span className="flex min-w-0 items-center gap-1.5">
-                          <Folder size={11} className="shrink-0" />
-                          <span className="truncate">{folderLabel(cwd)}</span>
-                        </span>
-                        <span className="font-mono text-[9.5px] text-zinc-600">{list.length}</span>
-                      </div>
-                      <div className="space-y-0.5">
-                        {list.map((s) => {
-                          const active = s.id === activeId;
-                          const meta = PROVIDER_META[s.provider];
-                          const isRenaming = renamingId === s.id;
-                          return (
-                            <div
-                              key={s.id}
-                              onClick={() => {
-                                if (!isRenaming) setActiveId(s.id);
-                              }}
-                              onDoubleClick={() => {
-                                setRenamingId(s.id);
-                                setRenameDraft(s.title);
-                              }}
-                              className={`group flex cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-[12px] transition ${
-                                active
-                                  ? "bg-zinc-800/90 text-zinc-100"
-                                  : "text-zinc-400 hover:bg-zinc-800/40 hover:text-zinc-200"
-                              }`}
-                            >
-                              {s.status === "running" ? (
-                                <Loader2 size={11} className="shrink-0 animate-spin text-accent-400" />
-                              ) : (
-                                <span
-                                  className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                                    s.status === "error" ? "bg-amber-400" : meta.dot
-                                  }`}
-                                />
-                              )}
-                              {isRenaming ? (
-                                <input
-                                  autoFocus
-                                  value={renameDraft}
-                                  onChange={(e) => setRenameDraft(e.target.value)}
-                                  onBlur={() => {
-                                    const trimmed = renameDraft.trim();
-                                    if (trimmed) {
-                                      setSessions((prev) =>
-                                        prev.map((x) =>
-                                          x.id === s.id ? { ...x, title: trimmed } : x
-                                        )
-                                      );
-                                    }
-                                    setRenamingId(null);
-                                  }}
-                                  onKeyDown={(e) => {
-                                    if (e.key === "Enter") (e.target as HTMLInputElement).blur();
-                                    if (e.key === "Escape") setRenamingId(null);
-                                  }}
-                                  onClick={(e) => e.stopPropagation()}
-                                  className="min-w-0 flex-1 rounded bg-zinc-950 px-1.5 py-0.5 text-[11.5px] text-zinc-100 outline-none ring-1 ring-accent-500/60"
-                                />
-                              ) : (
-                                <span className="min-w-0 flex-1 truncate">{s.title}</span>
-                              )}
-                              {!isRenaming && (
-                                <span className="shrink-0 font-mono text-[9.5px] text-zinc-600 group-hover:hidden">
-                                  {relativeTime(s.updatedAt ?? s.createdAt)}
-                                </span>
-                              )}
-                              {sessions.length > 1 && !isRenaming && (
-                                <button
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    invoke("stop_session", { sessionId: s.id }).catch(() => {});
-                                    setSessions((prev) => {
-                                      const next = prev.filter((x) => x.id !== s.id);
-                                      if (activeId === s.id) setActiveId(next[0]?.id ?? null);
-                                      return next;
-                                    });
-                                  }}
-                                  className="hidden text-zinc-500 transition hover:text-rose-400 group-hover:inline-flex"
-                                  aria-label="Close session"
-                                >
-                                  <X size={11} />
-                                </button>
-                              )}
-                            </div>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
-              {filteredSessions.length === 0 && (
-                <div className="px-3 py-8 text-center text-[11px] text-zinc-500">
-                  No matching sessions
-                </div>
-              )}
-            </div>
-
-            {/* Clean Bottom Workspace + Nav */}
-            <div className="border-t border-zinc-800/70 p-2 space-y-1 text-[11.5px]">
-              {activeSession && (
-                <div className="flex items-center gap-1 px-1 pb-1">
-                  <button
-                    onClick={async () => {
-                      const picked = await invoke<string | null>("pick_folder", {
-                        title: "Select Workspace Folder",
-                      });
-                      if (picked) updateActiveSession({ cwd: picked });
-                    }}
-                    className="flex flex-1 items-center gap-1.5 rounded-md px-2 py-1 text-left text-[11px] text-zinc-400 hover:bg-zinc-800/60 hover:text-zinc-200"
-                    title={activeSession.cwd}
-                  >
-                    <FolderOpen size={12} /> <span className="truncate">{folderLabel(activeSession.cwd)}</span>
-                  </button>
-                  <button
-                    onClick={isolateInWorktree}
-                    className="rounded-md p-1 text-zinc-500 hover:bg-zinc-800/60 hover:text-accent-300"
-                    title="Isolate session in new git worktree"
-                  >
-                    <GitBranch size={12} />
-                  </button>
-                </div>
-              )}
-              <button
-                onClick={() => setOverlay((o) => (o === "accounts" ? "none" : "accounts"))}
-                className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 transition ${
-                  overlay === "accounts"
-                    ? "bg-zinc-800 text-zinc-100"
-                    : "text-zinc-400 hover:bg-zinc-800/50 hover:text-zinc-200"
-                }`}
-              >
-                <Users size={13} /> Accounts
-              </button>
-              <button
-                onClick={() => setOverlay((o) => (o === "guide" ? "none" : "guide"))}
-                className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 transition ${
-                  overlay === "guide"
-                    ? "bg-zinc-800 text-zinc-100"
-                    : "text-zinc-400 hover:bg-zinc-800/50 hover:text-zinc-200"
-                }`}
-              >
-                <BookOpen size={13} /> Prompts & Guide
-              </button>
-              <button
-                onClick={() => setOverlay((o) => (o === "settings" ? "none" : "settings"))}
-                className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 transition ${
-                  overlay === "settings"
-                    ? "bg-zinc-800 text-zinc-100"
-                    : "text-zinc-400 hover:bg-zinc-800/50 hover:text-zinc-200"
-                }`}
-              >
-                <Settings size={13} /> Settings
-              </button>
-            </div>
-          </aside>
+          <Sidebar
+            agents={agents}
+            workspaces={cfg.workspaces}
+            sessions={sessions}
+            activeSession={activeSession}
+            activeId={activeId}
+            overlay={overlay}
+            sessionQuery={sessionQuery}
+            sidebarMode={sidebarMode}
+            renamingId={renamingId}
+            renameDraft={renameDraft}
+            statusBuckets={statusBuckets}
+            groupedSessions={groupedSessions}
+            onQueryChange={setSessionQuery}
+            onModeChange={setSidebarMode}
+            onNewSession={spawnSession}
+            onSelectSession={(id) => {
+              setActiveId(id);
+              setOverlay("none");
+            }}
+            onRenameChange={setRenameDraft}
+            onRenameCommit={(id, nextTitle) => {
+              setSessions((prev) =>
+                prev.map((s) => (s.id === id ? { ...s, title: nextTitle } : s))
+              );
+              setRenamingId(null);
+            }}
+            onRenameCancel={() => setRenamingId(null)}
+            onCloseSession={(id) => {
+              setSessions((prev) => {
+                const next = prev.filter((x) => x.id !== id);
+                if (activeId === id) setActiveId(next[0]?.id ?? null);
+                return next;
+              });
+            }}
+            onSelectWorkspace={(path) => {
+              if (activeSession && activeSession.messages.length === 0) {
+                updateActiveSession({ cwd: path });
+                notify(`Workspace: ${folderLabel(path)}`);
+              } else {
+                spawnSession(activeSession?.provider ?? "agy", path);
+                notify(`Started new session in ${folderLabel(path)}`);
+              }
+            }}
+            onAddWorkspace={async () => {
+              const picked = await invoke<string | null>("pick_folder", {
+                title: "Add Project / Workspace Folder",
+              });
+              if (picked) {
+                if (!cfg.workspaces.includes(picked)) {
+                  persistConfig({ ...cfg, workspaces: [picked, ...cfg.workspaces] });
+                }
+                spawnSession(activeSession?.provider ?? "agy", picked);
+                notify(`Added project: ${folderLabel(picked)}`);
+              }
+            }}
+            onIsolateWorktree={isolateInWorktree}
+            onToggleOverlay={(view) => setOverlay((o) => (o === view ? "none" : view))}
+          />
         )}
 
-        {/* Center Airy Reading Column & Floating Pill Composer */}
+        {/* Center Reading Column & Floating Pill Composer */}
         <main className="flex min-h-0 min-w-0 flex-1 flex-col bg-zinc-950">
           <div className="min-h-0 flex-1 overflow-y-auto px-6 py-6">
             {!activeSession || activeSession.messages.length === 0 ? (
-              <div className="mx-auto flex h-full max-w-xl flex-col items-center justify-center text-center">
+              <div className="mx-auto flex h-full max-w-2xl flex-col items-center justify-center text-center">
                 <div className="mb-4 flex h-11 w-11 items-center justify-center rounded-2xl bg-zinc-900 text-accent-400 ring-1 ring-zinc-800">
                   <Bot size={22} />
                 </div>
@@ -1301,6 +1223,19 @@ export default function App() {
                     ? `${activeAgentMeta.name} is ready in ${folderLabel(activeSession?.cwd ?? "E:\\Projects")}`
                     : `${activeAgentMeta?.name ?? "Agent"} CLI not found — sign in or install from Accounts`}
                 </p>
+                {activeSession && (
+                  <div className="mt-6 grid w-full max-w-xl grid-cols-1 gap-2 sm:grid-cols-2">
+                    {STARTER_PROMPTS.map((sp) => (
+                      <button
+                        key={sp}
+                        onClick={() => dispatchPrompt(activeSession.id, sp, [])}
+                        className="rounded-xl border border-zinc-800/80 bg-zinc-900/40 px-3.5 py-2.5 text-left text-[11.5px] leading-snug text-zinc-300 transition hover:border-zinc-700 hover:bg-zinc-900 hover:text-zinc-100"
+                      >
+                        {sp}
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
             ) : (
               <div className="mx-auto max-w-[740px] space-y-6">
@@ -1310,12 +1245,7 @@ export default function App() {
                       {m.attachments && m.attachments.length > 0 && (
                         <div className="flex flex-wrap justify-end gap-1.5">
                           {m.attachments.map((a) => (
-                            <span
-                              key={a}
-                              className="inline-flex items-center gap-1 rounded-full bg-zinc-900 px-2.5 py-0.5 font-mono text-[10px] text-zinc-300 ring-1 ring-zinc-800"
-                            >
-                              <Paperclip size={9} /> {a.split(/[\\/]/).pop()}
-                            </span>
+                            <AttachmentChip key={a} path={a} compact />
                           ))}
                         </div>
                       )}
@@ -1325,7 +1255,6 @@ export default function App() {
                     </div>
                   ) : (
                     <div key={m.id} className="space-y-2.5 text-[13px] leading-relaxed text-zinc-200">
-                      {/* Clean borderless activity rows */}
                       {m.thoughts && m.thoughts.length > 0 && (
                         <details className="group text-[11.5px] text-zinc-500">
                           <summary className="inline-flex cursor-pointer list-none items-center gap-1 hover:text-zinc-300">
@@ -1339,16 +1268,9 @@ export default function App() {
                       )}
 
                       {m.tools && m.tools.length > 0 && (
-                        <div className="space-y-1">
+                        <div className="space-y-1.5">
                           {m.tools.map((t, i) => (
-                            <div
-                              key={i}
-                              className="flex items-center gap-2 font-mono text-[11px] text-zinc-400"
-                            >
-                              <Wrench size={10} className="shrink-0 text-zinc-600" />
-                              <span className="font-medium text-zinc-300">{t.name}</span>
-                              <span className="truncate text-zinc-500">{t.input}</span>
-                            </div>
+                            <ToolCard key={i} name={t.name} input={t.input} />
                           ))}
                         </div>
                       )}
@@ -1361,7 +1283,10 @@ export default function App() {
                           </div>
                           <button
                             onClick={() =>
-                              invoke("launch_login", { provider: activeSession.provider })
+                              invoke("launch_login", {
+                                provider: activeSession.provider,
+                                configDir: activeAccount?.config_dir || null,
+                              })
                                 .then(() =>
                                   notify(
                                     `Opened ${PROVIDER_META[activeSession.provider].label} login terminal`
@@ -1422,24 +1347,28 @@ export default function App() {
                               <FolderSearch size={11} /> Locate…
                             </button>
                             <button
+                              disabled={redetecting}
                               onClick={() => {
                                 redetect();
-                                notify("Re-detecting installed CLIs & models…");
                               }}
-                              className="inline-flex items-center gap-1 rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-[11px] text-zinc-300 hover:bg-zinc-800"
+                              className="inline-flex items-center gap-1 rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-[11px] text-zinc-300 hover:bg-zinc-800 disabled:opacity-60"
                             >
-                              <RefreshCw size={11} /> Re-detect
+                              <RefreshCw size={11} className={redetecting ? "animate-spin" : ""} />{" "}
+                              {redetecting ? "Detecting…" : "Re-detect"}
                             </button>
                           </div>
+                          {lastDetectMsg && (
+                            <div className="w-full border-t border-zinc-800/80 pt-2 font-mono text-[10.5px] text-zinc-400">
+                              {lastDetectMsg}
+                            </div>
+                          )}
                         </div>
                       ) : m.error ? (
-                        <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-xs text-rose-200">
+                        <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-xs text-rose-200 whitespace-pre-wrap">
                           {m.text}
                         </div>
                       ) : m.text ? (
-                        <pre className="whitespace-pre-wrap break-words font-sans text-[13px] leading-6 text-zinc-200">
-                          {m.text}
-                        </pre>
+                        <MarkdownView text={m.text} />
                       ) : activeSession.status === "running" ? (
                         <div className="inline-flex items-center gap-2 text-xs text-zinc-500">
                           <Loader2 size={12} className="animate-spin text-accent-400" />
@@ -1447,51 +1376,93 @@ export default function App() {
                         </div>
                       ) : null}
 
-                      {/* Per-response telemetry strip (duration, tokens, model, copy) */}
-                      {(m.durationMs != null ||
-                        m.inputTokens != null ||
-                        m.outputTokens != null ||
-                        (m.text && !m.error) ||
-                        (activeSession.status === "running" && m.id === activeSession.messages[activeSession.messages.length - 1]?.id)) && (
-                        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 pt-1 font-mono text-[10px] text-zinc-500">
-                          {m.durationMs != null ? (
-                            <span>{(m.durationMs / 1000).toFixed(1)}s</span>
-                          ) : m.startedAt &&
-                            activeSession.status === "running" &&
-                            m.id === activeSession.messages[activeSession.messages.length - 1]?.id ? (
-                            <span className="text-accent-400">
-                              {Math.max(0, (tickNow - m.startedAt) / 1000).toFixed(1)}s
+                      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 pt-1 font-mono text-[10px] text-zinc-500">
+                        {m.durationMs != null ? (
+                          <span className="text-zinc-400">{(m.durationMs / 1000).toFixed(1)}s</span>
+                        ) : m.startedAt &&
+                          activeSession.status === "running" &&
+                          m.id === activeSession.messages[activeSession.messages.length - 1]?.id ? (
+                          <span className="text-accent-400">
+                            {Math.max(0, (tickNow - m.startedAt) / 1000).toFixed(1)}s
+                          </span>
+                        ) : null}
+                        {(m.inputTokens ?? 0) > 0 || (m.outputTokens ?? 0) > 0 ? (
+                          <span className="text-zinc-400">
+                            ↑ {(m.inputTokens ?? 0).toLocaleString()} ↓{" "}
+                            {(m.outputTokens ?? 0).toLocaleString()}{" "}
+                            <span className="text-zinc-600">
+                              ({((m.inputTokens ?? 0) + (m.outputTokens ?? 0)).toLocaleString()} tok)
                             </span>
-                          ) : null}
-                          {((m.inputTokens ?? 0) > 0 || (m.outputTokens ?? 0) > 0) && (
-                            <span>
-                              ↑ {(m.inputTokens ?? 0).toLocaleString()} ↓{" "}
-                              {(m.outputTokens ?? 0).toLocaleString()}
-                              <span className="text-zinc-600">
-                                {" "}
-                                ({((m.inputTokens ?? 0) + (m.outputTokens ?? 0)).toLocaleString()} tok)
+                            {(m.cachedTokens ?? 0) > 0 && (m.inputTokens ?? 0) > 0 && (
+                              <span
+                                className="ml-1.5 rounded bg-zinc-900 px-1.5 py-0.5 text-[9.5px] text-emerald-400/90"
+                                title={`${(m.cachedTokens ?? 0).toLocaleString()} input tokens served from prompt cache`}
+                              >
+                                {Math.min(
+                                  100,
+                                  Math.round(((m.cachedTokens ?? 0) / (m.inputTokens ?? 1)) * 100)
+                                )}
+                                % cached
                               </span>
-                            </span>
-                          )}
-                          {m.model && (
-                            <span className="truncate text-zinc-600">
-                              {formatModelName(m.model)}
-                            </span>
-                          )}
-                          {m.text && (
-                            <button
-                              onClick={() => {
-                                navigator.clipboard.writeText(m.text);
-                                notify("Copied response");
-                              }}
-                              className="inline-flex items-center gap-1 rounded px-1 py-0.5 text-zinc-500 transition hover:bg-zinc-900 hover:text-zinc-200"
-                              title="Copy response"
-                            >
-                              <Copy size={10} />
-                            </button>
-                          )}
-                        </div>
-                      )}
+                            )}
+                            {(m.thinkingTokens ?? 0) > 0 && (
+                              <span
+                                className="ml-1 rounded bg-zinc-900 px-1.5 py-0.5 text-[9.5px] text-zinc-400"
+                                title="Internal thinking / reasoning output tokens"
+                              >
+                                {(m.thinkingTokens ?? 0).toLocaleString()} think
+                              </span>
+                            )}
+                          </span>
+                        ) : m.text && !m.error ? (
+                          <span title="Estimated from response length (CLI did not report exact usage)">
+                            ~{Math.max(1, Math.round(m.text.length / 4)).toLocaleString()} tok (est)
+                          </span>
+                        ) : null}
+                        {m.provider && (
+                          <span className="text-zinc-500">
+                            {PROVIDER_META[m.provider].label}
+                          </span>
+                        )}
+                        {m.model && (
+                          <span className="truncate text-zinc-600">
+                            {formatModelName(m.model)}
+                          </span>
+                        )}
+                        {m.effort && (
+                          <span className="rounded bg-zinc-900 px-1.5 py-0.5 text-[9.5px] uppercase text-zinc-500">
+                            {m.effort}
+                          </span>
+                        )}
+                        {m.tools && m.tools.length > 0 && (
+                          <span>
+                            {m.tools.length} tool{m.tools.length === 1 ? "" : "s"}
+                          </span>
+                        )}
+                        {m.thoughts && m.thoughts.length > 0 && (
+                          <span>
+                            {m.thoughts.length} thought{m.thoughts.length === 1 ? "" : "s"}
+                          </span>
+                        )}
+                        <span className="text-zinc-600">
+                          {new Date(m.ts).toLocaleTimeString([], {
+                            hour: "2-digit",
+                            minute: "2-digit",
+                          })}
+                        </span>
+                        {m.text && (
+                          <button
+                            onClick={() => {
+                              navigator.clipboard.writeText(m.text);
+                              notify("Copied response");
+                            }}
+                            className="inline-flex items-center gap-1 rounded px-1 py-0.5 text-zinc-500 transition hover:bg-zinc-900 hover:text-zinc-200"
+                            title="Copy response"
+                          >
+                            <Copy size={10} />
+                          </button>
+                        )}
+                      </div>
                     </div>
                   )
                 )}
@@ -1500,11 +1471,10 @@ export default function App() {
             )}
           </div>
 
-          {/* Floating Rounded Pill Composer */}
+          {/* Floating Pill Composer */}
           {activeSession && (
             <div className="shrink-0 px-6 pb-4 pt-2">
               <div className="mx-auto max-w-[740px]">
-                {/* Queued prompts pill strip */}
                 {activeSession.queue.length > 0 && (
                   <div className="mb-2 flex flex-wrap items-center gap-1.5 px-1 text-[11px]">
                     <span className="text-amber-300">Queued:</span>
@@ -1531,20 +1501,13 @@ export default function App() {
 
                 <div className="rounded-2xl border border-zinc-800 bg-zinc-900/90 px-3.5 py-2.5 shadow-2xl focus-within:border-zinc-600">
                   {attachments.length > 0 && (
-                    <div className="mb-2 flex flex-wrap gap-1.5">
+                    <div className="mb-2 flex flex-wrap items-center gap-2">
                       {attachments.map((a) => (
-                        <span
+                        <AttachmentChip
                           key={a}
-                          className="inline-flex items-center gap-1 rounded-full bg-zinc-950 px-2 py-0.5 font-mono text-[10px] text-accent-300 ring-1 ring-zinc-800"
-                        >
-                          <Paperclip size={9} /> {a.split(/[\\/]/).pop()}
-                          <button
-                            onClick={() => setAttachments((p) => p.filter((x) => x !== a))}
-                            className="text-zinc-500 hover:text-rose-400"
-                          >
-                            <X size={9} />
-                          </button>
-                        </span>
+                          path={a}
+                          onRemove={() => setAttachments((p) => p.filter((x) => x !== a))}
+                        />
                       ))}
                     </div>
                   )}
@@ -1553,6 +1516,7 @@ export default function App() {
                     rows={2}
                     value={draft}
                     onChange={(e) => setDraft(e.target.value)}
+                    onPaste={handleComposerPaste}
                     onKeyDown={(e) => {
                       const submit =
                         sendKey === "ctrl+enter"
@@ -1580,7 +1544,6 @@ export default function App() {
                         <Plus size={14} />
                       </button>
 
-                      {/* Provider picker pill */}
                       <CustomSelect
                         ariaLabel="Agent provider"
                         placement="up"
@@ -1598,7 +1561,6 @@ export default function App() {
                         )}
                       />
 
-                      {/* Model pill (grouped & user-curated) */}
                       <CustomSelect
                         ariaLabel="Model"
                         placement="up"
@@ -1627,12 +1589,13 @@ export default function App() {
                               sub: m.includes("/") ? m : undefined,
                               group: aid === "opencode" ? getModelGroup(aid, aname, m) : undefined,
                             }));
-                          // Always keep current model selectable even if hidden
                           if (!opts.some((o) => o.value === activeSession.model)) {
                             opts.unshift({
                               value: activeSession.model,
                               label: formatModelName(activeSession.model),
-                              sub: activeSession.model.includes("/") ? activeSession.model : undefined,
+                              sub: activeSession.model.includes("/")
+                                ? activeSession.model
+                                : undefined,
                               group: undefined,
                             });
                           }
@@ -1640,7 +1603,6 @@ export default function App() {
                         })()}
                       />
 
-                      {/* Effort pill */}
                       <div className="hidden items-center sm:flex">
                         <CustomSelect
                           ariaLabel="Thinking effort"
@@ -1660,7 +1622,6 @@ export default function App() {
                         />
                       </div>
 
-                      {/* Permission pill */}
                       <div className="hidden items-center md:flex">
                         <CustomSelect
                           ariaLabel="Permission mode"
@@ -1672,8 +1633,16 @@ export default function App() {
                           menuClassName="min-w-[180px]"
                           options={[
                             { value: "ask", label: "Ask", sub: "Confirm edits & commands" },
-                            { value: "auto-edit", label: "Auto-Edit", sub: "Edit files without asking" },
-                            { value: "full-auto", label: "Full Auto", sub: "Unrestricted execution" },
+                            {
+                              value: "auto-edit",
+                              label: "Auto-Edit",
+                              sub: "Edit files without asking",
+                            },
+                            {
+                              value: "full-auto",
+                              label: "Full Auto",
+                              sub: "Unrestricted execution",
+                            },
                           ]}
                         />
                       </div>
@@ -1696,9 +1665,17 @@ export default function App() {
 
                     <div className="flex items-center gap-2">
                       {totalTokens > 0 && (
-                        <span className="font-mono text-[10px] text-zinc-500">
-                          {totalTokens.toLocaleString()} tok
-                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setInspectorTab("tokens");
+                            setInspectorOpen(true);
+                          }}
+                          className="rounded-md px-1.5 py-0.5 font-mono text-[10px] text-zinc-500 transition hover:bg-zinc-800 hover:text-zinc-200"
+                          title="Session total usage — click to inspect"
+                        >
+                          Session: {totalTokens.toLocaleString()} tok
+                        </button>
                       )}
                       {activeSession.status === "running" && (
                         <button
@@ -1728,177 +1705,127 @@ export default function App() {
           )}
         </main>
 
-        {/* Right Collapsible Inspector */}
-        {inspectorOpen && activeSession && (
-          <aside className="flex w-72 shrink-0 flex-col border-l border-zinc-800/70 bg-zinc-900/40 text-xs">
-            <div className="flex shrink-0 border-b border-zinc-800/80 text-[10.5px]">
-              {(
-                [
-                  ["files", "Files", FolderGit2],
-                  ["thoughts", "Think", Brain],
-                  ["tools", "Tools", Wrench],
-                  ["tokens", "Usage", Coins],
-                ] as const
-              ).map(([id, lbl, Icon]) => (
+        {/* Optional Side-by-Side Split View Pane */}
+        {splitMode && (
+          <section className="hidden min-h-0 min-w-0 flex-1 flex-col border-l border-zinc-800/70 bg-zinc-950 lg:flex">
+            <div className="flex h-[42px] shrink-0 items-center justify-between gap-2 border-b border-zinc-800/70 bg-zinc-900/30 px-3">
+              <div className="flex min-w-0 items-center gap-2">
+                {secondarySession && (
+                  <span
+                    className={`h-2 w-2 shrink-0 rounded-full ${
+                      secondarySession.status === "running"
+                        ? "animate-pulse bg-accent-400"
+                        : PROVIDER_META[secondarySession.provider].dot
+                    }`}
+                  />
+                )}
+                <CustomSelect
+                  ariaLabel="Secondary session"
+                  placement="down"
+                  value={secondarySession?.id ?? ""}
+                  onChange={(v) => setSecondaryId(v)}
+                  menuClassName="min-w-[240px]"
+                  options={sessions
+                    .filter((s) => s.id !== activeId)
+                    .map((s) => ({
+                      value: s.id,
+                      label: s.title,
+                      sub: PROVIDER_META[s.provider].label,
+                    }))}
+                />
+              </div>
+              <div className="flex shrink-0 items-center gap-1">
+                {secondarySession && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const prevActive = activeId;
+                      setActiveId(secondarySession.id);
+                      setSecondaryId(prevActive);
+                    }}
+                    className="rounded-md px-2 py-1 text-[10.5px] font-medium text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-100"
+                    title="Swap with primary pane"
+                  >
+                    Focus
+                  </button>
+                )}
                 <button
-                  key={id}
-                  onClick={() => setInspectorTab(id)}
-                  className={`flex flex-1 items-center justify-center gap-1 border-b-2 py-2 font-medium transition ${
-                    inspectorTab === id
-                      ? "border-accent-500 text-zinc-100"
-                      : "border-transparent text-zinc-500 hover:text-zinc-200"
-                  }`}
+                  type="button"
+                  onClick={() => setSplitMode(false)}
+                  className="rounded-md p-1 text-zinc-500 transition hover:bg-zinc-800 hover:text-zinc-200"
+                  title="Close split pane"
                 >
-                  <Icon size={11} /> {lbl}
+                  <X size={12} />
                 </button>
-              ))}
+              </div>
             </div>
 
-            <div className="min-h-0 flex-1 overflow-y-auto p-3">
-              {inspectorTab === "files" && (
-                <div className="space-y-3">
-                  {/* OpenCode-style quick action cards */}
-                  <div className="space-y-1.5">
-                    {[
-                      {
-                        label: "Review in PushPull",
-                        keys: "CTRL ALT R",
-                        icon: FolderGit2,
-                        run: () =>
-                          invoke("open_target", { target: activeSession.cwd, kind: "pushpull" }).catch(
-                            (e) => notify(String(e))
-                          ),
-                      },
-                      {
-                        label: "Terminal",
-                        keys: "CTRL ALT T",
-                        icon: Terminal,
-                        run: () =>
-                          invoke("open_target", { target: activeSession.cwd, kind: "terminal" }).catch(
-                            (e) => notify(String(e))
-                          ),
-                      },
-                      {
-                        label: "New Worktree",
-                        keys: "CTRL ALT W",
-                        icon: GitBranch,
-                        run: isolateInWorktree,
-                      },
-                    ].map((a) => {
-                      const Icon = a.icon;
-                      return (
-                        <button
-                          key={a.label}
-                          onClick={a.run}
-                          className="flex w-full items-center justify-between rounded-lg border border-zinc-800 bg-zinc-950/80 px-2.5 py-2 text-[11px] text-zinc-300 transition hover:border-zinc-700 hover:bg-zinc-900 hover:text-zinc-100"
-                        >
-                          <span className="flex items-center gap-2">
-                            <Icon size={12} className="text-zinc-500" />
-                            {a.label}
-                          </span>
-                          <kbd className="rounded bg-zinc-900 px-1.5 py-0.5 font-mono text-[9px] text-zinc-500">
-                            {a.keys}
-                          </kbd>
-                        </button>
-                      );
-                    })}
-                  </div>
-
-                  <div className="flex items-center justify-between pt-1">
-                    <span className="font-medium text-zinc-300">
-                      Changed ({changedFiles.length})
-                    </span>
-                    <button
-                      onClick={() =>
-                        invoke("open_target", { target: activeSession.cwd, kind: "pushpull" })
-                      }
-                      className="text-[10.5px] text-accent-400 hover:underline"
-                    >
-                      PushPull ↗
-                    </button>
-                  </div>
-                  {changedFiles.length === 0 ? (
-                    <div className="text-zinc-500">Clean working tree.</div>
-                  ) : (
-                    <div className="space-y-1 font-mono text-[10.5px]">
-                      {changedFiles.map((f) => (
-                        <div key={f} className="truncate rounded bg-zinc-950 px-2 py-1 text-zinc-300">
-                          {f}
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                  {diffStat && (
-                    <pre className="mt-2 whitespace-pre-wrap rounded-lg bg-zinc-950 p-2 font-mono text-[10px] text-zinc-400">
-                      {diffStat}
-                    </pre>
-                  )}
+            <div className="min-h-0 flex-1 overflow-y-auto px-5 py-5">
+              {!secondarySession ? (
+                <div className="flex h-full flex-col items-center justify-center text-center text-xs text-zinc-500">
+                  <div>Open another session to watch two agents side by side.</div>
+                  <button
+                    type="button"
+                    onClick={() => spawnSession("codex")}
+                    className="mt-3 rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-1.5 text-[11px] text-zinc-200 hover:bg-zinc-800"
+                  >
+                    + Start parallel session
+                  </button>
                 </div>
-              )}
-
-              {inspectorTab === "thoughts" &&
-                (allThoughts.length === 0 ? (
-                  <div className="text-zinc-500">No reasoning yet.</div>
-                ) : (
-                  <div className="space-y-2">
-                    {allThoughts.map((t, i) => (
-                      <pre
-                        key={i}
-                        className="whitespace-pre-wrap rounded-lg bg-zinc-950 p-2.5 font-mono text-[10.5px] text-zinc-300"
-                      >
-                        {t}
-                      </pre>
-                    ))}
-                  </div>
-                ))}
-
-              {inspectorTab === "tools" &&
-                (allTools.length === 0 ? (
-                  <div className="text-zinc-500">No tool calls yet.</div>
-                ) : (
-                  <div className="space-y-1.5">
-                    {allTools.map((t, i) => (
-                      <div key={i} className="rounded-lg bg-zinc-950 p-2">
-                        <div className="font-mono text-[10.5px] font-semibold text-accent-300">
-                          {t.name}
+              ) : (
+                <div className="mx-auto max-w-[680px] space-y-5">
+                  {secondarySession.messages.map((m) =>
+                    m.role === "user" ? (
+                      <div key={m.id} className="flex justify-end">
+                        <div className="max-w-[85%] rounded-2xl bg-zinc-900 px-3.5 py-2 text-[12.5px] leading-relaxed text-zinc-100 ring-1 ring-zinc-800/80">
+                          {m.text}
                         </div>
-                        <pre className="mt-0.5 max-h-20 overflow-auto whitespace-pre-wrap font-mono text-[10px] text-zinc-500">
-                          {t.input}
-                        </pre>
                       </div>
-                    ))}
-                  </div>
-                ))}
-
-              {inspectorTab === "tokens" && (
-                <div className="space-y-1.5">
-                  {[
-                    ["Input", activeSession.inputTokens.toLocaleString()],
-                    ["Output", activeSession.outputTokens.toLocaleString()],
-                    ["Total", totalTokens.toLocaleString()],
-                    [
-                      "Last turn",
-                      activeSession.lastDurationMs > 0
-                        ? `${(activeSession.lastDurationMs / 1000).toFixed(1)}s`
-                        : "—",
-                    ],
-                  ].map(([k, v]) => (
-                    <div
-                      key={k}
-                      className="flex items-center justify-between rounded-lg bg-zinc-950 px-3 py-2"
-                    >
-                      <span className="text-zinc-400">{k}</span>
-                      <span className="font-mono font-semibold text-zinc-100">{v}</span>
-                    </div>
-                  ))}
+                    ) : (
+                      <div key={m.id} className="space-y-2 text-[12.5px] leading-relaxed text-zinc-200">
+                        {m.tools && m.tools.length > 0 && (
+                          <div className="space-y-1">
+                            {m.tools.map((t, i) => (
+                              <ToolCard key={i} name={t.name} input={t.input} />
+                            ))}
+                          </div>
+                        )}
+                        {m.text ? (
+                          <MarkdownView text={m.text} />
+                        ) : secondarySession.status === "running" ? (
+                          <div className="inline-flex items-center gap-2 text-xs text-zinc-500">
+                            <Loader2 size={12} className="animate-spin text-accent-400" />
+                            Working…
+                          </div>
+                        ) : null}
+                      </div>
+                    )
+                  )}
                 </div>
               )}
             </div>
-          </aside>
+          </section>
+        )}
+
+        {/* Right Collapsible Inspector with live colored DiffView */}
+        {inspectorOpen && activeSession && (
+          <Inspector
+            session={activeSession}
+            inspectorTab={inspectorTab}
+            onTabChange={setInspectorTab}
+            changedFiles={changedFiles}
+            diffStat={diffStat}
+            allThoughts={allThoughts}
+            allTools={allTools}
+            totalTokens={totalTokens}
+            onIsolateWorktree={isolateInWorktree}
+            onOpenFile={(path) => setEditingFile(path)}
+            notify={notify}
+          />
         )}
       </div>
 
-      {/* Full-Screen Views */}
+      {/* Full-Screen Overlays */}
       {overlay === "accounts" && (
         <AccountsView
           agents={agents}
@@ -1942,7 +1869,9 @@ export default function App() {
           {activeSession && (
             <>
               <span className="flex items-center gap-1.5 text-zinc-300">
-                <span className={`h-1.5 w-1.5 rounded-full ${PROVIDER_META[activeSession.provider].dot}`} />
+                <span
+                  className={`h-1.5 w-1.5 rounded-full ${PROVIDER_META[activeSession.provider].dot}`}
+                />
                 {PROVIDER_META[activeSession.provider].label}
               </span>
               <button
@@ -2010,6 +1939,14 @@ export default function App() {
             notify("All models visible");
           }}
           onClose={() => setManageModelsOpen(false)}
+        />
+      )}
+
+      {editingFile && (
+        <FileEditorModal
+          filePath={editingFile}
+          onClose={() => setEditingFile(null)}
+          notify={notify}
         />
       )}
 

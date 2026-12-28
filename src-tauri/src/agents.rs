@@ -44,13 +44,24 @@ pub struct AgentStatus {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AccountProfile {
-    pub id: String,
+    pub id: string_type::StringAlias,
     pub provider: String,
     pub label: String,
     pub email_or_user: String,
     pub plan: String,
     pub config_dir: String,
     pub active: bool,
+}
+
+mod string_type {
+    pub type StringAlias = String;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AccountAuthStatus {
+    pub logged_in: bool,
+    pub method: String,
+    pub detail: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -138,7 +149,42 @@ pub fn save_config(cfg: &HandoffConfig) -> Result<(), String> {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
     let json = serde_json::to_string_pretty(cfg).map_err(|e| e.to_string())?;
-    std::fs::write(&p, json).map_err(|e| e.to_string())
+    let tmp = p.with_extension("json.tmp");
+    std::fs::write(&tmp, json).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, &p).map_err(|e| e.to_string())
+}
+
+/// Compute isolated environment variable overrides for a given provider + config_dir.
+/// OpenCode stores auth tokens/DB under XDG_DATA_HOME/opencode and config under XDG_CONFIG_HOME/opencode.
+pub fn account_env_pairs(provider: &str, config_dir: &str) -> Vec<(String, String)> {
+    let dir = config_dir.trim();
+    if dir.is_empty() {
+        return Vec::new();
+    }
+    let root = PathBuf::from(dir);
+    let _ = std::fs::create_dir_all(&root);
+
+    match provider {
+        "claude" => vec![("CLAUDE_CONFIG_DIR".into(), dir.to_string())],
+        "codex" => vec![("CODEX_HOME".into(), dir.to_string())],
+        "opencode" => {
+            let xdg_cfg = root.join("config");
+            let xdg_data = root.join("data");
+            let oc_cfg = xdg_cfg.join("opencode");
+            let oc_data = xdg_data.join("opencode");
+            let _ = std::fs::create_dir_all(&oc_cfg);
+            let _ = std::fs::create_dir_all(&oc_data);
+            vec![
+                ("XDG_CONFIG_HOME".into(), xdg_cfg.to_string_lossy().to_string()),
+                ("XDG_DATA_HOME".into(), xdg_data.to_string_lossy().to_string()),
+                ("OPENCODE_CONFIG_DIR".into(), oc_cfg.to_string_lossy().to_string()),
+            ]
+        }
+        _ => vec![
+            ("HOME".into(), dir.to_string()),
+            ("USERPROFILE".into(), dir.to_string()),
+        ],
+    }
 }
 
 fn resolve_windows_shim(path: &str) -> String {
@@ -172,7 +218,6 @@ fn find_command_path(cmd: &str, override_path: Option<&str>) -> Option<String> {
                 .map(String::from)
                 .collect();
             if !candidates.is_empty() {
-                // On Windows, prefer runnable executables/scripts over extensionless POSIX shims
                 for ext in [".exe", ".cmd", ".bat", ".ps1"] {
                     if let Some(found) = candidates.iter().find(|c| c.to_lowercase().ends_with(ext)) {
                         return Some(found.clone());
@@ -182,7 +227,6 @@ fn find_command_path(cmd: &str, override_path: Option<&str>) -> Option<String> {
             }
         }
     }
-    // Auto-probe common Windows install folders when CLI is not on PATH
     #[cfg(target_os = "windows")]
     {
         let mut dirs: Vec<PathBuf> = Vec::new();
@@ -200,6 +244,34 @@ fn find_command_path(cmd: &str, override_path: Option<&str>) -> Option<String> {
             dirs.push(l.join("Programs").join(cmd));
             dirs.push(l.join("Programs").join(cmd).join("bin"));
             dirs.push(l.join("Programs").join("antigravity").join("bin"));
+
+            // Codex Desktop bundles codex.exe under %LOCALAPPDATA%\OpenAI\Codex\bin\<hash>\codex.exe
+            if cmd == "codex" {
+                let codex_bin = l.join("OpenAI").join("Codex").join("bin");
+                if let Ok(entries) = std::fs::read_dir(&codex_bin) {
+                    let mut found: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
+                    for entry in entries.flatten() {
+                        let p = entry.path();
+                        let direct = if p.is_dir() { p.join("codex.exe") } else { p.clone() };
+                        if direct.is_file()
+                            && direct
+                                .file_name()
+                                .and_then(|n| n.to_str())
+                                .map(|n| n.eq_ignore_ascii_case("codex.exe"))
+                                .unwrap_or(false)
+                        {
+                            let mtime = std::fs::metadata(&direct)
+                                .and_then(|m| m.modified())
+                                .unwrap_or(std::time::UNIX_EPOCH);
+                            found.push((mtime, direct));
+                        }
+                    }
+                    found.sort_by(|a, b| b.0.cmp(&a.0));
+                    if let Some((_, best)) = found.into_iter().next() {
+                        return Some(best.to_string_lossy().to_string());
+                    }
+                }
+            }
         }
         dirs.push(PathBuf::from("C:\\nvm4w\\nodejs"));
 
@@ -215,21 +287,27 @@ fn find_command_path(cmd: &str, override_path: Option<&str>) -> Option<String> {
     None
 }
 
-fn probe_version(exe: &str) -> Option<String> {
-    let mut c = if exe.to_lowercase().ends_with(".ps1") {
-        let mut pc = silent_cmd("powershell");
-        pc.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", exe, "--version"]);
-        pc
-    } else if exe.to_lowercase().ends_with(".cmd") || exe.to_lowercase().ends_with(".bat") {
-        let mut cc = silent_cmd("cmd");
-        cc.args(["/C", exe, "--version"]);
-        cc
+fn build_cli_cmd(exe: &str, args: &[&str]) -> Command {
+    let lower = exe.to_lowercase();
+    if lower.ends_with(".ps1") {
+        let mut c = silent_cmd("powershell");
+        c.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", exe]);
+        c.args(args);
+        c
+    } else if lower.ends_with(".cmd") || lower.ends_with(".bat") {
+        let mut c = silent_cmd("cmd");
+        c.args(["/C", exe]);
+        c.args(args);
+        c
     } else {
-        let mut ec = silent_cmd(exe);
-        ec.arg("--version");
-        ec
-    };
-    let out = c.output().ok()?;
+        let mut c = silent_cmd(exe);
+        c.args(args);
+        c
+    }
+}
+
+fn probe_version(exe: &str) -> Option<String> {
+    let out = build_cli_cmd(exe, &["--version"]).output().ok()?;
     let txt = String::from_utf8_lossy(&out.stdout).trim().to_string();
     if txt.is_empty() {
         let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
@@ -243,6 +321,138 @@ fn probe_version(exe: &str) -> Option<String> {
     }
 }
 
+pub fn check_account_auth(provider: &str, config_dir: &str, cfg: &HandoffConfig) -> AccountAuthStatus {
+    let ov = cfg.binary_overrides.get(provider).map(String::as_str);
+    let Some(exe) = find_command_path(provider, ov) else {
+        return AccountAuthStatus {
+            logged_in: false,
+            method: "missing".into(),
+            detail: format!("CLI `{provider}` not installed"),
+        };
+    };
+
+    let envs = account_env_pairs(provider, config_dir);
+
+    match provider {
+        "claude" => {
+            let mut c = build_cli_cmd(&exe, &["auth", "status", "--json"]);
+            for (k, v) in envs {
+                c.env(k, v);
+            }
+            match c.output() {
+                Ok(out) => {
+                    let stdout = String::from_utf8_lossy(&out.stdout);
+                    if let Ok(v) = serde_json::from_str::<Value>(stdout.trim()) {
+                        let logged_in = v.get("loggedIn").and_then(Value::as_bool).unwrap_or(false);
+                        let method = v
+                            .get("authMethod")
+                            .and_then(Value::as_str)
+                            .unwrap_or("none")
+                            .to_string();
+                        let email = v
+                            .get("email")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string();
+                        AccountAuthStatus {
+                            logged_in,
+                            method: method.clone(),
+                            detail: if logged_in {
+                                if !email.is_empty() {
+                                    email
+                                } else {
+                                    format!("Signed in ({method})")
+                                }
+                            } else {
+                                "Not signed in".into()
+                            },
+                        }
+                    } else {
+                        AccountAuthStatus {
+                            logged_in: out.status.success(),
+                            method: "unknown".into(),
+                            detail: stdout.trim().lines().next().unwrap_or("Checked").to_string(),
+                        }
+                    }
+                }
+                Err(e) => AccountAuthStatus {
+                    logged_in: false,
+                    method: "error".into(),
+                    detail: e.to_string(),
+                },
+            }
+        }
+        "codex" => {
+            let mut c = build_cli_cmd(&exe, &["login", "status"]);
+            for (k, v) in envs {
+                c.env(k, v);
+            }
+            match c.output() {
+                Ok(out) => {
+                    let combined = format!(
+                        "{}\n{}",
+                        String::from_utf8_lossy(&out.stdout),
+                        String::from_utf8_lossy(&out.stderr)
+                    );
+                    let lower = combined.to_lowercase();
+                    let logged_in =
+                        lower.contains("logged in") && !lower.contains("not logged in");
+                    AccountAuthStatus {
+                        logged_in,
+                        method: if logged_in { "cli".into() } else { "none".into() },
+                        detail: combined
+                            .lines()
+                            .find(|l| !l.trim().is_empty())
+                            .unwrap_or("Not logged in")
+                            .trim()
+                            .to_string(),
+                    }
+                }
+                Err(e) => AccountAuthStatus {
+                    logged_in: false,
+                    method: "error".into(),
+                    detail: e.to_string(),
+                },
+            }
+        }
+        "opencode" => {
+            let mut data_dir = if !config_dir.trim().is_empty() {
+                PathBuf::from(config_dir.trim()).join("data").join("opencode")
+            } else {
+                let home = std::env::var("USERPROFILE")
+                    .or_else(|_| std::env::var("HOME"))
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|_| PathBuf::from("."));
+                home.join(".local").join("share").join("opencode")
+            };
+            let has_auth_json = data_dir.join("auth.json").exists();
+            let has_db = data_dir.join("opencode.db").exists();
+            if has_auth_json || has_db {
+                data_dir.push(if has_auth_json { "auth.json" } else { "opencode.db" });
+                AccountAuthStatus {
+                    logged_in: true,
+                    method: "local".into(),
+                    detail: format!(
+                        "Found {}",
+                        data_dir.file_name().unwrap_or_default().to_string_lossy()
+                    ),
+                }
+            } else {
+                AccountAuthStatus {
+                    logged_in: false,
+                    method: "none".into(),
+                    detail: "No auth.json or opencode.db found".into(),
+                }
+            }
+        }
+        _ => AccountAuthStatus {
+            logged_in: true,
+            method: "local".into(),
+            detail: "CLI installed".into(),
+        },
+    }
+}
+
 pub fn detect_agents(cfg: &HandoffConfig) -> Vec<AgentStatus> {
     let defs = [
         (
@@ -251,37 +461,30 @@ pub fn detect_agents(cfg: &HandoffConfig) -> Vec<AgentStatus> {
             "agy",
             "ACP (agy acp) + stream-json",
             "irm https://antigravity.google/cli/install.ps1 | iex",
-            vec![
-                "Gemini Helium",
-                "Gemini Hydrogen",
-                "Gemini Carbon",
-                "Gemini Neon",
-                "Claude Opus 5.5",
-                "Claude Sonnet 5.5",
-            ],
+            vec!["Gemini Helium", "Gemini Hydrogen"],
         ),
         (
             "claude",
             "Claude Code",
             "claude",
-            "stream-json / ACP adapter",
-            "npm i -g @anthropic-ai/claude-code && claude login",
-            vec!["sonnet", "opus", "fable", "haiku"],
+            "stream-json + --resume",
+            "npm i -g @anthropic-ai/claude-code && claude auth login",
+            vec!["sonnet", "opus", "haiku"],
         ),
         (
             "codex",
             "Codex CLI",
             "codex",
-            "exec --json / ACP adapter",
+            "exec --json + resume",
             "npm i -g @openai/codex && codex login",
-            vec!["gpt-5-codex", "gpt-5", "o3", "o4-mini"],
+            vec!["default", "gpt-5.3-codex", "gpt-5.2-codex", "gpt-5.1-codex", "gpt-5"],
         ),
         (
             "opencode",
             "OpenCode",
             "opencode",
-            "ACP (opencode acp) + JSON",
-            "npm i -g opencode-ai && opencode",
+            "run --format json + --session",
+            "npm i -g opencode-ai && opencode auth login",
             vec!["default"],
         ),
     ];
@@ -292,24 +495,9 @@ pub fn detect_agents(cfg: &HandoffConfig) -> Vec<AgentStatus> {
             let resolved = find_command_path(cmd, ov);
             let version = resolved.as_deref().and_then(probe_version);
             let mut models: Vec<String> = default_models.into_iter().map(String::from).collect();
-            // Dynamically query real available models from `opencode models` when installed
             if id == "opencode" {
                 if let Some(exe) = resolved.as_deref() {
-                    let lower = exe.to_lowercase();
-                    let out = if lower.ends_with(".ps1") {
-                        silent_cmd("powershell")
-                            .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", exe, "models"])
-                            .output()
-                            .ok()
-                    } else if lower.ends_with(".cmd") || lower.ends_with(".bat") {
-                        silent_cmd("cmd")
-                            .args(["/C", exe, "models"])
-                            .output()
-                            .ok()
-                    } else {
-                        silent_cmd(exe).arg("models").output().ok()
-                    };
-                    if let Some(o) = out {
+                    if let Ok(o) = build_cli_cmd(exe, &["models"]).output() {
                         let parsed: Vec<String> = String::from_utf8_lossy(&o.stdout)
                             .lines()
                             .map(str::trim)
@@ -319,6 +507,29 @@ pub fn detect_agents(cfg: &HandoffConfig) -> Vec<AgentStatus> {
                             .collect();
                         if !parsed.is_empty() {
                             models = parsed;
+                        }
+                    }
+                }
+            } else if id == "agy" {
+                // Attempt live `agy models` discovery when supported; deduplicate (Low/Medium/High/XHigh) suffixes
+                if let Some(exe) = resolved.as_deref() {
+                    if let Ok(o) = build_cli_cmd(exe, &["models"]).output() {
+                        if o.status.success() {
+                            let mut seen = std::collections::HashSet::new();
+                            let mut discovered = Vec::new();
+                            for line in String::from_utf8_lossy(&o.stdout).lines() {
+                                let t = line.trim();
+                                if t.is_empty() || t.to_lowercase().starts_with("available") || t.to_lowercase().starts_with("usage") {
+                                    continue;
+                                }
+                                let base = t.split(" (").next().unwrap_or(t).trim().to_string();
+                                if !base.is_empty() && !base.contains(':') && seen.insert(base.clone()) {
+                                    discovered.push(base);
+                                }
+                            }
+                            if !discovered.is_empty() {
+                                models = discovered;
+                            }
                         }
                     }
                 }
@@ -342,12 +553,34 @@ pub fn detect_agents(cfg: &HandoffConfig) -> Vec<AgentStatus> {
 #[derive(Debug, Clone, Serialize)]
 pub struct AgentStreamEvent {
     pub session_id: String,
-    pub kind: String, // "text" | "thought" | "tool" | "usage" | "error" | "done" | "status"
+    pub kind: String, // "text" | "thought" | "tool" | "usage" | "error" | "auth_error" | "done" | "status" | "session"
     pub content: String,
     pub tool_name: Option<String>,
     pub input_tokens: Option<u64>,
     pub output_tokens: Option<u64>,
+    pub cached_tokens: Option<u64>,
+    pub thinking_tokens: Option<u64>,
+    pub usage_is_cumulative: Option<bool>,
     pub duration_ms: Option<u64>,
+    pub provider_session_id: Option<String>,
+}
+
+impl AgentStreamEvent {
+    fn simple(session_id: impl Into<String>, kind: impl Into<String>, content: impl Into<String>) -> Self {
+        Self {
+            session_id: session_id.into(),
+            kind: kind.into(),
+            content: content.into(),
+            tool_name: None,
+            input_tokens: None,
+            output_tokens: None,
+            cached_tokens: None,
+            thinking_tokens: None,
+            usage_is_cumulative: None,
+            duration_ms: None,
+            provider_session_id: None,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -365,6 +598,7 @@ pub struct PromptRequest {
     pub effort: Option<String>,
     pub permission: Option<String>,
     pub config_dir: Option<String>,
+    pub resume_session_id: Option<String>,
     pub attachments: Vec<String>,
 }
 
@@ -380,12 +614,11 @@ pub async fn run_agent_prompt(
     let ov = cfg.binary_overrides.get(&req.provider).map(String::as_str);
     let exe = find_command_path(&req.provider, ov).ok_or_else(|| {
         format!(
-            "CLI `{}` not found on PATH. Open Accounts & Usage to install or set a custom binary path.",
+            "CLI `{}` not found on PATH. Open Accounts to install or set a custom binary path.",
             req.provider
         )
     })?;
 
-    // Build augmented prompt referencing attached file/image paths cleanly
     let mut full_prompt = req.prompt.clone();
     if !req.attachments.is_empty() && req.provider != "codex" && req.provider != "opencode" {
         full_prompt.push_str("\n\nAttached files:\n");
@@ -394,13 +627,27 @@ pub async fn run_agent_prompt(
         }
     }
 
+    let resume_id = req
+        .resume_session_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
     let mut args: Vec<String> = Vec::new();
     let is_ps1 = exe.to_lowercase().ends_with(".ps1");
     let is_cmd = exe.to_lowercase().ends_with(".cmd") || exe.to_lowercase().ends_with(".bat");
 
     match req.provider.as_str() {
         "claude" => {
-            args.extend(["-p".into(), "--output-format".into(), "stream-json".into(), "--verbose".into()]);
+            args.extend([
+                "-p".into(),
+                "--output-format".into(),
+                "stream-json".into(),
+                "--verbose".into(),
+            ]);
+            if let Some(rid) = resume_id {
+                args.extend(["--resume".into(), rid.into()]);
+            }
             if let Some(m) = req.model.as_deref().filter(|s| !s.is_empty() && *s != "default") {
                 args.extend(["--model".into(), m.into()]);
             }
@@ -416,6 +663,9 @@ pub async fn run_agent_prompt(
         }
         "opencode" => {
             args.extend(["run".into(), "--format".into(), "json".into(), "--thinking".into()]);
+            if let Some(rid) = resume_id {
+                args.extend(["--session".into(), rid.into()]);
+            }
             if let Some(m) = req.model.as_deref().filter(|s| !s.is_empty() && *s != "default") {
                 args.extend(["--model".into(), m.into()]);
             }
@@ -428,13 +678,36 @@ pub async fn run_agent_prompt(
             args.push(full_prompt);
         }
         "agy" => {
-            args.extend(["-p".into(), full_prompt, "--output-format".into(), "stream-json".into()]);
+            args.extend([
+                "-p".into(),
+                full_prompt,
+                "--output-format".into(),
+                "json".into(),
+            ]);
+            if let Some(rid) = resume_id {
+                args.extend(["--conversation".into(), rid.into()]);
+            }
             if let Some(m) = req.model.as_deref().filter(|s| !s.is_empty() && *s != "default") {
-                args.extend(["--model".into(), m.into()]);
+                let model_arg = if m.contains('(') || !m.starts_with("Gemini ") {
+                    m.to_string()
+                } else {
+                    let eff_label = match req.effort.as_deref().unwrap_or("medium") {
+                        "low" => "Low",
+                        "high" => "High",
+                        "xhigh" | "max" => "XHigh",
+                        _ => "Medium",
+                    };
+                    format!("{m} ({eff_label})")
+                };
+                args.extend(["--model".into(), model_arg]);
             }
         }
         "codex" => {
-            args.extend(["exec".into(), "--json".into()]);
+            args.push("exec".into());
+            if let Some(rid) = resume_id {
+                args.extend(["resume".into(), rid.into()]);
+            }
+            args.extend(["--json".into(), "--skip-git-repo-check".into()]);
             if let Some(m) = req.model.as_deref().filter(|s| !s.is_empty() && *s != "default") {
                 args.extend(["--model".into(), m.into()]);
             }
@@ -474,38 +747,20 @@ pub async fn run_agent_prompt(
         .stderr(Stdio::piped())
         .stdin(Stdio::null());
 
-    // Isolated multi-account config directory override when set
     if let Some(dir) = req.config_dir.as_deref().filter(|s| !s.trim().is_empty()) {
-        match req.provider.as_str() {
-            "claude" => {
-                cmd.env("CLAUDE_CONFIG_DIR", dir.trim());
-            }
-            "codex" => {
-                cmd.env("CODEX_HOME", dir.trim());
-            }
-            "opencode" => {
-                cmd.env("OPENCODE_CONFIG_DIR", dir.trim());
-            }
-            _ => {
-                cmd.env("HOME", dir.trim());
-            }
+        for (k, v) in account_env_pairs(&req.provider, dir) {
+            cmd.env(k, v);
         }
     }
 
     let _ = app.emit(
         "handoff-event",
-        AgentStreamEvent {
-            session_id: sid.clone(),
-            kind: "status".into(),
-            content: format!("Running {}…", req.provider),
-            tool_name: None,
-            input_tokens: None,
-            output_tokens: None,
-            duration_ms: None,
-        },
+        AgentStreamEvent::simple(sid.clone(), "status", format!("Running {}…", req.provider)),
     );
 
-    let mut child = cmd.spawn().map_err(|e| format!("Failed to spawn {}: {e}", req.provider))?;
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("Failed to spawn {}: {e}", req.provider))?;
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
 
@@ -513,16 +768,33 @@ pub async fn run_agent_prompt(
 
     let app_out = app.clone();
     let sid_out = sid.clone();
+    let log_provider = req.provider.clone();
     let out_task = tokio::spawn(async move {
+        let log_path = config_path().with_file_name(format!("last_{log_provider}_stdout.log"));
+        let mut raw_log = String::new();
         if let Some(out) = stdout {
             let mut lines = BufReader::new(out).lines();
             while let Ok(Some(line)) = lines.next_line().await {
                 if line.trim().is_empty() {
                     continue;
                 }
-                emit_parsed_line(&app_out, &sid_out, &line);
+                if raw_log.len() < 128_000 {
+                    raw_log.push_str(&line);
+                    raw_log.push('\n');
+                }
+                // `agy --output-format json` may emit multi-line pretty JSON; parse at EOF instead of per-line
+                if log_provider != "agy" {
+                    emit_parsed_line(&app_out, &sid_out, &line);
+                }
             }
         }
+        if log_provider == "agy" && !raw_log.trim().is_empty() {
+            emit_parsed_line(&app_out, &sid_out, raw_log.trim());
+        }
+        if let Some(parent) = log_path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let _ = std::fs::write(&log_path, raw_log);
     });
 
     let app_err = app.clone();
@@ -535,23 +807,37 @@ pub async fn run_agent_prompt(
                 if t.is_empty() {
                     continue;
                 }
+                let lower = t.to_lowercase();
+                // Ignore noisy/non-fatal MCP server startup logs & Codex non-interactive notices
+                if lower.contains("rmcp::transport")
+                    || lower.contains("codex_mcp_startup")
+                    || lower.contains("mcp server unavailable")
+                    || lower.contains("reading additional input from stdin")
+                    || lower.contains("this thread is configured to ask a human for approval")
+                    || lower.starts_with("- to review requests yourself")
+                    || lower.starts_with("- to change the thread's saved reviewer")
+                    || lower.starts_with("- to disable approval prompts")
+                {
+                    continue;
+                }
+                let kind = if (lower.contains("oauth session expired")
+                    || lower.contains("failed to authenticate")
+                    || lower.contains("not logged in")
+                    || lower.contains("please sign in"))
+                    && !lower.contains("mcp server")
+                {
+                    "auth_error"
+                } else {
+                    "error"
+                };
                 let _ = app_err.emit(
                     "handoff-event",
-                    AgentStreamEvent {
-                        session_id: sid_err.clone(),
-                        kind: "error".into(),
-                        content: t.to_string(),
-                        tool_name: None,
-                        input_tokens: None,
-                        output_tokens: None,
-                        duration_ms: None,
-                    },
+                    AgentStreamEvent::simple(sid_err.clone(), kind, t),
                 );
             }
         }
     });
 
-    // Wait for exit
     let mut exit_ok = true;
     loop {
         let done = {
@@ -577,26 +863,49 @@ pub async fn run_agent_prompt(
         if done {
             break;
         }
-        tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+        tokio::time::sleep(std::time::Duration::from_millis(60)).await;
     }
 
     let _ = out_task.await;
     let _ = err_task.await;
 
-    let _ = app.emit(
-        "handoff-event",
-        AgentStreamEvent {
-            session_id: sid,
-            kind: "done".into(),
-            content: if exit_ok { "Completed".into() } else { "Exited with error".into() },
-            tool_name: None,
-            input_tokens: None,
-            output_tokens: None,
-            duration_ms: Some(start.elapsed().as_millis() as u64),
-        },
+    let mut done_ev = AgentStreamEvent::simple(
+        sid,
+        "done",
+        if exit_ok { "Completed" } else { "Exited with error" },
     );
+    done_ev.duration_ms = Some(start.elapsed().as_millis() as u64);
+    let _ = app.emit("handoff-event", done_ev);
 
     Ok(())
+}
+
+fn emit_event(app: &AppHandle, sid: &str, kind: &str, content: &str) {
+    let _ = app.emit("handoff-event", AgentStreamEvent::simple(sid, kind, content));
+}
+
+fn emit_usage(
+    app: &AppHandle,
+    sid: &str,
+    input: Option<u64>,
+    output: Option<u64>,
+    cached: Option<u64>,
+    thinking: Option<u64>,
+    cumulative: bool,
+) {
+    let mut ev = AgentStreamEvent::simple(sid, "usage", "");
+    ev.input_tokens = input;
+    ev.output_tokens = output;
+    ev.cached_tokens = cached;
+    ev.thinking_tokens = thinking;
+    ev.usage_is_cumulative = Some(cumulative);
+    let _ = app.emit("handoff-event", ev);
+}
+
+fn emit_tool(app: &AppHandle, sid: &str, name: &str, input: String) {
+    let mut ev = AgentStreamEvent::simple(sid, "tool", input);
+    ev.tool_name = Some(name.into());
+    let _ = app.emit("handoff-event", ev);
 }
 
 fn emit_parsed_line(app: &AppHandle, sid: &str, line: &str) {
@@ -608,31 +917,124 @@ fn emit_parsed_line(app: &AppHandle, sid: &str, line: &str) {
     if let Ok(v) = serde_json::from_str::<Value>(trimmed) {
         let ty = v.get("type").and_then(Value::as_str).unwrap_or("");
 
-        // Silently swallow noisy init/metadata frames (never dump giant JSON blobs!)
+        // Capture CLI session/conversation/thread id whenever present for multi-turn resume
+        if let Some(psid) = v
+            .get("session_id")
+            .or_else(|| v.get("sessionID"))
+            .or_else(|| v.get("conversation_id"))
+            .or_else(|| v.get("thread_id"))
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        {
+            let mut ev = AgentStreamEvent::simple(sid, "session", "");
+            ev.provider_session_id = Some(psid.to_string());
+            let _ = app.emit("handoff-event", ev);
+        }
+
+        // Antigravity (`agy`) JSON envelope: { response, status, usage, conversation_id }
+        if v.get("response").is_some() {
+            if let Some(u) = v.get("usage") {
+                let in_tok = u.get("input_tokens").and_then(Value::as_u64);
+                let out_tok = u.get("output_tokens").and_then(Value::as_u64);
+                let cached = u.get("cache_read_tokens").and_then(Value::as_u64);
+                let thinking = u.get("thinking_tokens").and_then(Value::as_u64);
+                if in_tok.is_some() || out_tok.is_some() {
+                    emit_usage(app, sid, in_tok, out_tok, cached, thinking, true);
+                }
+            }
+            if let Some(resp) = v.get("response").and_then(Value::as_str) {
+                if !resp.is_empty() {
+                    emit_event(app, sid, "text", resp);
+                }
+            }
+            return;
+        }
+
+        // OpenCode step_finish token usage
+        if ty == "step_finish" {
+            if let Some(tokens) = v.get("part").and_then(|p| p.get("tokens")) {
+                let in_tok = tokens.get("input").and_then(Value::as_u64);
+                let out_tok = tokens.get("output").and_then(Value::as_u64);
+                let cached = tokens
+                    .get("cache")
+                    .and_then(|c| c.get("read"))
+                    .and_then(Value::as_u64);
+                let thinking = tokens.get("reasoning").and_then(Value::as_u64);
+                if in_tok.is_some() || out_tok.is_some() {
+                    emit_usage(app, sid, in_tok, out_tok, cached, thinking, false);
+                }
+            }
+            return;
+        }
+
+        // Codex turn.completed usage (CUMULATIVE across the thread!)
+        if ty == "turn.completed" {
+            if let Some(u) = v.get("usage") {
+                let in_tok = u.get("input_tokens").and_then(Value::as_u64);
+                let out_tok = u.get("output_tokens").and_then(Value::as_u64);
+                let cached = u.get("cached_input_tokens").and_then(Value::as_u64);
+                let thinking = u.get("reasoning_output_tokens").and_then(Value::as_u64);
+                emit_usage(app, sid, in_tok, out_tok, cached, thinking, true);
+            }
+            return;
+        }
+
+        // Codex top-level error / turn.failed frames
+        if ty == "error" || ty == "turn.failed" {
+            let msg = v
+                .get("message")
+                .and_then(Value::as_str)
+                .or_else(|| v.get("error").and_then(|e| e.get("message")).and_then(Value::as_str))
+                .or_else(|| v.get("error").and_then(Value::as_str))
+                .unwrap_or("");
+            if !msg.is_empty() {
+                emit_event(app, sid, "error", msg);
+            }
+            return;
+        }
+
+        // Codex item.completed
+        if ty == "item.completed" {
+            if let Some(item) = v.get("item") {
+                let ity = item.get("type").and_then(Value::as_str).unwrap_or("");
+                if ity == "agent_message" {
+                    if let Some(t) = item.get("text").and_then(Value::as_str) {
+                        emit_event(app, sid, "text", t);
+                    }
+                } else if ity == "reasoning" {
+                    if let Some(t) = item.get("text").and_then(Value::as_str) {
+                        emit_event(app, sid, "thought", t);
+                    }
+                } else if ity == "command_execution" {
+                    let cmd = item.get("command").and_then(Value::as_str).unwrap_or("");
+                    emit_tool(app, sid, "Shell", cmd.to_string());
+                } else if ity == "file_change" {
+                    let summary = item
+                        .get("changes")
+                        .map(|c| c.to_string())
+                        .unwrap_or_default();
+                    emit_tool(app, sid, "Edit", summary);
+                }
+            }
+            return;
+        }
+
+        // Silently swallow noisy init/metadata frames
         if matches!(
             ty,
-            "system" | "rate_limit_event" | "stream_event" | "user" | "step_start" | "step_finish"
+            "system" | "rate_limit_event" | "stream_event" | "user" | "step_start" | "thread.started" | "turn.started"
         ) {
-            // Check for auth/session errors embedded in system frames
             if let Some(err) = v.get("error").and_then(Value::as_str) {
                 let lower = err.to_lowercase();
-                let kind = if lower.contains("oauth") || lower.contains("authenticate") || lower.contains("login") {
+                let kind = if lower.contains("oauth")
+                    || lower.contains("authenticate")
+                    || lower.contains("login")
+                {
                     "auth_error"
                 } else {
                     "error"
                 };
-                let _ = app.emit(
-                    "handoff-event",
-                    AgentStreamEvent {
-                        session_id: sid.into(),
-                        kind: kind.into(),
-                        content: err.into(),
-                        tool_name: None,
-                        input_tokens: None,
-                        output_tokens: None,
-                        duration_ms: None,
-                    },
-                );
+                emit_event(app, sid, kind, err);
             }
             return;
         }
@@ -656,49 +1058,16 @@ fn emit_parsed_line(app: &AppHandle, sid: &str, line: &str) {
                             } else {
                                 "text"
                             };
-                            let _ = app.emit(
-                                "handoff-event",
-                                AgentStreamEvent {
-                                    session_id: sid.into(),
-                                    kind: kind.into(),
-                                    content: t.into(),
-                                    tool_name: None,
-                                    input_tokens: None,
-                                    output_tokens: None,
-                                    duration_ms: None,
-                                },
-                            );
+                            emit_event(app, sid, kind, t);
                         }
                     } else if it == "thinking" {
                         if let Some(t) = item.get("thinking").and_then(Value::as_str) {
-                            let _ = app.emit(
-                                "handoff-event",
-                                AgentStreamEvent {
-                                    session_id: sid.into(),
-                                    kind: "thought".into(),
-                                    content: t.into(),
-                                    tool_name: None,
-                                    input_tokens: None,
-                                    output_tokens: None,
-                                    duration_ms: None,
-                                },
-                            );
+                            emit_event(app, sid, "thought", t);
                         }
                     } else if it == "tool_use" {
                         let name = item.get("name").and_then(Value::as_str).unwrap_or("tool");
                         let input = item.get("input").map(|x| x.to_string()).unwrap_or_default();
-                        let _ = app.emit(
-                            "handoff-event",
-                            AgentStreamEvent {
-                                session_id: sid.into(),
-                                kind: "tool".into(),
-                                content: input,
-                                tool_name: Some(name.into()),
-                                input_tokens: None,
-                                output_tokens: None,
-                                duration_ms: None,
-                            },
-                        );
+                        emit_tool(app, sid, name, input);
                     }
                 }
             }
@@ -707,63 +1076,47 @@ fn emit_parsed_line(app: &AppHandle, sid: &str, line: &str) {
 
         // Usage / result frame
         if ty == "result" {
-            let in_tok = v.get("usage").and_then(|u| u.get("input_tokens")).and_then(Value::as_u64);
-            let out_tok = v.get("usage").and_then(|u| u.get("output_tokens")).and_then(Value::as_u64);
-            let _ = app.emit(
-                "handoff-event",
-                AgentStreamEvent {
-                    session_id: sid.into(),
-                    kind: "usage".into(),
-                    content: "".into(),
-                    tool_name: None,
-                    input_tokens: in_tok,
-                    output_tokens: out_tok,
-                    duration_ms: None,
-                },
-            );
+            let in_tok = v
+                .get("usage")
+                .and_then(|u| u.get("input_tokens"))
+                .and_then(Value::as_u64);
+            let out_tok = v
+                .get("usage")
+                .and_then(|u| u.get("output_tokens"))
+                .and_then(Value::as_u64);
+            let cached = v
+                .get("usage")
+                .and_then(|u| u.get("cache_read_input_tokens").or_else(|| u.get("cache_read_tokens")))
+                .and_then(Value::as_u64);
+            let thinking = v
+                .get("usage")
+                .and_then(|u| u.get("thinking_tokens"))
+                .and_then(Value::as_u64);
+            emit_usage(app, sid, in_tok, out_tok, cached, thinking, false);
             if v.get("is_error").and_then(Value::as_bool) == Some(true) {
                 if let Some(res_txt) = v.get("result").and_then(Value::as_str) {
                     let lower = res_txt.to_lowercase();
-                    let kind = if lower.contains("authenticate") || lower.contains("oauth") {
+                    let kind = if lower.contains("authenticate")
+                        || lower.contains("oauth")
+                        || lower.contains("not logged in")
+                    {
                         "auth_error"
                     } else {
                         "error"
                     };
-                    let _ = app.emit(
-                        "handoff-event",
-                        AgentStreamEvent {
-                            session_id: sid.into(),
-                            kind: kind.into(),
-                            content: res_txt.into(),
-                            tool_name: None,
-                            input_tokens: None,
-                            output_tokens: None,
-                            duration_ms: None,
-                        },
-                    );
+                    emit_event(app, sid, kind, res_txt);
                 }
             }
             return;
         }
 
-        // OpenCode / Codex / agy structured chunks
+        // OpenCode structured part frames
         if let Some(part) = v.get("part") {
             let pty = part.get("type").and_then(Value::as_str).unwrap_or("");
             if pty == "tool" {
                 let name = part.get("tool").and_then(Value::as_str).unwrap_or("tool");
                 let state_str = part.get("state").map(|s| s.to_string()).unwrap_or_default();
-                let _ = app.emit(
-                    "handoff-event",
-                    AgentStreamEvent {
-                        session_id: sid.into(),
-                        kind: "tool".into(),
-                        content: state_str,
-                        tool_name: Some(name.into()),
-                        input_tokens: None,
-                        output_tokens: None,
-                        duration_ms: None,
-                    },
-                );
+                emit_tool(app, sid, name, state_str);
                 return;
             }
             if let Some(txt) = part.get("text").and_then(Value::as_str) {
@@ -773,85 +1126,66 @@ fn emit_parsed_line(app: &AppHandle, sid: &str, line: &str) {
                     } else {
                         "text"
                     };
-                    let _ = app.emit(
-                        "handoff-event",
-                        AgentStreamEvent {
-                            session_id: sid.into(),
-                            kind: kind.into(),
-                            content: txt.into(),
-                            tool_name: None,
-                            input_tokens: None,
-                            output_tokens: None,
-                            duration_ms: None,
-                        },
-                    );
+                    emit_event(app, sid, kind, txt);
                 }
                 return;
             }
         }
 
-        if let Some(txt) = v.get("text").or_else(|| v.get("content")).and_then(Value::as_str) {
+        if let Some(txt) = v
+            .get("text")
+            .or_else(|| v.get("content"))
+            .and_then(Value::as_str)
+        {
             if !txt.is_empty() {
                 let kind = if ty.contains("thought") || ty.contains("reason") {
                     "thought"
                 } else {
                     "text"
                 };
-                let _ = app.emit(
-                    "handoff-event",
-                    AgentStreamEvent {
-                        session_id: sid.into(),
-                        kind: kind.into(),
-                        content: txt.into(),
-                        tool_name: None,
-                        input_tokens: None,
-                        output_tokens: None,
-                        duration_ms: None,
-                    },
-                );
+                emit_event(app, sid, kind, txt);
             }
             return;
         }
 
-        // Unknown JSON frame — drop silently so raw JSON never pollutes chat!
+        // Drop unknown JSON frames silently
         return;
     }
 
     // Plain-text fallback
     let lower = trimmed.to_lowercase();
-    let kind = if lower.contains("failed to authenticate") || lower.contains("oauth session expired") {
+    let kind = if lower.contains("failed to authenticate") || lower.contains("oauth session expired")
+    {
         "auth_error"
     } else {
         "text"
     };
-    let _ = app.emit(
-        "handoff-event",
-        AgentStreamEvent {
-            session_id: sid.into(),
-            kind: kind.into(),
-            content: if kind == "auth_error" {
-                trimmed.to_string()
-            } else {
-                format!("{trimmed}\n")
-            },
-            tool_name: None,
-            input_tokens: None,
-            output_tokens: None,
-            duration_ms: None,
-        },
-    );
+    let msg = if kind == "auth_error" {
+        trimmed.to_string()
+    } else {
+        format!("{trimmed}\n")
+    };
+    emit_event(app, sid, kind, &msg);
 }
 
-pub fn launch_login(provider: &str) -> Result<(), String> {
-    let script = match provider {
-        "claude" => "claude login",
+/// Launch interactive login in a visible PowerShell window, honoring account config_dir isolation.
+pub fn launch_login(provider: &str, config_dir: &str) -> Result<(), String> {
+    let mut env_prefix = String::new();
+    for (k, v) in account_env_pairs(provider, config_dir) {
+        env_prefix.push_str(&format!("$env:{k} = '{}'; ", v.replace('\'', "''")));
+    }
+
+    let login_cmd = match provider {
+        "claude" => "$env:Path = \"$env:USERPROFILE\\.local\\bin;$env:Path\"; claude auth login",
         "codex" => "codex login",
         "opencode" => "opencode auth login",
         "agy" => "agy",
         _ => return Err(format!("Unknown provider: {provider}")),
     };
+
+    let script = format!("{env_prefix}{login_cmd}");
     Command::new("powershell")
-        .args(["-NoExit", "-Command", script])
+        .args(["-NoExit", "-Command", &script])
         .spawn()
         .map_err(|e| format!("Failed to open login terminal: {e}"))?;
     Ok(())
@@ -859,7 +1193,7 @@ pub fn launch_login(provider: &str) -> Result<(), String> {
 
 pub fn install_agent(provider: &str) -> Result<(), String> {
     let script = match provider {
-        "claude" => "Write-Host 'Installing Claude Code CLI...' -ForegroundColor Green; npm i -g @anthropic-ai/claude-code; if ($LASTEXITCODE -eq 0) { Write-Host 'Installed! Starting login...' -ForegroundColor Green; claude login } else { Write-Host 'Install failed.' -ForegroundColor Red }",
+        "claude" => "Write-Host 'Installing Claude Code CLI...' -ForegroundColor Green; npm i -g @anthropic-ai/claude-code; if ($LASTEXITCODE -eq 0) { Write-Host 'Installed! Starting login...' -ForegroundColor Green; claude auth login } else { Write-Host 'Install failed.' -ForegroundColor Red }",
         "codex" => "Write-Host 'Installing OpenAI Codex CLI...' -ForegroundColor Green; npm i -g @openai/codex; if ($LASTEXITCODE -eq 0) { Write-Host 'Installed! Starting login...' -ForegroundColor Green; codex login } else { Write-Host 'Install failed.' -ForegroundColor Red }",
         "opencode" => "Write-Host 'Installing OpenCode CLI...' -ForegroundColor Green; npm i -g opencode-ai; if ($LASTEXITCODE -eq 0) { Write-Host 'Installed! Starting login...' -ForegroundColor Green; opencode auth login } else { Write-Host 'Install failed.' -ForegroundColor Red }",
         "agy" => "Write-Host 'Installing Antigravity CLI (agy)...' -ForegroundColor Green; irm https://antigravity.google/cli/install.ps1 | iex; if ($LASTEXITCODE -eq 0) { Write-Host 'Installed! Click Re-detect in Handoff or run agy to sign in.' -ForegroundColor Green } else { Write-Host 'Install finished. Click Re-detect in Handoff.' -ForegroundColor Cyan }",
@@ -898,6 +1232,50 @@ pub fn git_diff_summary(cwd: &str) -> String {
     }
 }
 
+pub fn git_diff_file(cwd: &str, file_path: &str) -> String {
+    let clean = file_path.trim();
+    if clean.is_empty() {
+        return git_full_diff(cwd);
+    }
+    let out = silent_cmd("git")
+        .args(["diff", "--", clean])
+        .current_dir(cwd)
+        .output();
+    match out {
+        Ok(o) if o.status.success() => {
+            let txt = String::from_utf8_lossy(&o.stdout).to_string();
+            if txt.trim().is_empty() {
+                // Check staged diff
+                let staged = silent_cmd("git")
+                    .args(["diff", "--cached", "--", clean])
+                    .current_dir(cwd)
+                    .output();
+                if let Ok(so) = staged {
+                    let s = String::from_utf8_lossy(&so.stdout).to_string();
+                    if !s.trim().is_empty() {
+                        return s;
+                    }
+                }
+                String::new()
+            } else {
+                txt
+            }
+        }
+        _ => String::new(),
+    }
+}
+
+pub fn git_full_diff(cwd: &str) -> String {
+    let out = silent_cmd("git")
+        .args(["diff"])
+        .current_dir(cwd)
+        .output();
+    match out {
+        Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).to_string(),
+        _ => String::new(),
+    }
+}
+
 pub fn create_worktree(repo_path: &str, branch_name: &str) -> Result<String, String> {
     let clean = branch_name.trim().replace(' ', "-");
     if clean.is_empty() || clean.starts_with('-') {
@@ -908,13 +1286,7 @@ pub fn create_worktree(repo_path: &str, branch_name: &str) -> Result<String, Str
         .unwrap_or_else(|| Path::new(repo_path));
     let wt_dir = parent.join(format!("handoff-wt-{clean}"));
     let out = silent_cmd("git")
-        .args([
-            "worktree",
-            "add",
-            "-b",
-            &clean,
-            &wt_dir.to_string_lossy(),
-        ])
+        .args(["worktree", "add", "-b", &clean, &wt_dir.to_string_lossy()])
         .current_dir(repo_path)
         .output()
         .map_err(|e| format!("git worktree add: {e}"))?;
@@ -947,7 +1319,11 @@ pub fn open_target(target: &str, kind: &str) -> Result<(), String> {
         }
         "terminal" => {
             silent_cmd("powershell")
-                .args(["-NoExit", "-Command", &format!("Set-Location '{}'", target.replace('\'', "''"))])
+                .args([
+                    "-NoExit",
+                    "-Command",
+                    &format!("Set-Location '{}'", target.replace('\'', "''")),
+                ])
                 .spawn()
                 .map_err(|e| e.to_string())?;
             Ok(())
@@ -961,4 +1337,206 @@ pub fn open_target(target: &str, kind: &str) -> Result<(), String> {
         }
         _ => Err(format!("Unknown open kind: {kind}")),
     }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FileEntry {
+    pub name: String,
+    pub path: String,
+    pub is_dir: bool,
+    pub size: u64,
+}
+
+const SKIP_DIRS: &[&str] = &[
+    ".git",
+    "node_modules",
+    "target",
+    "dist",
+    ".next",
+    ".turbo",
+    "__pycache__",
+    ".venv",
+    ".cache",
+];
+
+pub fn list_dir(path: &str) -> Result<Vec<FileEntry>, String> {
+    let entries = std::fs::read_dir(path).map_err(|e| format!("Cannot read directory: {e}"))?;
+    let mut out = Vec::new();
+    for entry in entries.flatten() {
+        let p = entry.path();
+        let name = entry.file_name().to_string_lossy().to_string();
+        let is_dir = p.is_dir();
+        if is_dir && SKIP_DIRS.iter().any(|s| s.eq_ignore_ascii_case(&name)) {
+            continue;
+        }
+        let size = if is_dir {
+            0
+        } else {
+            entry.metadata().map(|m| m.len()).unwrap_or(0)
+        };
+        out.push(FileEntry {
+            name,
+            path: p.to_string_lossy().to_string(),
+            is_dir,
+            size,
+        });
+    }
+    out.sort_by(|a, b| match (a.is_dir, b.is_dir) {
+        (true, false) => std::cmp::Ordering::Less,
+        (false, true) => std::cmp::Ordering::Greater,
+        _ => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
+    });
+    Ok(out)
+}
+
+pub fn read_file_text(path: &str) -> Result<String, String> {
+    let meta = std::fs::metadata(path).map_err(|e| e.to_string())?;
+    if meta.len() > 1_048_576 {
+        return Err("File is larger than 1 MB — open in an external editor.".into());
+    }
+    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+    String::from_utf8(bytes).map_err(|_| "Binary file — cannot display as text.".into())
+}
+
+pub fn save_pasted_file(name: &str, bytes: Vec<u8>) -> Result<String, String> {
+    let dir = config_path()
+        .parent()
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("pasted");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("Cannot create attachments dir: {e}"))?;
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let safe_name: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let final_name = if safe_name.is_empty() {
+        format!("file-{ts}.bin")
+    } else {
+        format!("{ts}-{safe_name}")
+    };
+    let path = dir.join(final_name);
+    std::fs::write(&path, bytes).map_err(|e| format!("Cannot save attachment: {e}"))?;
+    Ok(path.to_string_lossy().to_string())
+}
+
+pub fn read_image_data_url(path: &str) -> Result<String, String> {
+    let p = Path::new(path);
+    let meta = std::fs::metadata(p).map_err(|e| e.to_string())?;
+    if meta.len() > 8 * 1024 * 1024 {
+        return Err("Image too large for inline preview (>8 MB)".into());
+    }
+    let bytes = std::fs::read(p).map_err(|e| e.to_string())?;
+    let ext = p
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("png")
+        .to_lowercase();
+    let mime = match ext.as_str() {
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        "gif" => "image/gif",
+        "svg" => "image/svg+xml",
+        _ => "image/png",
+    };
+    Ok(format!("data:{mime};base64,{}", encode_base64(&bytes)))
+}
+
+fn encode_base64(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 63) as usize] as char);
+        out.push(TABLE[((n >> 12) & 63) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[((n >> 6) & 63) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(n & 63) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+pub fn save_pasted_image(bytes: Vec<u8>, ext: &str) -> Result<String, String> {
+    let clean_ext = match ext.to_lowercase().trim_start_matches('.') {
+        "png" | "jpg" | "jpeg" | "webp" | "gif" => {
+            ext.to_lowercase().trim_start_matches('.').to_string()
+        }
+        _ => "png".to_string(),
+    };
+    save_pasted_file(&format!("paste.{clean_ext}"), bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn encodes_base64_correctly() {
+        assert_eq!(encode_base64(b""), "");
+        assert_eq!(encode_base64(b"f"), "Zg==");
+        assert_eq!(encode_base64(b"fo"), "Zm8=");
+        assert_eq!(encode_base64(b"foo"), "Zm9v");
+        assert_eq!(encode_base64(b"Hello"), "SGVsbG8=");
+    }
+
+    #[test]
+    fn opencode_account_env_isolates_xdg_and_config() {
+        let tmp = std::env::temp_dir().join("handoff_test_oc_iso");
+        let pairs = account_env_pairs("opencode", &tmp.to_string_lossy());
+        let keys: Vec<&str> = pairs.iter().map(|(k, _)| k.as_str()).collect();
+        assert!(keys.contains(&"XDG_CONFIG_HOME"));
+        assert!(keys.contains(&"XDG_DATA_HOME"));
+        assert!(keys.contains(&"OPENCODE_CONFIG_DIR"));
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn claude_and_codex_account_env_vars_match() {
+        let cl = account_env_pairs("claude", "C:\\tmp\\cl");
+        assert_eq!(cl[0].0, "CLAUDE_CONFIG_DIR");
+        let cx = account_env_pairs("codex", "C:\\tmp\\cx");
+        assert_eq!(cx[0].0, "CODEX_HOME");
+    }
+
+    #[test]
+    fn parses_agy_and_codex_fixtures() {
+        let agy_raw = r#"{"conversation_id":"6f9289d2","status":"SUCCESS","response":"Hey!","usage":{"input_tokens":18546,"output_tokens":92,"thinking_tokens":65,"cache_read_tokens":13916}}"#;
+        let v: Value = serde_json::from_str(agy_raw).unwrap();
+        assert_eq!(v.get("response").and_then(Value::as_str), Some("Hey!"));
+        assert_eq!(
+            v.get("usage").and_then(|u| u.get("cache_read_tokens")).and_then(Value::as_u64),
+            Some(13916)
+        );
+
+        let codex_raw = r#"{"type":"turn.completed","usage":{"input_tokens":44840,"cached_input_tokens":37246,"output_tokens":32,"reasoning_output_tokens":0}}"#;
+        let cv: Value = serde_json::from_str(codex_raw).unwrap();
+        assert_eq!(cv.get("type").and_then(Value::as_str), Some("turn.completed"));
+        assert_eq!(
+            cv.get("usage").and_then(|u| u.get("cached_input_tokens")).and_then(Value::as_u64),
+            Some(37246)
+        );
+    }
+}
+
+pub fn write_file_text(path: &str, content: &str) -> Result<(), String> {
+    std::fs::write(path, content).map_err(|e| format!("Failed to save file: {e}"))
 }

@@ -1,0 +1,304 @@
+import React, { useMemo, useState } from "react";
+import { Check, Copy } from "lucide-react";
+
+interface Props {
+  text: string;
+}
+
+function renderInline(line: string, keyPrefix: string): React.ReactNode[] {
+  const nodes: React.ReactNode[] = [];
+  // Matches `code`, **bold**, *italic*, [label](url)
+  const re = /(`[^`]+`|\*\*[^*]+\*\*|\*[^*]+\*|\[[^\]]+\]\([^)]+\))/g;
+  let lastIndex = 0;
+  let match: RegExpExecArray | null;
+  let idx = 0;
+
+  while ((match = re.exec(line)) !== null) {
+    if (match.index > lastIndex) {
+      nodes.push(line.slice(lastIndex, match.index));
+    }
+    const tok = match[0];
+    if (tok.startsWith("`") && tok.endsWith("`")) {
+      nodes.push(
+        <code
+          key={`${keyPrefix}-c-${idx++}`}
+          className="rounded bg-zinc-900 px-1.5 py-0.5 font-mono text-[11.5px] text-accent-300 ring-1 ring-zinc-800/80"
+        >
+          {tok.slice(1, -1)}
+        </code>
+      );
+    } else if (tok.startsWith("**") && tok.endsWith("**")) {
+      nodes.push(
+        <strong key={`${keyPrefix}-b-${idx++}`} className="font-semibold text-zinc-100">
+          {tok.slice(2, -2)}
+        </strong>
+      );
+    } else if (tok.startsWith("*") && tok.endsWith("*")) {
+      nodes.push(
+        <em key={`${keyPrefix}-i-${idx++}`} className="italic text-zinc-200">
+          {tok.slice(1, -1)}
+        </em>
+      );
+    } else if (tok.startsWith("[")) {
+      const m = tok.match(/^\[([^\]]+)\]\(([^)]+)\)$/);
+      if (m) {
+        nodes.push(
+          <a
+            key={`${keyPrefix}-a-${idx++}`}
+            href={m[2]}
+            target="_blank"
+            rel="noreferrer"
+            className="text-accent-400 underline decoration-accent-500/40 underline-offset-2 hover:decoration-accent-400"
+          >
+            {m[1]}
+          </a>
+        );
+      } else {
+        nodes.push(tok);
+      }
+    }
+    lastIndex = re.lastIndex;
+  }
+  if (lastIndex < line.length) {
+    nodes.push(line.slice(lastIndex));
+  }
+  return nodes;
+}
+
+const KEYWORDS =
+  /\b(const|let|var|function|return|if|else|for|while|match|switch|case|break|continue|async|await|try|catch|finally|throw|new|class|interface|type|enum|struct|impl|fn|pub|mod|use|from|import|export|default|true|false|null|undefined|None|Some|Ok|Err|def|elif|pass|with|as|in|of|self|this)\b/;
+
+function highlightLine(line: string, lineIdx: number): React.ReactNode[] {
+  const re =
+    /(\/\/.*$|#.*$|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|\b\d+(?:\.\d+)?\b|\b(?:const|let|var|function|return|if|else|for|while|match|switch|case|break|continue|async|await|try|catch|finally|throw|new|class|interface|type|enum|struct|impl|fn|pub|mod|use|from|import|export|default|true|false|null|undefined|None|Some|Ok|Err|def|elif|pass|with|as|in|of|self|this)\b)/g;
+  const nodes: React.ReactNode[] = [];
+  let last = 0;
+  let m: RegExpExecArray | null;
+  let idx = 0;
+
+  while ((m = re.exec(line)) !== null) {
+    if (m.index > last) {
+      nodes.push(line.slice(last, m.index));
+    }
+    const tok = m[0];
+    let cls = "";
+    if (tok.startsWith("//") || tok.startsWith("#")) {
+      cls = "text-zinc-500 italic";
+    } else if (tok.startsWith('"') || tok.startsWith("'") || tok.startsWith("`")) {
+      cls = "text-emerald-300";
+    } else if (/^\d/.test(tok)) {
+      cls = "text-amber-300";
+    } else if (KEYWORDS.test(tok)) {
+      cls = "text-sky-300 font-medium";
+    }
+    nodes.push(
+      cls ? (
+        <span key={`${lineIdx}-${idx++}`} className={cls}>
+          {tok}
+        </span>
+      ) : (
+        tok
+      )
+    );
+    last = re.lastIndex;
+  }
+  if (last < line.length) {
+    nodes.push(line.slice(last));
+  }
+  return nodes;
+}
+
+const CodeBlock: React.FC<{ lang: string; code: string }> = ({ lang, code }) => {
+  const [copied, setCopied] = useState(false);
+
+  const handleCopy = () => {
+    navigator.clipboard.writeText(code);
+    setCopied(true);
+    window.setTimeout(() => setCopied(false), 1400);
+  };
+
+  const lines = code.split("\n");
+
+  return (
+    <div className="my-2.5 overflow-hidden rounded-xl border border-zinc-800/90 bg-zinc-900/70">
+      <div className="flex items-center justify-between border-b border-zinc-800/80 bg-zinc-900 px-3 py-1.5 text-[10.5px]">
+        <span className="font-mono uppercase tracking-wider text-zinc-500">
+          {lang || "code"}
+        </span>
+        <button
+          type="button"
+          onClick={handleCopy}
+          className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-100"
+        >
+          {copied ? (
+            <>
+              <Check size={10} className="text-accent-400" /> Copied
+            </>
+          ) : (
+            <>
+              <Copy size={10} /> Copy
+            </>
+          )}
+        </button>
+      </div>
+      <pre className="overflow-x-auto p-3 font-mono text-[11.5px] leading-[1.6] text-zinc-200">
+        <code>
+          {lines.map((ln, idx) => (
+            <div key={idx}>
+              {highlightLine(ln, idx)}
+              {ln === "" ? "\n" : ""}
+            </div>
+          ))}
+        </code>
+      </pre>
+    </div>
+  );
+};
+
+export const MarkdownView: React.FC<Props> = ({ text }) => {
+  const blocks = useMemo(() => {
+    const out: React.ReactNode[] = [];
+    const lines = text.replace(/\r\n/g, "\n").split("\n");
+    let i = 0;
+    let bKey = 0;
+
+    while (i < lines.length) {
+      const line = lines[i];
+
+      // Fenced code block
+      if (line.trimStart().startsWith("```")) {
+        const lang = line.trimStart().slice(3).trim();
+        const codeLines: string[] = [];
+        i++;
+        while (i < lines.length && !lines[i].trimStart().startsWith("```")) {
+          codeLines.push(lines[i]);
+          i++;
+        }
+        i++; // skip closing fence
+        out.push(<CodeBlock key={`cb-${bKey++}`} lang={lang} code={codeLines.join("\n")} />);
+        continue;
+      }
+
+      // Blank line
+      if (line.trim() === "") {
+        i++;
+        continue;
+      }
+
+      // Headings
+      const hMatch = line.match(/^(#{1,4})\s+(.*)$/);
+      if (hMatch) {
+        const level = hMatch[1].length;
+        const content = renderInline(hMatch[2], `h-${bKey}`);
+        const cls =
+          level === 1
+            ? "mt-4 mb-2 text-[17px] font-semibold tracking-tight text-zinc-100"
+            : level === 2
+              ? "mt-3.5 mb-1.5 text-[15px] font-semibold tracking-tight text-zinc-100"
+              : "mt-3 mb-1 text-[13.5px] font-semibold text-zinc-100";
+        out.push(
+          <div key={`h-${bKey++}`} className={cls}>
+            {content}
+          </div>
+        );
+        i++;
+        continue;
+      }
+
+      // Blockquote
+      if (line.startsWith(">")) {
+        const qLines: string[] = [];
+        while (i < lines.length && lines[i].startsWith(">")) {
+          qLines.push(lines[i].replace(/^>\s?/, ""));
+          i++;
+        }
+        out.push(
+          <blockquote
+            key={`q-${bKey++}`}
+            className="my-2 border-l-2 border-accent-500/50 pl-3 text-[12.5px] leading-6 text-zinc-400"
+          >
+            {qLines.map((ql, idx) => (
+              <div key={idx}>{renderInline(ql, `ql-${bKey}-${idx}`)}</div>
+            ))}
+          </blockquote>
+        );
+        continue;
+      }
+
+      // Unordered list
+      if (/^\s*[-*]\s+/.test(line)) {
+        const items: string[] = [];
+        while (i < lines.length && /^\s*[-*]\s+/.test(lines[i])) {
+          items.push(lines[i].replace(/^\s*[-*]\s+/, ""));
+          i++;
+        }
+        out.push(
+          <ul key={`ul-${bKey++}`} className="my-1.5 list-disc space-y-1 pl-5 text-[13px] leading-6 text-zinc-200">
+            {items.map((it, idx) => (
+              <li key={idx} className="marker:text-zinc-600">
+                {renderInline(it, `ul-${bKey}-${idx}`)}
+              </li>
+            ))}
+          </ul>
+        );
+        continue;
+      }
+
+      // Ordered list
+      if (/^\s*\d+\.\s+/.test(line)) {
+        const items: string[] = [];
+        while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i])) {
+          items.push(lines[i].replace(/^\s*\d+\.\s+/, ""));
+          i++;
+        }
+        out.push(
+          <ol key={`ol-${bKey++}`} className="my-1.5 list-decimal space-y-1 pl-5 text-[13px] leading-6 text-zinc-200">
+            {items.map((it, idx) => (
+              <li key={idx} className="marker:text-zinc-500">
+                {renderInline(it, `ol-${bKey}-${idx}`)}
+              </li>
+            ))}
+          </ol>
+        );
+        continue;
+      }
+
+      // Horizontal rule
+      if (/^---+$/.test(line.trim())) {
+        out.push(<hr key={`hr-${bKey++}`} className="my-3 border-zinc-800" />);
+        i++;
+        continue;
+      }
+
+      // Paragraph (accumulate consecutive non-special lines)
+      const pLines: string[] = [];
+      while (
+        i < lines.length &&
+        lines[i].trim() !== "" &&
+        !lines[i].trimStart().startsWith("```") &&
+        !/^(#{1,4})\s+/.test(lines[i]) &&
+        !lines[i].startsWith(">") &&
+        !/^\s*[-*]\s+/.test(lines[i]) &&
+        !/^\s*\d+\.\s+/.test(lines[i]) &&
+        !/^---+$/.test(lines[i].trim())
+      ) {
+        pLines.push(lines[i]);
+        i++;
+      }
+      out.push(
+        <p key={`p-${bKey++}`} className="my-1.5 text-[13px] leading-[1.65] text-zinc-200">
+          {pLines.map((pl, idx) => (
+            <React.Fragment key={idx}>
+              {idx > 0 && <br />}
+              {renderInline(pl, `p-${bKey}-${idx}`)}
+            </React.Fragment>
+          ))}
+        </p>
+      );
+    }
+
+    return out;
+  }, [text]);
+
+  return <div className="space-y-0.5 break-words">{blocks}</div>;
+};

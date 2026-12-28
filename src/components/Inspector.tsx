@@ -1,0 +1,442 @@
+import React, { useCallback, useEffect, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import {
+  Brain,
+  ChevronRight,
+  Coins,
+  FileCode2,
+  Folder,
+  FolderGit2,
+  FolderOpen,
+  GitBranch,
+  RefreshCw,
+  Terminal,
+  Wrench,
+} from "lucide-react";
+import { DiffView } from "./DiffView";
+import { ToolCard } from "./ToolCard";
+import type { AgentSession, FileEntry } from "../types";
+
+export type InspectorTab = "files" | "thoughts" | "tools" | "tokens";
+
+interface Props {
+  session: AgentSession;
+  inspectorTab: InspectorTab;
+  onTabChange: (tab: InspectorTab) => void;
+  changedFiles: string[];
+  diffStat: string;
+  allThoughts: string[];
+  allTools: { name: string; input: string }[];
+  totalTokens: number;
+  onIsolateWorktree: () => void;
+  onOpenFile: (path: string) => void;
+  notify: (msg: string) => void;
+}
+
+function parsePorcelainPath(line: string): string {
+  const raw = line.slice(3).trim();
+  if (raw.includes(" -> ")) {
+    return raw.split(" -> ").pop()!.trim();
+  }
+  return raw;
+}
+
+export const Inspector: React.FC<Props> = ({
+  session,
+  inspectorTab,
+  onTabChange,
+  changedFiles,
+  diffStat,
+  allThoughts,
+  allTools,
+  totalTokens,
+  onIsolateWorktree,
+  onOpenFile,
+  notify,
+}) => {
+  const [filesMode, setFilesMode] = useState<"changes" | "tree">("changes");
+  const [selectedFile, setSelectedFile] = useState<string | null>(null);
+  const [fileDiff, setFileDiff] = useState("");
+  const [loadingDiff, setLoadingDiff] = useState(false);
+
+  // File tree state
+  const [treeCache, setTreeCache] = useState<Record<string, FileEntry[]>>({});
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const [loadingTree, setLoadingTree] = useState(false);
+
+  const loadFolder = useCallback(async (dirPath: string) => {
+    try {
+      const entries = await invoke<FileEntry[]>("list_dir", { path: dirPath });
+      setTreeCache((p) => ({ ...p, [dirPath]: entries }));
+    } catch (e) {
+      notify(String(e));
+    }
+  }, [notify]);
+
+  useEffect(() => {
+    setSelectedFile(null);
+    setFileDiff("");
+    setTreeCache({});
+    setExpanded({});
+  }, [session.id, session.cwd]);
+
+  useEffect(() => {
+    if (inspectorTab === "files" && filesMode === "tree" && !treeCache[session.cwd]) {
+      setLoadingTree(true);
+      loadFolder(session.cwd).finally(() => setLoadingTree(false));
+    }
+  }, [inspectorTab, filesMode, session.cwd, treeCache, loadFolder]);
+
+  const toggleDir = async (dirPath: string) => {
+    const next = !expanded[dirPath];
+    setExpanded((p) => ({ ...p, [dirPath]: next }));
+    if (next && !treeCache[dirPath]) {
+      await loadFolder(dirPath);
+    }
+  };
+
+  const renderTree = (dirPath: string, depth: number): React.ReactNode => {
+    const entries = treeCache[dirPath] ?? [];
+    if (entries.length === 0) {
+      return (
+        <div
+          style={{ paddingLeft: `${depth * 12 + 12}px` }}
+          className="py-1 text-[10.5px] text-zinc-600"
+        >
+          Empty
+        </div>
+      );
+    }
+    return entries.map((entry) => {
+      const isOpen = Boolean(expanded[entry.path]);
+      return (
+        <div key={entry.path}>
+          <button
+            type="button"
+            onClick={() => (entry.is_dir ? toggleDir(entry.path) : onOpenFile(entry.path))}
+            style={{ paddingLeft: `${depth * 12 + 6}px` }}
+            className="flex w-full items-center gap-1.5 rounded-md py-1 pr-2 text-left font-mono text-[10.5px] text-zinc-300 transition hover:bg-zinc-900 hover:text-zinc-100"
+            title={entry.path}
+          >
+            {entry.is_dir ? (
+              <>
+                <ChevronRight
+                  size={10}
+                  className={`shrink-0 text-zinc-500 transition-transform ${isOpen ? "rotate-90" : ""}`}
+                />
+                {isOpen ? (
+                  <FolderOpen size={12} className="shrink-0 text-accent-400/80" />
+                ) : (
+                  <Folder size={12} className="shrink-0 text-zinc-500" />
+                )}
+              </>
+            ) : (
+              <>
+                <span className="w-[10px] shrink-0" />
+                <FileCode2 size={11} className="shrink-0 text-zinc-500" />
+              </>
+            )}
+            <span className="min-w-0 truncate">{entry.name}</span>
+          </button>
+          {entry.is_dir && isOpen && renderTree(entry.path, depth + 1)}
+        </div>
+      );
+    });
+  };
+
+  const loadDiff = async (path: string | null) => {
+    setSelectedFile(path);
+    setLoadingDiff(true);
+    try {
+      const txt = path
+        ? await invoke<string>("git_diff_file", { cwd: session.cwd, filePath: path })
+        : await invoke<string>("git_full_diff", { cwd: session.cwd });
+      setFileDiff(txt);
+    } catch {
+      setFileDiff("");
+    } finally {
+      setLoadingDiff(false);
+    }
+  };
+
+  return (
+    <aside className="flex w-80 shrink-0 flex-col border-l border-zinc-800/70 bg-zinc-900/35 text-xs">
+      <div className="flex shrink-0 border-b border-zinc-800/80 text-[10.5px]">
+        {(
+          [
+            ["files", "Files", FolderGit2],
+            ["thoughts", "Think", Brain],
+            ["tools", "Tools", Wrench],
+            ["tokens", "Usage", Coins],
+          ] as const
+        ).map(([id, lbl, Icon]) => (
+          <button
+            key={id}
+            onClick={() => onTabChange(id)}
+            className={`flex flex-1 items-center justify-center gap-1 border-b-2 py-2 font-medium transition ${
+              inspectorTab === id
+                ? "border-accent-500 text-zinc-100"
+                : "border-transparent text-zinc-500 hover:text-zinc-200"
+            }`}
+          >
+            <Icon size={11} /> {lbl}
+          </button>
+        ))}
+      </div>
+
+      <div className="min-h-0 flex-1 overflow-y-auto p-3">
+        {inspectorTab === "files" && (
+          <div className="space-y-3">
+            {/* Sub-toggle: Changes | File Tree */}
+            <div className="flex items-center gap-1 rounded-lg bg-zinc-950 p-0.5 text-[10.5px]">
+              <button
+                onClick={() => setFilesMode("changes")}
+                className={`flex-1 rounded-md py-1 font-medium transition ${
+                  filesMode === "changes"
+                    ? "bg-zinc-800 text-zinc-100"
+                    : "text-zinc-500 hover:text-zinc-300"
+                }`}
+              >
+                Changes ({changedFiles.length})
+              </button>
+              <button
+                onClick={() => setFilesMode("tree")}
+                className={`flex-1 rounded-md py-1 font-medium transition ${
+                  filesMode === "tree"
+                    ? "bg-zinc-800 text-zinc-100"
+                    : "text-zinc-500 hover:text-zinc-300"
+                }`}
+              >
+                Explore
+              </button>
+            </div>
+
+            {filesMode === "tree" ? (
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between px-1">
+                  <span className="truncate font-mono text-[10px] text-zinc-500" title={session.cwd}>
+                    {session.cwd}
+                  </span>
+                  <button
+                    onClick={() => {
+                      setLoadingTree(true);
+                      loadFolder(session.cwd).finally(() => setLoadingTree(false));
+                    }}
+                    className="shrink-0 rounded p-1 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200"
+                    title="Refresh file tree"
+                  >
+                    <RefreshCw size={10} className={loadingTree ? "animate-spin" : ""} />
+                  </button>
+                </div>
+                <div className="rounded-lg border border-zinc-800/70 bg-zinc-950/70 p-1">
+                  {loadingTree && !treeCache[session.cwd] ? (
+                    <div className="p-3 text-center text-[11px] text-zinc-500">Loading tree…</div>
+                  ) : (
+                    renderTree(session.cwd, 0)
+                  )}
+                </div>
+              </div>
+            ) : (
+              <>
+                <div className="space-y-1.5">
+                  {[
+                    {
+                      label: "Review in PushPull",
+                      keys: "CTRL ALT R",
+                      icon: FolderGit2,
+                      run: () =>
+                        invoke("open_target", { target: session.cwd, kind: "pushpull" }).catch(
+                          (e) => notify(String(e))
+                        ),
+                    },
+                    {
+                      label: "Terminal",
+                      keys: "CTRL ALT T",
+                      icon: Terminal,
+                      run: () =>
+                        invoke("open_target", { target: session.cwd, kind: "terminal" }).catch(
+                          (e) => notify(String(e))
+                        ),
+                    },
+                    {
+                      label: "New Worktree",
+                      keys: "CTRL ALT W",
+                      icon: GitBranch,
+                      run: onIsolateWorktree,
+                    },
+                  ].map((a) => {
+                    const Icon = a.icon;
+                    return (
+                      <button
+                        key={a.label}
+                        onClick={a.run}
+                        className="flex w-full items-center justify-between rounded-lg border border-zinc-800 bg-zinc-950/80 px-2.5 py-2 text-[11px] text-zinc-300 transition hover:border-zinc-700 hover:bg-zinc-900 hover:text-zinc-100"
+                      >
+                        <span className="flex items-center gap-2">
+                          <Icon size={12} className="text-zinc-500" />
+                          {a.label}
+                        </span>
+                        <kbd className="rounded bg-zinc-900 px-1.5 py-0.5 font-mono text-[9px] text-zinc-500">
+                          {a.keys}
+                        </kbd>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="flex items-center justify-between pt-1">
+                  <span className="font-medium text-zinc-300">
+                    Changed ({changedFiles.length})
+                  </span>
+                  {changedFiles.length > 0 && (
+                    <button
+                      onClick={() => loadDiff(null)}
+                      className="text-[10.5px] text-accent-400 hover:underline"
+                    >
+                      All diff
+                    </button>
+                  )}
+                </div>
+
+                {changedFiles.length === 0 ? (
+                  <div className="text-zinc-500">Clean working tree.</div>
+                ) : (
+                  <div className="space-y-1 font-mono text-[10.5px]">
+                    {changedFiles.map((f) => {
+                      const status = f.slice(0, 2).trim() || "M";
+                      const rel = parsePorcelainPath(f);
+                      const active = selectedFile === rel;
+                      const statusCls = status.includes("?")
+                        ? "text-emerald-400"
+                        : status.includes("D")
+                          ? "text-rose-400"
+                          : "text-amber-300";
+                      return (
+                        <div key={f} className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => loadDiff(rel)}
+                            className={`flex min-w-0 flex-1 items-center gap-2 rounded-md px-2 py-1 text-left transition ${
+                              active
+                                ? "bg-zinc-800 text-zinc-100 ring-1 ring-accent-500/40"
+                                : "bg-zinc-950 text-zinc-300 hover:bg-zinc-900"
+                            }`}
+                            title={`View diff for ${rel}`}
+                          >
+                            <span className={`w-4 shrink-0 text-[10px] font-semibold ${statusCls}`}>
+                              {status}
+                            </span>
+                            <span className="min-w-0 truncate">{rel}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const sep = session.cwd.includes("\\") ? "\\" : "/";
+                              const full = `${session.cwd.replace(/[\\/]+$/, "")}${sep}${rel.replace(/\//g, sep)}`;
+                              onOpenFile(full);
+                            }}
+                            className="shrink-0 rounded p-1 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-100"
+                            title="Open in inline editor"
+                          >
+                            <FileCode2 size={11} />
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {loadingDiff ? (
+                  <div className="text-[11px] text-zinc-500">Loading diff…</div>
+                ) : fileDiff ? (
+                  <div className="space-y-1.5">
+                    <div className="truncate font-mono text-[10px] text-zinc-500">
+                      {selectedFile ?? "Full unstaged diff"}
+                    </div>
+                    <DiffView diff={fileDiff} />
+                  </div>
+                ) : diffStat ? (
+                  <pre className="mt-2 whitespace-pre-wrap rounded-lg bg-zinc-950 p-2 font-mono text-[10px] text-zinc-400">
+                    {diffStat}
+                  </pre>
+                ) : null}
+              </>
+            )}
+          </div>
+        )}
+
+        {inspectorTab === "thoughts" &&
+          (allThoughts.length === 0 ? (
+            <div className="text-zinc-500">No reasoning yet.</div>
+          ) : (
+            <div className="space-y-2">
+              {allThoughts.map((t, i) => (
+                <pre
+                  key={i}
+                  className="whitespace-pre-wrap rounded-lg border border-zinc-800/70 bg-zinc-950 p-2.5 font-mono text-[10.5px] leading-5 text-zinc-300"
+                >
+                  {t}
+                </pre>
+              ))}
+            </div>
+          ))}
+
+        {inspectorTab === "tools" &&
+          (allTools.length === 0 ? (
+            <div className="text-zinc-500">No tool calls yet.</div>
+          ) : (
+            <div className="space-y-1.5">
+              {allTools.map((t, i) => (
+                <ToolCard key={i} name={t.name} input={t.input} />
+              ))}
+            </div>
+          ))}
+
+        {inspectorTab === "tokens" && (
+          <div className="space-y-1.5">
+            {[
+              ["Input", session.inputTokens.toLocaleString()],
+              [
+                "Cached",
+                (session.cachedTokens ?? 0) > 0
+                  ? `${(session.cachedTokens ?? 0).toLocaleString()} (${Math.min(
+                      100,
+                      Math.round(
+                        ((session.cachedTokens ?? 0) / Math.max(1, session.inputTokens)) * 100
+                      )
+                    )}%)`
+                  : "—",
+              ],
+              ["Output", session.outputTokens.toLocaleString()],
+              [
+                "Thinking",
+                (session.thinkingTokens ?? 0) > 0
+                  ? (session.thinkingTokens ?? 0).toLocaleString()
+                  : "—",
+              ],
+              ["Session Total", totalTokens.toLocaleString()],
+              [
+                "Last turn",
+                session.lastDurationMs > 0
+                  ? `${(session.lastDurationMs / 1000).toFixed(1)}s`
+                  : "—",
+              ],
+              [
+                "CLI Session",
+                session.providerSessionId ? `${session.providerSessionId.slice(0, 12)}…` : "New",
+              ],
+            ].map(([k, v]) => (
+              <div
+                key={k}
+                className="flex items-center justify-between rounded-lg bg-zinc-950 px-3 py-2"
+              >
+                <span className="text-zinc-400">{k}</span>
+                <span className="font-mono font-semibold text-zinc-100">{v}</span>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </aside>
+  );
+};
