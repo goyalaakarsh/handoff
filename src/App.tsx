@@ -721,6 +721,7 @@ export default function App() {
 
   const dispatchRef = useRef(dispatchPrompt);
   dispatchRef.current = dispatchPrompt;
+  const pendingSteerRef = useRef<Record<string, { text: string; attachments: string[] }>>({});
 
   useEffect(() => {
     let unlisten: (() => void) | null = null;
@@ -746,6 +747,11 @@ export default function App() {
             return s;
           }
           if (p.kind === "cancelled") {
+            const steered = pendingSteerRef.current[s.id];
+            if (steered) {
+              delete pendingSteerRef.current[s.id];
+              nextPrompt = { sid: s.id, text: steered.text, attachments: steered.attachments };
+            }
             const msgs = [...s.messages];
             const last = msgs[msgs.length - 1];
             if (last && last.role === "assistant") {
@@ -766,13 +772,15 @@ export default function App() {
             };
           }
           if (p.kind === "done") {
+            const msgs = [...s.messages];
+            const last = msgs[msgs.length - 1];
+            const hadError = Boolean(last?.error || last?.authError || last?.quotaError);
             const nextQueue = [...s.queue];
-            if (nextQueue.length > 0) {
+            // Pause queue automatically on error/auth/quota so remaining prompts aren't burned
+            if (!hadError && nextQueue.length > 0) {
               const head = nextQueue.shift()!;
               nextPrompt = { sid: s.id, text: head.text, attachments: head.attachments };
             }
-            const msgs = [...s.messages];
-            const last = msgs[msgs.length - 1];
             if (last && last.role === "assistant") {
               msgs[msgs.length - 1] = {
                 ...last,
@@ -784,7 +792,7 @@ export default function App() {
             }
             return {
               ...s,
-              status: "idle" as const,
+              status: hadError ? ("error" as const) : ("idle" as const),
               messages: msgs,
               queue: nextQueue,
               lastDurationMs: p.duration_ms ?? s.lastDurationMs,
@@ -1060,8 +1068,8 @@ export default function App() {
     setAttachments([]);
     if (activeSession.status === "running") {
       if (queueBehavior === "immediate") {
+        pendingSteerRef.current[activeSession.id] = { text, attachments: attach };
         invoke("stop_session", { sessionId: activeSession.id }).catch(() => {});
-        window.setTimeout(() => dispatchPrompt(activeSession.id, text, attach), 120);
         notify("Steering current turn…");
       } else {
         setSessions((prev) =>
@@ -1543,7 +1551,7 @@ export default function App() {
               <div className="mx-auto max-w-[740px] space-y-6">
                 {activeSession.messages.map((m) =>
                   m.role === "user" ? (
-                    <div key={m.id} className="flex flex-col items-end gap-1.5">
+                    <div key={m.id} className="group flex flex-col items-end gap-1.5">
                       {m.attachments && m.attachments.length > 0 && (
                         <div className="flex flex-wrap justify-end gap-1.5">
                           {m.attachments.map((a) => (
@@ -1553,6 +1561,41 @@ export default function App() {
                       )}
                       <div className="max-w-[85%] rounded-2xl bg-zinc-900 px-4 py-2.5 text-[13px] leading-relaxed text-zinc-100 ring-1 ring-zinc-800/80">
                         {m.text}
+                      </div>
+                      <div className="flex items-center gap-1 opacity-0 transition group-hover:opacity-100">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            navigator.clipboard.writeText(m.text);
+                            notify("Copied prompt");
+                          }}
+                          className="rounded px-1.5 py-0.5 text-[10px] text-zinc-500 hover:bg-zinc-900 hover:text-zinc-200"
+                          title="Copy prompt"
+                        >
+                          Copy
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setDraft(m.text);
+                            if (m.attachments && m.attachments.length > 0) {
+                              setAttachments(m.attachments);
+                            }
+                            notify("Loaded into composer for editing");
+                          }}
+                          className="rounded px-1.5 py-0.5 text-[10px] text-zinc-500 hover:bg-zinc-900 hover:text-zinc-200"
+                          title="Edit & resend"
+                        >
+                          Edit
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => dispatchPrompt(activeSession.id, m.text, m.attachments ?? [])}
+                          className="rounded px-1.5 py-0.5 text-[10px] text-zinc-500 hover:bg-zinc-900 hover:text-accent-300"
+                          title="Retry prompt"
+                        >
+                          Retry
+                        </button>
                       </div>
                     </div>
                   ) : (
@@ -1824,26 +1867,140 @@ export default function App() {
             <div className="shrink-0 px-6 pb-4 pt-2">
               <div className="mx-auto max-w-[740px]">
                 {activeSession.queue.length > 0 && (
-                  <div className="mb-2 flex flex-wrap items-center gap-1.5 px-1 text-[11px]">
-                    <span className="text-amber-300">Queued:</span>
-                    {activeSession.queue.map((q) => (
-                      <span
-                        key={q.id}
-                        className="inline-flex items-center gap-1.5 rounded-full bg-zinc-900 px-2.5 py-0.5 text-zinc-200 ring-1 ring-zinc-800"
-                      >
-                        <span className="max-w-[200px] truncate">{q.text}</span>
-                        <button
-                          onClick={() =>
-                            updateActiveSession({
-                              queue: activeSession.queue.filter((x) => x.id !== q.id),
-                            })
-                          }
-                          className="text-zinc-500 hover:text-rose-400"
-                        >
-                          <X size={10} />
-                        </button>
+                  <div className="mb-2 overflow-hidden rounded-xl border border-zinc-800 bg-zinc-900/90 text-[11px] shadow-lg">
+                    <div className="flex items-center justify-between border-b border-zinc-800/80 px-3 py-1.5">
+                      <span className="flex items-center gap-2 font-medium text-amber-300">
+                        Queued ({activeSession.queue.length})
+                        {activeSession.status === "error" && (
+                          <span className="rounded bg-rose-500/15 px-1.5 py-0.5 text-[9.5px] text-rose-300">
+                            Paused on error
+                          </span>
+                        )}
                       </span>
-                    ))}
+                      <div className="flex items-center gap-1.5">
+                        {activeSession.status !== "running" && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const head = activeSession.queue[0];
+                              if (!head) return;
+                              updateActiveSession({ queue: activeSession.queue.slice(1) });
+                              dispatchPrompt(activeSession.id, head.text, head.attachments);
+                            }}
+                            className="rounded bg-accent-600 px-2 py-0.5 text-[10px] font-semibold text-white hover:bg-accent-500"
+                          >
+                            Resume
+                          </button>
+                        )}
+                        {activeSession.queue.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={() => updateActiveSession({ queue: [] })}
+                            className="rounded px-1.5 py-0.5 text-[10px] text-zinc-400 hover:bg-zinc-800 hover:text-rose-300"
+                          >
+                            Clear all
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    <div className="max-h-40 divide-y divide-zinc-800/60 overflow-y-auto">
+                      {activeSession.queue.map((q, idx) => (
+                        <div
+                          key={q.id}
+                          className="flex items-center gap-2 px-3 py-1.5 hover:bg-zinc-800/40"
+                        >
+                          <span className="w-5 shrink-0 font-mono text-[10px] text-zinc-500">
+                            #{idx + 1}
+                          </span>
+                          <div className="min-w-0 flex-1">
+                            <div className="truncate text-zinc-200">{q.text}</div>
+                            {q.attachments.length > 0 && (
+                              <div className="text-[9.5px] text-zinc-500">
+                                {q.attachments.length} attachment{q.attachments.length === 1 ? "" : "s"}
+                              </div>
+                            )}
+                          </div>
+                          <div className="flex shrink-0 items-center gap-0.5">
+                            {idx > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const next = [...activeSession.queue];
+                                  [next[idx - 1], next[idx]] = [next[idx], next[idx - 1]];
+                                  updateActiveSession({ queue: next });
+                                }}
+                                className="rounded px-1 py-0.5 text-[10px] text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
+                                title="Move up"
+                              >
+                                ↑
+                              </button>
+                            )}
+                            {idx < activeSession.queue.length - 1 && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const next = [...activeSession.queue];
+                                  [next[idx + 1], next[idx]] = [next[idx], next[idx + 1]];
+                                  updateActiveSession({ queue: next });
+                                }}
+                                className="rounded px-1 py-0.5 text-[10px] text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
+                                title="Move down"
+                              >
+                                ↓
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setDraft(q.text);
+                                setAttachments(q.attachments);
+                                updateActiveSession({
+                                  queue: activeSession.queue.filter((x) => x.id !== q.id),
+                                });
+                              }}
+                              className="rounded p-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
+                              title="Edit in composer"
+                            >
+                              <Pencil size={10} />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                updateActiveSession({
+                                  queue: activeSession.queue.filter((x) => x.id !== q.id),
+                                });
+                                if (activeSession.status === "running") {
+                                  pendingSteerRef.current[activeSession.id] = {
+                                    text: q.text,
+                                    attachments: q.attachments,
+                                  };
+                                  invoke("stop_session", { sessionId: activeSession.id }).catch(() => {});
+                                  notify("Steering to queued prompt…");
+                                } else {
+                                  dispatchPrompt(activeSession.id, q.text, q.attachments);
+                                }
+                              }}
+                              className="rounded px-1.5 py-0.5 text-[10px] font-medium text-accent-300 hover:bg-zinc-800"
+                              title="Send now"
+                            >
+                              Now
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                updateActiveSession({
+                                  queue: activeSession.queue.filter((x) => x.id !== q.id),
+                                })
+                              }
+                              className="rounded p-1 text-zinc-500 hover:bg-zinc-800 hover:text-rose-400"
+                              title="Remove from queue"
+                            >
+                              <X size={10} />
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
                   </div>
                 )}
 
