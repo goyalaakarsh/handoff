@@ -7,8 +7,8 @@ interface Props {
 
 function renderInline(line: string, keyPrefix: string): React.ReactNode[] {
   const nodes: React.ReactNode[] = [];
-  // Matches `code`, **bold**, *italic*, [label](url)
-  const re = /(`[^`]+`|\*\*[^*]+\*\*|\*[^*]+\*|\[[^\]]+\]\([^)]+\))/g;
+  // Matches `code`, ***bold italic***, **bold**, *italic*, ~~strike~~, [label](url)
+  const re = /(`[^`]+`|\*\*\*[^*]+\*\*\*|\*\*[^*]+\*\*|\*[^*]+\*|~~[^~]+~~|\[[^\]]+\]\([^)]+\))/g;
   let lastIndex = 0;
   let match: RegExpExecArray | null;
   let idx = 0;
@@ -27,6 +27,12 @@ function renderInline(line: string, keyPrefix: string): React.ReactNode[] {
           {tok.slice(1, -1)}
         </code>
       );
+    } else if (tok.startsWith("***") && tok.endsWith("***")) {
+      nodes.push(
+        <strong key={`${keyPrefix}-bi-${idx++}`} className="font-semibold italic text-zinc-100">
+          {tok.slice(3, -3)}
+        </strong>
+      );
     } else if (tok.startsWith("**") && tok.endsWith("**")) {
       nodes.push(
         <strong key={`${keyPrefix}-b-${idx++}`} className="font-semibold text-zinc-100">
@@ -38,6 +44,12 @@ function renderInline(line: string, keyPrefix: string): React.ReactNode[] {
         <em key={`${keyPrefix}-i-${idx++}`} className="italic text-zinc-200">
           {tok.slice(1, -1)}
         </em>
+      );
+    } else if (tok.startsWith("~~") && tok.endsWith("~~")) {
+      nodes.push(
+        <del key={`${keyPrefix}-s-${idx++}`} className="text-zinc-500 line-through">
+          {tok.slice(2, -2)}
+        </del>
       );
     } else if (tok.startsWith("[")) {
       const m = tok.match(/^\[([^\]]+)\]\(([^)]+)\)$/);
@@ -110,13 +122,11 @@ function highlightLine(line: string, lineIdx: number): React.ReactNode[] {
 
 const CodeBlock: React.FC<{ lang: string; code: string }> = ({ lang, code }) => {
   const [copied, setCopied] = useState(false);
-
   const handleCopy = () => {
     navigator.clipboard.writeText(code);
     setCopied(true);
     window.setTimeout(() => setCopied(false), 1400);
   };
-
   const lines = code.split("\n");
 
   return (
@@ -155,6 +165,33 @@ const CodeBlock: React.FC<{ lang: string; code: string }> = ({ lang, code }) => 
   );
 };
 
+function parseTableRow(line: string): string[] {
+  return line
+    .trim()
+    .replace(/^\|/, "")
+    .replace(/\|$/, "")
+    .split("|")
+    .map((c) => c.trim());
+}
+
+function isTableSeparator(line: string): boolean {
+  const t = line.trim();
+  if (!t.includes("|")) return false;
+  return parseTableRow(t).every((cell) => /^:?-{2,}:?$/.test(cell));
+}
+
+function parseAlignment(cell: string): "left" | "center" | "right" {
+  const l = cell.startsWith(":");
+  const r = cell.endsWith(":");
+  if (l && r) return "center";
+  if (r) return "right";
+  return "left";
+}
+
+function isListItem(line: string): boolean {
+  return /^\s*(?:[-*]|\d+\.)\s+/.test(line);
+}
+
 export const MarkdownView: React.FC<Props> = ({ text }) => {
   const blocks = useMemo(() => {
     const out: React.ReactNode[] = [];
@@ -174,7 +211,7 @@ export const MarkdownView: React.FC<Props> = ({ text }) => {
           codeLines.push(lines[i]);
           i++;
         }
-        i++; // skip closing fence
+        i++;
         out.push(<CodeBlock key={`cb-${bKey++}`} lang={lang} code={codeLines.join("\n")} />);
         continue;
       }
@@ -182,6 +219,61 @@ export const MarkdownView: React.FC<Props> = ({ text }) => {
       // Blank line
       if (line.trim() === "") {
         i++;
+        continue;
+      }
+
+      // GFM Table
+      if (
+        line.includes("|") &&
+        i + 1 < lines.length &&
+        isTableSeparator(lines[i + 1])
+      ) {
+        const headers = parseTableRow(line);
+        const aligns = parseTableRow(lines[i + 1]).map(parseAlignment);
+        i += 2;
+        const bodyRows: string[][] = [];
+        while (i < lines.length && lines[i].includes("|") && lines[i].trim() !== "") {
+          bodyRows.push(parseTableRow(lines[i]));
+          i++;
+        }
+        const tk = bKey++;
+        out.push(
+          <div key={`tbl-${tk}`} className="my-2.5 overflow-x-auto rounded-xl border border-zinc-800/90">
+            <table className="w-full border-collapse text-left text-[12px]">
+              <thead className="bg-zinc-900/90 text-zinc-200">
+                <tr>
+                  {headers.map((h, ci) => (
+                    <th
+                      key={ci}
+                      style={{ textAlign: aligns[ci] ?? "left" }}
+                      className="border-b border-zinc-800 px-3 py-2 font-semibold"
+                    >
+                      {renderInline(h, `th-${tk}-${ci}`)}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {bodyRows.map((row, ri) => (
+                  <tr
+                    key={ri}
+                    className="border-b border-zinc-800/60 last:border-b-0 even:bg-zinc-900/30"
+                  >
+                    {headers.map((_, ci) => (
+                      <td
+                        key={ci}
+                        style={{ textAlign: aligns[ci] ?? "left" }}
+                        className="px-3 py-1.5 text-zinc-300"
+                      >
+                        {renderInline(row[ci] ?? "", `td-${tk}-${ri}-${ci}`)}
+                      </td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        );
         continue;
       }
 
@@ -212,53 +304,94 @@ export const MarkdownView: React.FC<Props> = ({ text }) => {
           qLines.push(lines[i].replace(/^>\s?/, ""));
           i++;
         }
+        const qk = bKey++;
         out.push(
           <blockquote
-            key={`q-${bKey++}`}
+            key={`q-${qk}`}
             className="my-2 border-l-2 border-accent-500/50 pl-3 text-[12.5px] leading-6 text-zinc-400"
           >
             {qLines.map((ql, idx) => (
-              <div key={idx}>{renderInline(ql, `ql-${bKey}-${idx}`)}</div>
+              <div key={idx}>{renderInline(ql, `ql-${qk}-${idx}`)}</div>
             ))}
           </blockquote>
         );
         continue;
       }
 
-      // Unordered list
-      if (/^\s*[-*]\s+/.test(line)) {
-        const items: string[] = [];
-        while (i < lines.length && /^\s*[-*]\s+/.test(lines[i])) {
-          items.push(lines[i].replace(/^\s*[-*]\s+/, ""));
+      // Lists (supports task checkboxes + nested indentation + preserved ordered numbers!)
+      if (isListItem(line)) {
+        const items: {
+          indent: number;
+          orderedNum: string | null;
+          checked: boolean | null;
+          body: string;
+        }[] = [];
+        while (i < lines.length && isListItem(lines[i])) {
+          const raw = lines[i];
+          const indentMatch = raw.match(/^(\s*)/);
+          const indent = indentMatch ? Math.floor(indentMatch[1].length / 2) : 0;
+          const ordMatch = raw.match(/^\s*(\d+)\.\s+(.*)$/);
+          if (ordMatch) {
+            items.push({
+              indent,
+              orderedNum: ordMatch[1],
+              checked: null,
+              body: ordMatch[2],
+            });
+          } else {
+            const ulMatch = raw.match(/^\s*[-*]\s+(.*)$/);
+            const bodyRaw = ulMatch ? ulMatch[1] : raw.trim();
+            const taskMatch = bodyRaw.match(/^\[( |x|X)\]\s+(.*)$/);
+            if (taskMatch) {
+              items.push({
+                indent,
+                orderedNum: null,
+                checked: taskMatch[1].toLowerCase() === "x",
+                body: taskMatch[2],
+              });
+            } else {
+              items.push({
+                indent,
+                orderedNum: null,
+                checked: null,
+                body: bodyRaw,
+              });
+            }
+          }
           i++;
         }
+        const lk = bKey++;
         out.push(
-          <ul key={`ul-${bKey++}`} className="my-1.5 list-disc space-y-1 pl-5 text-[13px] leading-6 text-zinc-200">
+          <div key={`lst-${lk}`} className="my-1.5 space-y-1 text-[13px] leading-6 text-zinc-200">
             {items.map((it, idx) => (
-              <li key={idx} className="marker:text-zinc-600">
-                {renderInline(it, `ul-${bKey}-${idx}`)}
-              </li>
+              <div
+                key={idx}
+                style={{ paddingLeft: `${it.indent * 18}px` }}
+                className="flex items-start gap-2"
+              >
+                {it.checked !== null ? (
+                  <span
+                    className={`mt-[5px] inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded border ${
+                      it.checked
+                        ? "border-accent-500 bg-accent-600 text-white"
+                        : "border-zinc-600 bg-zinc-950"
+                    }`}
+                  >
+                    {it.checked && <Check size={9} strokeWidth={3} />}
+                  </span>
+                ) : it.orderedNum !== null ? (
+                  <span className="w-4 shrink-0 text-right font-mono text-[11.5px] text-zinc-500">
+                    {it.orderedNum}.
+                  </span>
+                ) : (
+                  <span className="mt-[10px] h-1 w-1 shrink-0 rounded-full bg-zinc-500" />
+                )}
+                <div className={it.checked ? "min-w-0 flex-1 text-zinc-400 line-through" : "min-w-0 flex-1"}>
+                  {renderInline(it.body, `li-${lk}-${idx}`)}
+                </div>
+              </div>
             ))}
-          </ul>
-        );
-        continue;
-      }
-
-      // Ordered list
-      if (/^\s*\d+\.\s+/.test(line)) {
-        const items: string[] = [];
-        while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i])) {
-          items.push(lines[i].replace(/^\s*\d+\.\s+/, ""));
-          i++;
-        }
-        out.push(
-          <ol key={`ol-${bKey++}`} className="my-1.5 list-decimal space-y-1 pl-5 text-[13px] leading-6 text-zinc-200">
-            {items.map((it, idx) => (
-              <li key={idx} className="marker:text-zinc-500">
-                {renderInline(it, `ol-${bKey}-${idx}`)}
-              </li>
-            ))}
-          </ol>
+          </div>
         );
         continue;
       }
@@ -270,7 +403,7 @@ export const MarkdownView: React.FC<Props> = ({ text }) => {
         continue;
       }
 
-      // Paragraph (accumulate consecutive non-special lines)
+      // Paragraph
       const pLines: string[] = [];
       while (
         i < lines.length &&
@@ -278,19 +411,20 @@ export const MarkdownView: React.FC<Props> = ({ text }) => {
         !lines[i].trimStart().startsWith("```") &&
         !/^(#{1,4})\s+/.test(lines[i]) &&
         !lines[i].startsWith(">") &&
-        !/^\s*[-*]\s+/.test(lines[i]) &&
-        !/^\s*\d+\.\s+/.test(lines[i]) &&
-        !/^---+$/.test(lines[i].trim())
+        !isListItem(lines[i]) &&
+        !/^---+$/.test(lines[i].trim()) &&
+        !(lines[i].includes("|") && i + 1 < lines.length && isTableSeparator(lines[i + 1]))
       ) {
         pLines.push(lines[i]);
         i++;
       }
+      const pk = bKey++;
       out.push(
-        <p key={`p-${bKey++}`} className="my-1.5 text-[13px] leading-[1.65] text-zinc-200">
+        <p key={`p-${pk}`} className="my-1.5 text-[13px] leading-[1.65] text-zinc-200">
           {pLines.map((pl, idx) => (
             <React.Fragment key={idx}>
               {idx > 0 && <br />}
-              {renderInline(pl, `p-${bKey}-${idx}`)}
+              {renderInline(pl, `p-${pk}-${idx}`)}
             </React.Fragment>
           ))}
         </p>

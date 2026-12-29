@@ -20,6 +20,11 @@ export const PROVIDER_META: Record<ProviderId, { label: string; dot: string }> =
   claude: { label: "Claude Code", dot: "bg-amber-400" },
   codex: { label: "Codex", dot: "bg-sky-400" },
   opencode: { label: "OpenCode", dot: "bg-violet-400" },
+  gemini: { label: "Gemini CLI", dot: "bg-cyan-400" },
+  aider: { label: "Aider", dot: "bg-rose-400" },
+  cursor: { label: "Cursor", dot: "bg-indigo-400" },
+  copilot: { label: "GitHub Copilot", dot: "bg-teal-400" },
+  kiro: { label: "Kiro", dot: "bg-fuchsia-400" },
 };
 
 function folderLabel(p: string): string {
@@ -168,28 +173,52 @@ export const Sidebar: React.FC<Props> = ({
           <Plus size={13} strokeWidth={2.5} /> New session
         </button>
 
-        {/* Quick-launch pills for all 4 providers */}
-        <div className="grid grid-cols-4 gap-1">
-          {(["claude", "opencode", "codex", "agy"] as ProviderId[]).map((pid) => {
-            const st = agents.find((a) => a.id === pid);
-            const short =
-              pid === "opencode" ? "OC" : pid === "claude" ? "CC" : pid === "codex" ? "CX" : "AG";
-            return (
-              <button
-                key={pid}
-                onClick={() => onNewSession(pid)}
-                className="flex items-center justify-center gap-1 rounded-md border border-zinc-800/90 bg-zinc-950/70 py-1 text-[10px] font-medium text-zinc-300 transition hover:border-zinc-700 hover:bg-zinc-900 hover:text-zinc-100"
-                title={`New ${PROVIDER_META[pid].label} session (${st?.installed ? "Installed" : "Not installed"})`}
-              >
-                <span
-                  className={`h-1.5 w-1.5 rounded-full ${
-                    st?.installed ? PROVIDER_META[pid].dot : "bg-zinc-700"
-                  }`}
-                />
-                {short}
-              </button>
-            );
-          })}
+        {/* Quick-launch pills (installed CLIs first, clean compact grid) */}
+        <div className="flex flex-wrap gap-1">
+          {(() => {
+            const allPids: ProviderId[] = [
+              "claude",
+              "opencode",
+              "codex",
+              "agy",
+              "gemini",
+              "aider",
+              "cursor",
+              "copilot",
+              "kiro",
+            ];
+            const installed = allPids.filter((id) => agents.find((a) => a.id === id)?.installed);
+            const shown = installed.length >= 2 ? installed : allPids.slice(0, 6);
+            const shortMap: Record<ProviderId, string> = {
+              claude: "CC",
+              opencode: "OC",
+              codex: "CX",
+              agy: "AG",
+              gemini: "GM",
+              aider: "AI",
+              cursor: "CR",
+              copilot: "GH",
+              kiro: "KR",
+            };
+            return shown.map((pid) => {
+              const st = agents.find((a) => a.id === pid);
+              return (
+                <button
+                  key={pid}
+                  onClick={() => onNewSession(pid)}
+                  className="flex min-w-[44px] flex-1 items-center justify-center gap-1 rounded-md border border-zinc-800/90 bg-zinc-950/70 px-1.5 py-1 text-[10px] font-medium text-zinc-300 transition hover:border-zinc-700 hover:bg-zinc-900 hover:text-zinc-100"
+                  title={`New ${PROVIDER_META[pid].label} session (${st?.installed ? "Installed" : "Not installed"})`}
+                >
+                  <span
+                    className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                      st?.installed ? PROVIDER_META[pid].dot : "bg-zinc-700"
+                    }`}
+                  />
+                  {shortMap[pid]}
+                </button>
+              );
+            });
+          })()}
         </div>
 
         {/* Search + group toggle */}

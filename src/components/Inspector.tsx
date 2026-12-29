@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import {
   Brain,
+  Check,
   ChevronRight,
   Coins,
   FileCode2,
@@ -9,7 +10,10 @@ import {
   FolderGit2,
   FolderOpen,
   GitBranch,
+  Minus,
+  Plus,
   RefreshCw,
+  RotateCcw,
   Terminal,
   Wrench,
 } from "lucide-react";
@@ -28,8 +32,10 @@ interface Props {
   allThoughts: string[];
   allTools: { name: string; input: string }[];
   totalTokens: number;
+  wrapDiffs?: boolean;
   onIsolateWorktree: () => void;
   onOpenFile: (path: string) => void;
+  onRefreshGit: () => void;
   notify: (msg: string) => void;
 }
 
@@ -50,14 +56,18 @@ export const Inspector: React.FC<Props> = ({
   allThoughts,
   allTools,
   totalTokens,
+  wrapDiffs = false,
   onIsolateWorktree,
   onOpenFile,
+  onRefreshGit,
   notify,
 }) => {
   const [filesMode, setFilesMode] = useState<"changes" | "tree">("changes");
   const [selectedFile, setSelectedFile] = useState<string | null>(null);
   const [fileDiff, setFileDiff] = useState("");
   const [loadingDiff, setLoadingDiff] = useState(false);
+  const [commitMsg, setCommitMsg] = useState("");
+  const [committing, setCommitting] = useState(false);
 
   // File tree state
   const [treeCache, setTreeCache] = useState<Record<string, FileEntry[]>>({});
@@ -303,20 +313,26 @@ export const Inspector: React.FC<Props> = ({
                 ) : (
                   <div className="space-y-1 font-mono text-[10.5px]">
                     {changedFiles.map((f) => {
+                      const x = f[0] ?? " ";
+                      const y = f[1] ?? " ";
+                      const isStaged = x !== " " && x !== "?";
+                      const isUntracked = x === "?" && y === "?";
                       const status = f.slice(0, 2).trim() || "M";
                       const rel = parsePorcelainPath(f);
                       const active = selectedFile === rel;
-                      const statusCls = status.includes("?")
+                      const statusCls = isUntracked
                         ? "text-emerald-400"
                         : status.includes("D")
                           ? "text-rose-400"
-                          : "text-amber-300";
+                          : isStaged
+                            ? "text-accent-400"
+                            : "text-amber-300";
                       return (
-                        <div key={f} className="flex items-center gap-1">
+                        <div key={f} className="group flex items-center gap-0.5">
                           <button
                             type="button"
                             onClick={() => loadDiff(rel)}
-                            className={`flex min-w-0 flex-1 items-center gap-2 rounded-md px-2 py-1 text-left transition ${
+                            className={`flex min-w-0 flex-1 items-center gap-1.5 rounded-md px-2 py-1 text-left transition ${
                               active
                                 ? "bg-zinc-800 text-zinc-100 ring-1 ring-accent-500/40"
                                 : "bg-zinc-950 text-zinc-300 hover:bg-zinc-900"
@@ -328,6 +344,60 @@ export const Inspector: React.FC<Props> = ({
                             </span>
                             <span className="min-w-0 truncate">{rel}</span>
                           </button>
+                          {isStaged ? (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                invoke("git_unstage_file", { cwd: session.cwd, filePath: rel })
+                                  .then(() => {
+                                    onRefreshGit();
+                                    notify(`Unstaged ${rel}`);
+                                  })
+                                  .catch((e) => notify(String(e)))
+                              }
+                              className="shrink-0 rounded p-1 text-zinc-500 hover:bg-zinc-800 hover:text-amber-300"
+                              title="Unstage file"
+                            >
+                              <Minus size={10} />
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                invoke("git_stage_file", { cwd: session.cwd, filePath: rel })
+                                  .then(() => {
+                                    onRefreshGit();
+                                    notify(`Staged ${rel}`);
+                                  })
+                                  .catch((e) => notify(String(e)))
+                              }
+                              className="shrink-0 rounded p-1 text-zinc-500 hover:bg-zinc-800 hover:text-emerald-400"
+                              title="Stage file"
+                            >
+                              <Plus size={10} />
+                            </button>
+                          )}
+                          {!isUntracked && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                invoke("git_discard_file", { cwd: session.cwd, filePath: rel })
+                                  .then(() => {
+                                    onRefreshGit();
+                                    if (selectedFile === rel) {
+                                      setSelectedFile(null);
+                                      setFileDiff("");
+                                    }
+                                    notify(`Discarded ${rel}`);
+                                  })
+                                  .catch((e) => notify(String(e)))
+                              }
+                              className="hidden shrink-0 rounded p-1 text-zinc-500 hover:bg-zinc-800 hover:text-rose-400 group-hover:inline-flex"
+                              title="Discard changes"
+                            >
+                              <RotateCcw size={10} />
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => {
@@ -346,6 +416,39 @@ export const Inspector: React.FC<Props> = ({
                   </div>
                 )}
 
+                {changedFiles.length > 0 && (
+                  <div className="space-y-1.5 rounded-lg border border-zinc-800/80 bg-zinc-950/70 p-2">
+                    <input
+                      value={commitMsg}
+                      onChange={(e) => setCommitMsg(e.target.value)}
+                      placeholder="Commit message (staged files)…"
+                      className="w-full rounded-md border border-zinc-800 bg-zinc-900 px-2 py-1 text-[11px] text-zinc-200 outline-none focus:border-accent-500"
+                    />
+                    <button
+                      type="button"
+                      disabled={!commitMsg.trim() || committing}
+                      onClick={async () => {
+                        setCommitting(true);
+                        try {
+                          await invoke("git_commit", { cwd: session.cwd, message: commitMsg });
+                          setCommitMsg("");
+                          setFileDiff("");
+                          setSelectedFile(null);
+                          onRefreshGit();
+                          notify("Committed staged changes");
+                        } catch (e) {
+                          notify(String(e));
+                        } finally {
+                          setCommitting(false);
+                        }
+                      }}
+                      className="flex w-full items-center justify-center gap-1.5 rounded-md bg-accent-600 px-2.5 py-1.5 text-[11px] font-medium text-white transition hover:bg-accent-500 disabled:opacity-40"
+                    >
+                      <Check size={11} /> Commit Staged
+                    </button>
+                  </div>
+                )}
+
                 {loadingDiff ? (
                   <div className="text-[11px] text-zinc-500">Loading diff…</div>
                 ) : fileDiff ? (
@@ -353,7 +456,7 @@ export const Inspector: React.FC<Props> = ({
                     <div className="truncate font-mono text-[10px] text-zinc-500">
                       {selectedFile ?? "Full unstaged diff"}
                     </div>
-                    <DiffView diff={fileDiff} />
+                    <DiffView diff={fileDiff} wrap={wrapDiffs} />
                   </div>
                 ) : diffStat ? (
                   <pre className="mt-2 whitespace-pre-wrap rounded-lg bg-zinc-950 p-2 font-mono text-[10px] text-zinc-400">

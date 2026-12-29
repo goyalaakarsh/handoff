@@ -38,6 +38,11 @@ const ENV_HINT: Record<ProviderId, string> = {
   codex: "CODEX_HOME",
   opencode: "XDG_CONFIG_HOME + XDG_DATA_HOME + OPENCODE_CONFIG_DIR",
   agy: "HOME + USERPROFILE",
+  gemini: "GEMINI_CLI_HOME",
+  aider: "HOME",
+  cursor: "HOME",
+  copilot: "HOME",
+  kiro: "HOME",
 };
 
 export const AccountsView: React.FC<Props> = ({
@@ -347,6 +352,11 @@ export const AccountsView: React.FC<Props> = ({
                   { value: "claude", label: "Claude Code" },
                   { value: "codex", label: "Codex CLI" },
                   { value: "opencode", label: "OpenCode" },
+                  { value: "gemini", label: "Gemini CLI" },
+                  { value: "aider", label: "Aider" },
+                  { value: "cursor", label: "Cursor" },
+                  { value: "copilot", label: "GitHub Copilot" },
+                  { value: "kiro", label: "Kiro" },
                 ]}
               />
             </div>

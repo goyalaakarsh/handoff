@@ -1,3 +1,4 @@
+mod acp;
 mod agents;
 
 use agents::{AccountAuthStatus, AgentStatus, FileEntry, HandoffConfig, PromptRequest, RunningProcesses};
@@ -103,6 +104,34 @@ async fn git_full_diff(cwd: String) -> String {
     tauri::async_runtime::spawn_blocking(move || agents::git_full_diff(&cwd))
         .await
         .unwrap_or_default()
+}
+
+#[tauri::command]
+async fn git_stage_file(cwd: String, file_path: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || agents::git_stage_file(&cwd, &file_path))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn git_unstage_file(cwd: String, file_path: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || agents::git_unstage_file(&cwd, &file_path))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn git_discard_file(cwd: String, file_path: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || agents::git_discard_file(&cwd, &file_path))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn git_commit(cwd: String, message: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || agents::git_commit(&cwd, &message))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -265,6 +294,10 @@ pub fn run() {
             git_diff_summary,
             git_diff_file,
             git_full_diff,
+            git_stage_file,
+            git_unstage_file,
+            git_discard_file,
+            git_commit,
             list_dir,
             read_file_text,
             write_file_text,

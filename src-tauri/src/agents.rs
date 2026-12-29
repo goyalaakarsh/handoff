@@ -180,6 +180,11 @@ pub fn account_env_pairs(provider: &str, config_dir: &str) -> Vec<(String, Strin
                 ("OPENCODE_CONFIG_DIR".into(), oc_cfg.to_string_lossy().to_string()),
             ]
         }
+        "gemini" => vec![("GEMINI_CLI_HOME".into(), dir.to_string())],
+        "aider" => vec![("HOME".into(), dir.to_string())],
+        "copilot" => vec![("HOME".into(), dir.to_string())],
+        "cursor" => vec![("HOME".into(), dir.to_string())],
+        "kiro" => vec![("HOME".into(), dir.to_string())],
         _ => vec![
             ("HOME".into(), dir.to_string()),
             ("USERPROFILE".into(), dir.to_string()),
@@ -487,13 +492,69 @@ pub fn detect_agents(cfg: &HandoffConfig) -> Vec<AgentStatus> {
             "npm i -g opencode-ai && opencode auth login",
             vec!["default"],
         ),
+        (
+            "gemini",
+            "Gemini CLI",
+            "gemini",
+            "headless json + --resume",
+            "npm i -g @google/gemini-cli && gemini",
+            vec!["gemini-2.5-pro", "gemini-2.5-flash"],
+        ),
+        (
+            "aider",
+            "Aider",
+            "aider",
+            "--message headless + --yes-always",
+            "pip install aider-install && aider-install",
+            vec!["default", "sonnet", "gpt-5", "deepseek"],
+        ),
+        (
+            "cursor",
+            "Cursor",
+            "cursor-agent",
+            "-p --output-format stream-json",
+            "irm 'https://cursor.com/install?win32=true' | iex",
+            vec!["default", "sonnet-4.5", "composer-2.5-fast"],
+        ),
+        (
+            "copilot",
+            "GitHub Copilot",
+            "copilot",
+            "copilot -p headless",
+            "npm i -g @github/copilot && copilot",
+            vec!["default"],
+        ),
+        (
+            "kiro",
+            "Kiro",
+            "kiro-cli",
+            "chat --no-interactive + ACP",
+            "irm https://kiro.dev/install.ps1 | iex",
+            vec!["default"],
+        ),
     ];
 
     defs.into_iter()
         .map(|(id, name, cmd, protocol, hint, default_models)| {
             let ov = cfg.binary_overrides.get(id).map(String::as_str);
-            let resolved = find_command_path(cmd, ov);
+            let resolved = find_command_path(cmd, ov).or_else(|| {
+                if id == "cursor" {
+                    find_command_path("agent", None)
+                } else {
+                    None
+                }
+            });
             let version = resolved.as_deref().and_then(probe_version);
+            // Windows ships a stub `copilot` shim that prints "was not found" when @github/copilot isn't installed
+            let is_stub = id == "copilot"
+                && version
+                    .as_deref()
+                    .map(|v| {
+                        let l = v.to_lowercase();
+                        l.contains("was not found") || l.contains("install-copilot-cli")
+                    })
+                    .unwrap_or(false);
+            let installed = resolved.is_some() && !is_stub;
             let mut models: Vec<String> = default_models.into_iter().map(String::from).collect();
             if id == "opencode" {
                 if let Some(exe) = resolved.as_deref() {
@@ -519,10 +580,15 @@ pub fn detect_agents(cfg: &HandoffConfig) -> Vec<AgentStatus> {
                             let mut discovered = Vec::new();
                             for line in String::from_utf8_lossy(&o.stdout).lines() {
                                 let t = line.trim();
-                                if t.is_empty() || t.to_lowercase().starts_with("available") || t.to_lowercase().starts_with("usage") {
+                                if t.is_empty()
+                                    || t.to_lowercase().starts_with("available")
+                                    || t.to_lowercase().starts_with("usage")
+                                {
                                     continue;
                                 }
-                                let base = t.split(" (").next().unwrap_or(t).trim().to_string();
+                                // `agy models` outputs TSV: `<id>\t<Display Name (Effort)>`
+                                let display = t.split('\t').last().unwrap_or(t).trim();
+                                let base = display.split(" (").next().unwrap_or(display).trim().to_string();
                                 if !base.is_empty() && !base.contains(':') && seen.insert(base.clone()) {
                                     discovered.push(base);
                                 }
@@ -538,9 +604,9 @@ pub fn detect_agents(cfg: &HandoffConfig) -> Vec<AgentStatus> {
                 id: id.into(),
                 name: name.into(),
                 command: cmd.into(),
-                installed: resolved.is_some(),
-                resolved_path: resolved,
-                version,
+                installed,
+                resolved_path: if installed { resolved } else { None },
+                version: if installed { version } else { None },
                 protocol: protocol.into(),
                 supports_images: true,
                 install_hint: hint.into(),
@@ -612,12 +678,25 @@ pub async fn run_agent_prompt(
     let sid = req.session_id.clone();
 
     let ov = cfg.binary_overrides.get(&req.provider).map(String::as_str);
-    let exe = find_command_path(&req.provider, ov).ok_or_else(|| {
-        format!(
-            "CLI `{}` not found on PATH. Open Accounts to install or set a custom binary path.",
-            req.provider
-        )
-    })?;
+    let bin_name = match req.provider.as_str() {
+        "cursor" => "cursor-agent",
+        "kiro" => "kiro-cli",
+        other => other,
+    };
+    let exe = find_command_path(bin_name, ov)
+        .or_else(|| {
+            if req.provider == "cursor" {
+                find_command_path("agent", None)
+            } else {
+                None
+            }
+        })
+        .ok_or_else(|| {
+            format!(
+                "CLI `{}` not found on PATH. Open Accounts to install or set a custom binary path.",
+                req.provider
+            )
+        })?;
 
     let mut full_prompt = req.prompt.clone();
     if !req.attachments.is_empty() && req.provider != "codex" && req.provider != "opencode" {
@@ -723,6 +802,55 @@ pub async fn run_agent_prompt(
             }
             args.push(full_prompt);
         }
+        "gemini" => {
+            args.extend(["-p".into(), full_prompt, "--output-format".into(), "json".into()]);
+            if let Some(rid) = resume_id {
+                args.extend(["--resume".into(), rid.into()]);
+            }
+            if let Some(m) = req.model.as_deref().filter(|s| !s.is_empty() && *s != "default") {
+                args.extend(["--model".into(), m.into()]);
+            }
+            if req.permission.as_deref() == Some("full-auto") {
+                args.push("--yolo".into());
+            }
+        }
+        "aider" => {
+            args.extend([
+                "--message".into(),
+                full_prompt,
+                "--no-pretty".into(),
+                "--no-auto-commits".into(),
+            ]);
+            if matches!(req.permission.as_deref(), Some("full-auto") | Some("auto-edit")) {
+                args.push("--yes-always".into());
+            }
+            if let Some(m) = req.model.as_deref().filter(|s| !s.is_empty() && *s != "default") {
+                args.extend(["--model".into(), m.into()]);
+            }
+        }
+        "cursor" => {
+            args.extend(["-p".into(), "--output-format".into(), "stream-json".into()]);
+            if matches!(req.permission.as_deref(), Some("full-auto") | Some("auto-edit")) {
+                args.push("--force".into());
+            }
+            if let Some(m) = req.model.as_deref().filter(|s| !s.is_empty() && *s != "default") {
+                args.extend(["--model".into(), m.into()]);
+            }
+            args.push(full_prompt);
+        }
+        "copilot" => {
+            args.extend(["-p".into(), full_prompt]);
+            if matches!(req.permission.as_deref(), Some("full-auto") | Some("auto-edit")) {
+                args.push("--allow-all-tools".into());
+            }
+        }
+        "kiro" => {
+            args.extend(["chat".into(), "--no-interactive".into()]);
+            if matches!(req.permission.as_deref(), Some("full-auto") | Some("auto-edit")) {
+                args.push("--trust-all-tools".into());
+            }
+            args.push(full_prompt);
+        }
         _ => return Err(format!("Unsupported provider: {}", req.provider)),
     }
 
@@ -823,7 +951,8 @@ pub async fn run_agent_prompt(
                 let kind = if (lower.contains("oauth session expired")
                     || lower.contains("failed to authenticate")
                     || lower.contains("not logged in")
-                    || lower.contains("please sign in"))
+                    || lower.contains("please sign in")
+                    || lower.contains("please set an auth method"))
                     && !lower.contains("mcp server")
                 {
                     "auth_error"
@@ -1180,6 +1309,11 @@ pub fn launch_login(provider: &str, config_dir: &str) -> Result<(), String> {
         "codex" => "codex login",
         "opencode" => "opencode auth login",
         "agy" => "agy",
+        "gemini" => "gemini",
+        "aider" => "Write-Host 'Set OPENAI_API_KEY / ANTHROPIC_API_KEY / GEMINI_API_KEY, then run aider.' -ForegroundColor Cyan; aider --version",
+        "cursor" => "cursor-agent login",
+        "copilot" => "copilot",
+        "kiro" => "kiro-cli login",
         _ => return Err(format!("Unknown provider: {provider}")),
     };
 
@@ -1197,6 +1331,11 @@ pub fn install_agent(provider: &str) -> Result<(), String> {
         "codex" => "Write-Host 'Installing OpenAI Codex CLI...' -ForegroundColor Green; npm i -g @openai/codex; if ($LASTEXITCODE -eq 0) { Write-Host 'Installed! Starting login...' -ForegroundColor Green; codex login } else { Write-Host 'Install failed.' -ForegroundColor Red }",
         "opencode" => "Write-Host 'Installing OpenCode CLI...' -ForegroundColor Green; npm i -g opencode-ai; if ($LASTEXITCODE -eq 0) { Write-Host 'Installed! Starting login...' -ForegroundColor Green; opencode auth login } else { Write-Host 'Install failed.' -ForegroundColor Red }",
         "agy" => "Write-Host 'Installing Antigravity CLI (agy)...' -ForegroundColor Green; irm https://antigravity.google/cli/install.ps1 | iex; if ($LASTEXITCODE -eq 0) { Write-Host 'Installed! Click Re-detect in Handoff or run agy to sign in.' -ForegroundColor Green } else { Write-Host 'Install finished. Click Re-detect in Handoff.' -ForegroundColor Cyan }",
+        "gemini" => "Write-Host 'Installing Google Gemini CLI...' -ForegroundColor Green; npm i -g @google/gemini-cli; if ($LASTEXITCODE -eq 0) { Write-Host 'Installed! Run gemini to sign in.' -ForegroundColor Green; gemini } else { Write-Host 'Install failed.' -ForegroundColor Red }",
+        "aider" => "Write-Host 'Installing Aider CLI...' -ForegroundColor Green; pip install aider-install; if ($LASTEXITCODE -eq 0) { aider-install } else { Write-Host 'Install failed. Ensure Python/pip is installed.' -ForegroundColor Red }",
+        "cursor" => "Write-Host 'Installing Cursor CLI...' -ForegroundColor Green; irm 'https://cursor.com/install?win32=true' | iex",
+        "copilot" => "Write-Host 'Installing GitHub Copilot CLI...' -ForegroundColor Green; npm i -g @github/copilot",
+        "kiro" => "Write-Host 'Installing Kiro CLI...' -ForegroundColor Green; irm https://kiro.dev/install.ps1 | iex",
         _ => return Err(format!("Unknown provider: {provider}")),
     };
     Command::new("powershell")
@@ -1273,6 +1412,62 @@ pub fn git_full_diff(cwd: &str) -> String {
     match out {
         Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).to_string(),
         _ => String::new(),
+    }
+}
+
+pub fn git_stage_file(cwd: &str, file_path: &str) -> Result<(), String> {
+    let out = silent_cmd("git")
+        .args(["add", "--", file_path.trim()])
+        .current_dir(cwd)
+        .output()
+        .map_err(|e| format!("git add failed: {e}"))?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+    }
+}
+
+pub fn git_unstage_file(cwd: &str, file_path: &str) -> Result<(), String> {
+    let out = silent_cmd("git")
+        .args(["reset", "HEAD", "--", file_path.trim()])
+        .current_dir(cwd)
+        .output()
+        .map_err(|e| format!("git reset failed: {e}"))?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+    }
+}
+
+pub fn git_discard_file(cwd: &str, file_path: &str) -> Result<(), String> {
+    let out = silent_cmd("git")
+        .args(["checkout", "--", file_path.trim()])
+        .current_dir(cwd)
+        .output()
+        .map_err(|e| format!("git checkout failed: {e}"))?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+    }
+}
+
+pub fn git_commit(cwd: &str, message: &str) -> Result<String, String> {
+    let msg = message.trim();
+    if msg.is_empty() {
+        return Err("Commit message cannot be empty.".into());
+    }
+    let out = silent_cmd("git")
+        .args(["commit", "-m", msg])
+        .current_dir(cwd)
+        .output()
+        .map_err(|e| format!("git commit failed: {e}"))?;
+    if out.status.success() {
+        Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
     }
 }
 
@@ -1534,6 +1729,63 @@ mod tests {
             cv.get("usage").and_then(|u| u.get("cached_input_tokens")).and_then(Value::as_u64),
             Some(37246)
         );
+    }
+
+    #[test]
+    fn parses_claude_and_opencode_fixtures() {
+        let claude_raw = r#"{"type":"result","is_error":false,"usage":{"input_tokens":1200,"output_tokens":45,"cache_read_input_tokens":800}}"#;
+        let cv: Value = serde_json::from_str(claude_raw).unwrap();
+        assert_eq!(cv["usage"]["cache_read_input_tokens"], 800);
+
+        let oc_raw = r#"{"type":"step_finish","sessionID":"ses_1","part":{"tokens":{"input":500,"output":22,"reasoning":5,"cache":{"read":200}}}}"#;
+        let ov: Value = serde_json::from_str(oc_raw).unwrap();
+        assert_eq!(ov["sessionID"], "ses_1");
+        assert_eq!(ov["part"]["tokens"]["cache"]["read"], 200);
+        assert_eq!(ov["part"]["tokens"]["reasoning"], 5);
+    }
+
+    #[test]
+    fn save_pasted_file_sanitizes_and_writes() {
+        let path = save_pasted_file("my weird:file?.txt", b"hello".to_vec()).unwrap();
+        let p = Path::new(&path);
+        assert!(p.exists());
+        assert_eq!(std::fs::read_to_string(p).unwrap(), "hello");
+        assert!(!p.file_name().unwrap().to_string_lossy().contains('?'));
+        let _ = std::fs::remove_file(p);
+    }
+
+    #[test]
+    fn git_commit_rejects_empty_message() {
+        assert!(git_commit(".", "   ").is_err());
+    }
+
+    #[test]
+    fn list_dir_skips_heavy_dirs_and_sorts() {
+        let tmp = std::env::temp_dir().join("handoff_test_listdir");
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(tmp.join("node_modules")).unwrap();
+        std::fs::create_dir_all(tmp.join("src")).unwrap();
+        std::fs::write(tmp.join("b.txt"), "b").unwrap();
+        std::fs::write(tmp.join("a.txt"), "a").unwrap();
+        let entries = list_dir(&tmp.to_string_lossy()).unwrap();
+        let names: Vec<String> = entries.into_iter().map(|e| e.name).collect();
+        assert_eq!(names, vec!["src", "a.txt", "b.txt"]);
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn agy_models_tsv_dedup_extracts_clean_base_names() {
+        let raw = "gemini-helium-high\tGemini Helium (High)\ngemini-helium-low\tGemini Helium (Low)\ngemini-hydrogen-medium\tGemini Hydrogen (Medium)\n";
+        let mut seen = std::collections::HashSet::new();
+        let mut out = Vec::new();
+        for line in raw.lines() {
+            let display = line.split('\t').last().unwrap_or(line).trim();
+            let base = display.split(" (").next().unwrap_or(display).trim().to_string();
+            if !base.is_empty() && seen.insert(base.clone()) {
+                out.push(base);
+            }
+        }
+        assert_eq!(out, vec!["Gemini Helium", "Gemini Hydrogen"]);
     }
 }
 

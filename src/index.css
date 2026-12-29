@@ -169,3 +169,11 @@ body {
   background: linear-gradient(90deg, transparent, var(--color-accent-400), transparent);
   animation: ho-slide 1.15s ease-in-out infinite;
 }
+
+html[data-reduce-motion="true"] *,
+html[data-reduce-motion="true"] *::before,
+html[data-reduce-motion="true"] *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
+}

@@ -1,4 +1,13 @@
-export type ProviderId = "agy" | "claude" | "codex" | "opencode";
+export type ProviderId =
+  | "agy"
+  | "claude"
+  | "codex"
+  | "opencode"
+  | "gemini"
+  | "aider"
+  | "cursor"
+  | "copilot"
+  | "kiro";
 export type PermissionMode = "ask" | "auto-edit" | "full-auto";
 export type EffortLevel = "low" | "medium" | "high" | "xhigh" | "max";
 

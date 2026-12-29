@@ -41,7 +41,7 @@ import {
   ManageModelsModal,
 } from "./components/ManageModelsModal";
 import { MarkdownView } from "./components/MarkdownView";
-import { SettingsView } from "./components/SettingsView";
+import { SettingsView, type AppPreferences } from "./components/SettingsView";
 import { PROVIDER_META, Sidebar } from "./components/Sidebar";
 import { ToolCard } from "./components/ToolCard";
 import { TooltipHost } from "./components/TooltipHost";
@@ -94,6 +94,23 @@ function folderLabel(p: string): string {
 
 const SESSIONS_KEY = "ho_sessions_v1";
 const PROVIDER_PREFS_KEY = "ho_provider_prefs_v1";
+const APP_PREFS_KEY = "ho_app_prefs_v1";
+
+const DEFAULT_APP_PREFS: AppPreferences = {
+  spellcheck: true,
+  wrapDiffs: true,
+  showTelemetry: true,
+  reduceMotion: false,
+};
+
+function loadAppPrefs(): AppPreferences {
+  try {
+    const raw = localStorage.getItem(APP_PREFS_KEY);
+    return raw ? { ...DEFAULT_APP_PREFS, ...JSON.parse(raw) } : DEFAULT_APP_PREFS;
+  } catch {
+    return DEFAULT_APP_PREFS;
+  }
+}
 
 type ProviderPrefsMap = Partial<
   Record<
@@ -225,6 +242,7 @@ export default function App() {
   const [redetecting, setRedetecting] = useState(false);
   const [lastDetectMsg, setLastDetectMsg] = useState<string | null>(null);
   const [providerPrefs, setProviderPrefs] = useState<ProviderPrefsMap>(() => loadProviderPrefs());
+  const [appPrefs, setAppPrefs] = useState<AppPreferences>(() => loadAppPrefs());
   const [draggingFiles, setDraggingFiles] = useState(false);
 
   const menuRef = useRef<HTMLDivElement | null>(null);
@@ -256,6 +274,18 @@ export default function App() {
       /* ignore */
     }
   }, [accent]);
+
+  useEffect(() => {
+    document.documentElement.setAttribute(
+      "data-reduce-motion",
+      appPrefs.reduceMotion ? "true" : "false"
+    );
+    try {
+      localStorage.setItem(APP_PREFS_KEY, JSON.stringify(appPrefs));
+    } catch {
+      /* ignore */
+    }
+  }, [appPrefs]);
 
   useEffect(() => {
     try {
@@ -1376,6 +1406,7 @@ export default function App() {
                         </div>
                       ) : null}
 
+                      {appPrefs.showTelemetry && (
                       <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 pt-1 font-mono text-[10px] text-zinc-500">
                         {m.durationMs != null ? (
                           <span className="text-zinc-400">{(m.durationMs / 1000).toFixed(1)}s</span>
@@ -1463,6 +1494,7 @@ export default function App() {
                           </button>
                         )}
                       </div>
+                      )}
                     </div>
                   )
                 )}
@@ -1514,6 +1546,7 @@ export default function App() {
 
                   <textarea
                     rows={2}
+                    spellCheck={appPrefs.spellcheck}
                     value={draft}
                     onChange={(e) => setDraft(e.target.value)}
                     onPaste={handleComposerPaste}
@@ -1549,7 +1582,19 @@ export default function App() {
                         placement="up"
                         value={activeSession.provider}
                         onChange={(v) => switchProvider(v as ProviderId)}
-                        options={(["agy", "claude", "codex", "opencode"] as ProviderId[]).map(
+                        options={(
+                          [
+                            "agy",
+                            "claude",
+                            "codex",
+                            "opencode",
+                            "gemini",
+                            "aider",
+                            "cursor",
+                            "copilot",
+                            "kiro",
+                          ] as ProviderId[]
+                        ).map(
                           (pid) => {
                             const st = agents.find((a) => a.id === pid);
                             return {
@@ -1818,8 +1863,10 @@ export default function App() {
             allThoughts={allThoughts}
             allTools={allTools}
             totalTokens={totalTokens}
+            wrapDiffs={appPrefs.wrapDiffs}
             onIsolateWorktree={isolateInWorktree}
             onOpenFile={(path) => setEditingFile(path)}
+            onRefreshGit={() => refreshGitInfo(activeSession.cwd)}
             notify={notify}
           />
         )}
@@ -1854,10 +1901,32 @@ export default function App() {
           onThemeChange={setTheme}
           accent={accent}
           onAccentChange={setAccent}
+          zoom={zoom}
           sendKey={sendKey}
           onSendKeyChange={setSendKey}
           queueBehavior={queueBehavior}
           onQueueBehaviorChange={setQueueBehavior}
+          sidebarMode={sidebarMode}
+          onSidebarModeChange={setSidebarMode}
+          prefs={appPrefs}
+          onPrefsChange={setAppPrefs}
+          onClearSessions={() => {
+            try {
+              localStorage.removeItem(SESSIONS_KEY);
+            } catch {
+              /* ignore */
+            }
+            const fresh = makeSession(
+              (cfg.default_provider as ProviderId) || "agy",
+              cfg.workspaces[0] ?? "E:\\Projects",
+              agents,
+              cfg.accounts.find((a) => a.provider === cfg.default_provider)?.id ?? null,
+              (cfg.default_effort as EffortLevel) || "medium",
+              (cfg.default_permission as PermissionMode) || "ask"
+            );
+            setSessions([fresh]);
+            setActiveId(fresh.id);
+          }}
           onClose={() => setOverlay("none")}
           notify={notify}
         />

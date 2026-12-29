@@ -3,6 +3,7 @@ import React, { useMemo, useState } from "react";
 interface Props {
   diff: string;
   maxLines?: number;
+  wrap?: boolean;
 }
 
 interface ParsedLine {
@@ -78,7 +79,7 @@ function buildSplitRows(lines: ParsedLine[]): SplitRow[] {
   return rows;
 }
 
-export const DiffView: React.FC<Props> = ({ diff, maxLines = 300 }) => {
+export const DiffView: React.FC<Props> = ({ diff, maxLines = 300, wrap = false }) => {
   const [mode, setMode] = useState<"unified" | "split">("unified");
 
   const parsed = useMemo(() => (diff.trim() ? parseDiff(diff, maxLines) : []), [diff, maxLines]);
@@ -140,7 +141,10 @@ export const DiffView: React.FC<Props> = ({ diff, maxLines = 300 }) => {
                       : "text-zinc-400";
             const prefix = l.kind === "add" ? "+" : l.kind === "del" ? "-" : l.kind === "ctx" ? " " : "";
             return (
-              <div key={i} className={`flex whitespace-pre ${rowCls}`}>
+              <div
+                key={i}
+                className={`flex ${wrap ? "whitespace-pre-wrap break-all" : "whitespace-pre"} ${rowCls}`}
+              >
                 <span className="w-8 shrink-0 select-none pr-1.5 text-right text-zinc-600">
                   {l.oldNo ?? ""}
                 </span>
