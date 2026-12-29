@@ -115,10 +115,16 @@ export interface AgentStreamEvent {
   provider_session_id?: string | null;
 }
 
+export type MessageBlock =
+  | { type: "thought"; text: string }
+  | { type: "text"; text: string }
+  | { type: "tool"; tool: ToolCallItem };
+
 export interface ChatMessage {
   id: string;
   role: "user" | "assistant" | "system";
   text: string;
+  blocks?: MessageBlock[];
   attachments?: string[];
   thoughts?: string[];
   tools?: ToolCallItem[];

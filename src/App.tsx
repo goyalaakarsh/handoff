@@ -219,11 +219,26 @@ function extractEditedFiles(
   if (!tools || tools.length === 0) return [];
   const out: string[] = [];
   const seen = new Set<string>();
+  const findPath = (obj: Record<string, unknown> | null | undefined): string | null => {
+    if (!obj || typeof obj !== "object") return null;
+    for (const k of ["file_path", "path", "Path", "TargetFile", "target_file", "filename"]) {
+      const val = obj[k];
+      if (typeof val === "string" && val.trim()) return val.trim();
+    }
+    if (obj.input && typeof obj.input === "object") {
+      return findPath(obj.input as Record<string, unknown>);
+    }
+    if (obj.args && typeof obj.args === "object") {
+      return findPath(obj.args as Record<string, unknown>);
+    }
+    return null;
+  };
   for (const t of tools) {
     const n = t.name.toLowerCase();
     if (
       !n.includes("write") &&
       !n.includes("edit") &&
+      !n.includes("create") &&
       !n.includes("replace") &&
       !n.includes("patch") &&
       !n.includes("file_change")
@@ -231,17 +246,11 @@ function extractEditedFiles(
       continue;
     }
     try {
-      const obj = JSON.parse(t.input);
-      const raw =
-        obj?.file_path ??
-        obj?.path ??
-        obj?.Path ??
-        obj?.TargetFile ??
-        obj?.input?.file_path ??
-        obj?.input?.path;
-      if (typeof raw === "string" && raw.trim() && !seen.has(raw.trim())) {
-        seen.add(raw.trim());
-        out.push(raw.trim());
+      const obj = JSON.parse(t.input) as Record<string, unknown>;
+      const raw = findPath(obj);
+      if (raw && !seen.has(raw)) {
+        seen.add(raw);
+        out.push(raw);
       }
     } catch {
       /* ignore non-JSON input */
@@ -875,9 +884,19 @@ export default function App() {
             const msgs = [...s.messages];
             const last = msgs[msgs.length - 1];
             if (last && last.role === "assistant") {
+              const finalTools = (last.tools ?? []).map((t) =>
+                t.status === "running" ? { ...t, status: "error" as const } : t
+              );
+              const finalBlocks = last.blocks?.map((b) =>
+                b.type === "tool" && b.tool.status === "running"
+                  ? { ...b, tool: { ...b.tool, status: "error" as const } }
+                  : b
+              );
               msgs[msgs.length - 1] = {
                 ...last,
                 cancelled: true,
+                tools: finalTools,
+                blocks: finalBlocks,
                 durationMs:
                   p.duration_ms ??
                   last.durationMs ??
@@ -902,8 +921,19 @@ export default function App() {
               nextPrompt = { sid: s.id, text: head.text, attachments: head.attachments };
             }
             if (last && last.role === "assistant") {
+              const settle: "done" | "error" = hadError ? "error" : "done";
+              const finalTools = (last.tools ?? []).map((t) =>
+                t.status === "running" ? { ...t, status: settle } : t
+              );
+              const finalBlocks = last.blocks?.map((b) =>
+                b.type === "tool" && b.tool.status === "running"
+                  ? { ...b, tool: { ...b.tool, status: settle } }
+                  : b
+              );
               msgs[msgs.length - 1] = {
                 ...last,
+                tools: finalTools,
+                blocks: finalBlocks,
                 durationMs:
                   p.duration_ms ??
                   last.durationMs ??
@@ -972,48 +1002,81 @@ export default function App() {
           const last = msgs[msgs.length - 1];
           if (!last || last.role !== "assistant") return s;
           if (p.kind === "text") {
-            msgs[msgs.length - 1] = { ...last, text: last.text + p.content };
+            const blocks = [...(last.blocks ?? [])];
+            const tail = blocks[blocks.length - 1];
+            if (tail && tail.type === "text") {
+              blocks[blocks.length - 1] = { type: "text", text: tail.text + p.content };
+            } else {
+              blocks.push({ type: "text", text: p.content });
+            }
+            msgs[msgs.length - 1] = { ...last, text: last.text + p.content, blocks };
           } else if (p.kind === "thought") {
+            const blocks = [...(last.blocks ?? [])];
+            const tail = blocks[blocks.length - 1];
+            if (tail && tail.type === "thought") {
+              blocks[blocks.length - 1] = { type: "thought", text: tail.text + p.content };
+            } else {
+              blocks.push({ type: "thought", text: p.content });
+            }
             msgs[msgs.length - 1] = {
               ...last,
               thoughts: [...(last.thoughts ?? []), p.content],
+              blocks,
             };
           } else if (p.kind === "tool") {
+            const newTool = {
+              id: p.tool_id ?? undefined,
+              name: p.tool_name || "tool",
+              input: p.content,
+              status: (p.tool_status as "running" | "done" | "error") ?? "done",
+              isSubagent: Boolean(p.is_subagent),
+              subagentRole: p.subagent_role ?? undefined,
+            };
+            const blocks = [...(last.blocks ?? []), { type: "tool" as const, tool: newTool }];
             msgs[msgs.length - 1] = {
               ...last,
-              tools: [
-                ...(last.tools ?? []),
-                {
-                  id: p.tool_id ?? undefined,
-                  name: p.tool_name || "tool",
-                  input: p.content,
-                  status: (p.tool_status as "running" | "done" | "error") ?? "done",
-                  isSubagent: Boolean(p.is_subagent),
-                  subagentRole: p.subagent_role ?? undefined,
-                },
-              ],
+              tools: [...(last.tools ?? []), newTool],
+              blocks,
             };
           } else if (p.kind === "tool_update") {
             const tools = [...(last.tools ?? [])];
             const idx = p.tool_id
               ? tools.findIndex((t) => t.id === p.tool_id)
               : tools.length - 1;
+            const mappedStatus: "running" | "done" | "error" =
+              p.tool_status === "failed" || p.tool_status === "error"
+                ? "error"
+                : p.tool_status === "completed" || p.tool_status === "done"
+                  ? "done"
+                  : "running";
             if (idx >= 0) {
               const cur = tools[idx];
-              const mappedStatus: "running" | "done" | "error" =
-                p.tool_status === "failed" || p.tool_status === "error"
-                  ? "error"
-                  : p.tool_status === "completed" || p.tool_status === "done"
-                    ? "done"
-                    : "running";
-              tools[idx] = {
+              const updatedTool = {
                 ...cur,
                 output: p.content ? (cur.output ? `${cur.output}\n${p.content}` : p.content) : cur.output,
                 status: mappedStatus,
                 exitCode: p.exit_code ?? cur.exitCode,
                 diff: p.diff ?? cur.diff,
               };
-              msgs[msgs.length - 1] = { ...last, tools };
+              tools[idx] = updatedTool;
+              const blocks = last.blocks ? [...last.blocks] : undefined;
+              if (blocks) {
+                let bIdx = -1;
+                if (p.tool_id) {
+                  bIdx = blocks.findIndex((b) => b.type === "tool" && b.tool.id === p.tool_id);
+                } else {
+                  for (let k = blocks.length - 1; k >= 0; k--) {
+                    if (blocks[k].type === "tool") {
+                      bIdx = k;
+                      break;
+                    }
+                  }
+                }
+                if (bIdx >= 0 && blocks[bIdx].type === "tool") {
+                  blocks[bIdx] = { type: "tool", tool: updatedTool };
+                }
+              }
+              msgs[msgs.length - 1] = { ...last, tools, blocks };
             }
           } else if (p.kind === "auth_error") {
             const clean = formatReadableError(p.content);
@@ -1950,7 +2013,7 @@ export default function App() {
               const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
               setIsNearBottom(dist < 120);
             }}
-            className="min-h-0 flex-1 overflow-y-auto px-6 py-6"
+            className="min-h-0 flex-1 overflow-y-auto px-6 pt-6 pb-40"
           >
             {!activeSession || activeSession.messages.length === 0 ? (
               <div className="mx-auto flex h-full max-w-2xl flex-col items-center justify-center text-center">
@@ -2032,36 +2095,72 @@ export default function App() {
                     </div>
                   ) : (
                     <div key={m.id} className="space-y-2.5 text-[13px] leading-relaxed text-zinc-200">
-                      {m.thoughts && m.thoughts.length > 0 && (
-                        <details className="group text-[11.5px] text-zinc-500">
-                          <summary className="inline-flex cursor-pointer list-none items-center gap-1 hover:text-zinc-300">
-                            <ChevronRight size={12} className="transition group-open:rotate-90" />
-                            <span>Thought ({m.thoughts.length})</span>
-                          </summary>
-                          <pre className="mt-1.5 whitespace-pre-wrap border-l border-zinc-800 pl-3 font-mono text-[11px] leading-5 text-zinc-400">
-                            {m.thoughts.join("\n")}
-                          </pre>
-                        </details>
-                      )}
-
-                      {m.tools && m.tools.length > 0 && (
-                        <div className="space-y-1.5">
-                          {m.tools.map((t, i) => (
-                            <ToolCard
-                              key={t.id ?? i}
-                              name={t.name}
-                              input={t.input}
-                              output={t.output}
-                              status={t.status}
-                              exitCode={t.exitCode}
-                              durationMs={t.durationMs}
-                              diff={t.diff}
-                              isSubagent={t.isSubagent}
-                              subagentRole={t.subagentRole}
-                              onRunInTerminal={runInTerminal}
-                            />
-                          ))}
+                      {m.blocks && m.blocks.length > 0 ? (
+                        <div className="space-y-2">
+                          {m.blocks.map((b, bi) =>
+                            b.type === "thought" ? (
+                              <details key={`th-${bi}`} className="group text-[11.5px] text-zinc-500">
+                                <summary className="inline-flex cursor-pointer list-none items-center gap-1 hover:text-zinc-300">
+                                  <ChevronRight size={12} className="transition group-open:rotate-90" />
+                                  <span>Thought</span>
+                                </summary>
+                                <pre className="mt-1.5 whitespace-pre-wrap border-l border-zinc-800 pl-3 font-mono text-[11px] leading-5 text-zinc-400">
+                                  {b.text}
+                                </pre>
+                              </details>
+                            ) : b.type === "tool" ? (
+                              <ToolCard
+                                key={b.tool.id ?? `tc-${bi}`}
+                                name={b.tool.name}
+                                input={b.tool.input}
+                                output={b.tool.output}
+                                status={b.tool.status}
+                                exitCode={b.tool.exitCode}
+                                durationMs={b.tool.durationMs}
+                                diff={b.tool.diff}
+                                isSubagent={b.tool.isSubagent}
+                                subagentRole={b.tool.subagentRole}
+                                onRunInTerminal={runInTerminal}
+                              />
+                            ) : !m.authError && !m.quotaError && !m.error && !m.cancelled ? (
+                              <MarkdownView key={`tx-${bi}`} text={b.text} />
+                            ) : null
+                          )}
                         </div>
+                      ) : (
+                        <>
+                          {m.thoughts && m.thoughts.length > 0 && (
+                            <details className="group text-[11.5px] text-zinc-500">
+                              <summary className="inline-flex cursor-pointer list-none items-center gap-1 hover:text-zinc-300">
+                                <ChevronRight size={12} className="transition group-open:rotate-90" />
+                                <span>Thought ({m.thoughts.length})</span>
+                              </summary>
+                              <pre className="mt-1.5 whitespace-pre-wrap border-l border-zinc-800 pl-3 font-mono text-[11px] leading-5 text-zinc-400">
+                                {m.thoughts.join("\n")}
+                              </pre>
+                            </details>
+                          )}
+
+                          {m.tools && m.tools.length > 0 && (
+                            <div className="space-y-1.5">
+                              {m.tools.map((t, i) => (
+                                <ToolCard
+                                  key={t.id ?? i}
+                                  name={t.name}
+                                  input={t.input}
+                                  output={t.output}
+                                  status={t.status}
+                                  exitCode={t.exitCode}
+                                  durationMs={t.durationMs}
+                                  diff={t.diff}
+                                  isSubagent={t.isSubagent}
+                                  subagentRole={t.subagentRole}
+                                  onRunInTerminal={runInTerminal}
+                                />
+                              ))}
+                            </div>
+                          )}
+                        </>
                       )}
 
                       {m.authError ? (
@@ -2177,7 +2276,7 @@ export default function App() {
                           {m.text}
                         </div>
                       ) : m.text ? (
-                        <MarkdownView text={m.text} />
+                        m.blocks && m.blocks.length > 0 ? null : <MarkdownView text={m.text} />
                       ) : activeSession.status === "running" ? (
                         <div className="inline-flex items-center gap-2 text-xs text-zinc-500">
                           <Loader2 size={12} className="animate-spin text-accent-400" />

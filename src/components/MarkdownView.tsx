@@ -22,7 +22,7 @@ function renderInline(line: string, keyPrefix: string): React.ReactNode[] {
       nodes.push(
         <code
           key={`${keyPrefix}-c-${idx++}`}
-          className="rounded bg-zinc-900 px-1.5 py-0.5 font-mono text-[11.5px] text-accent-300 ring-1 ring-zinc-800/80"
+          className="rounded bg-zinc-900 px-1 py-0.5 font-mono text-[11.5px] text-accent-300 ring-1 ring-zinc-800/80"
         >
           {tok.slice(1, -1)}
         </code>

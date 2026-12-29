@@ -101,7 +101,7 @@ pub fn resolve_acp_mode_id(provider: &str, permission: &str) -> Option<&'static 
     match provider {
         "agy" => match permission {
             "full-auto" => Some("auto"),
-            "auto-edit" => Some("acceptEdits"),
+            "auto-edit" => Some("accept-edits"),
             "ask" => Some("default"),
             _ => None,
         },
