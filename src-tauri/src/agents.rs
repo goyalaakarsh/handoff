@@ -1689,20 +1689,21 @@ pub fn launch_login(provider: &str, config_dir: &str) -> Result<(), String> {
 }
 
 pub fn install_agent(provider: &str) -> Result<(), String> {
+    let refresh_path = "$env:Path = [System.Environment]::GetEnvironmentVariable('Path','Machine') + ';' + [System.Environment]::GetEnvironmentVariable('Path','User') + ';' + \"$env:USERPROFILE\\.local\\bin;$env:APPDATA\\npm\"";
     let script = match provider {
-        "claude" => "Write-Host 'Installing Claude Code CLI...' -ForegroundColor Green; npm i -g @anthropic-ai/claude-code; if ($LASTEXITCODE -eq 0) { Write-Host 'Installed! Starting login...' -ForegroundColor Green; claude auth login } else { Write-Host 'Install failed.' -ForegroundColor Red }",
-        "codex" => "Write-Host 'Installing OpenAI Codex CLI...' -ForegroundColor Green; npm i -g @openai/codex; if ($LASTEXITCODE -eq 0) { Write-Host 'Installed! Starting login...' -ForegroundColor Green; codex login } else { Write-Host 'Install failed.' -ForegroundColor Red }",
-        "opencode" => "Write-Host 'Installing OpenCode CLI...' -ForegroundColor Green; npm i -g opencode-ai; if ($LASTEXITCODE -eq 0) { Write-Host 'Installed! Starting login...' -ForegroundColor Green; opencode auth login } else { Write-Host 'Install failed.' -ForegroundColor Red }",
-        "agy" => "Write-Host 'Installing Antigravity CLI (agy)...' -ForegroundColor Green; irm https://antigravity.google/cli/install.ps1 | iex; if ($LASTEXITCODE -eq 0) { Write-Host 'Installed! Click Re-detect in Handoff or run agy to sign in.' -ForegroundColor Green } else { Write-Host 'Install finished. Click Re-detect in Handoff.' -ForegroundColor Cyan }",
-        "gemini" => "Write-Host 'Installing Google Gemini CLI...' -ForegroundColor Green; npm i -g @google/gemini-cli; if ($LASTEXITCODE -eq 0) { Write-Host 'Installed! Run gemini to sign in.' -ForegroundColor Green; gemini } else { Write-Host 'Install failed.' -ForegroundColor Red }",
-        "aider" => "Write-Host 'Installing Aider CLI...' -ForegroundColor Green; pip install aider-install; if ($LASTEXITCODE -eq 0) { aider-install } else { Write-Host 'Install failed. Ensure Python/pip is installed.' -ForegroundColor Red }",
-        "cursor" => "Write-Host 'Installing Cursor CLI...' -ForegroundColor Green; irm 'https://cursor.com/install?win32=true' | iex",
-        "copilot" => "Write-Host 'Installing GitHub Copilot CLI...' -ForegroundColor Green; npm i -g @github/copilot",
-        "kiro" => "Write-Host 'Installing Kiro CLI...' -ForegroundColor Green; irm https://kiro.dev/install.ps1 | iex",
+        "claude" => format!("Write-Host 'Installing Claude Code CLI...' -ForegroundColor Green; npm i -g @anthropic-ai/claude-code; {refresh_path}; if ($LASTEXITCODE -eq 0) {{ Write-Host 'Installed! Starting sign-in...' -ForegroundColor Green; claude auth login }} else {{ Write-Host 'Install failed.' -ForegroundColor Red }}"),
+        "codex" => format!("Write-Host 'Installing OpenAI Codex CLI...' -ForegroundColor Green; npm i -g @openai/codex; {refresh_path}; if ($LASTEXITCODE -eq 0) {{ Write-Host 'Installed! Starting sign-in...' -ForegroundColor Green; codex login }} else {{ Write-Host 'Install failed.' -ForegroundColor Red }}"),
+        "opencode" => format!("Write-Host 'Installing OpenCode CLI...' -ForegroundColor Green; npm i -g opencode-ai; {refresh_path}; if ($LASTEXITCODE -eq 0) {{ Write-Host 'Installed! Starting sign-in...' -ForegroundColor Green; opencode auth login }} else {{ Write-Host 'Install failed.' -ForegroundColor Red }}"),
+        "agy" => format!("Write-Host 'Installing Antigravity CLI (agy)...' -ForegroundColor Green; irm https://antigravity.google/cli/install.ps1 | iex; {refresh_path}; Write-Host 'Done! Starting sign-in...' -ForegroundColor Green; agy login"),
+        "gemini" => format!("Write-Host 'Installing Google Gemini CLI...' -ForegroundColor Green; npm i -g @google/gemini-cli; {refresh_path}; if ($LASTEXITCODE -eq 0) {{ Write-Host 'Installed! Starting sign-in...' -ForegroundColor Green; gemini }} else {{ Write-Host 'Install failed.' -ForegroundColor Red }}"),
+        "aider" => format!("Write-Host 'Installing Aider CLI...' -ForegroundColor Green; pip install aider-install; {refresh_path}; if ($LASTEXITCODE -eq 0) {{ aider-install }} else {{ Write-Host 'Install failed. Ensure Python/pip is installed.' -ForegroundColor Red }}"),
+        "cursor" => format!("Write-Host 'Installing Cursor CLI...' -ForegroundColor Green; irm 'https://cursor.com/install?win32=true' | iex; {refresh_path}; cursor-agent login"),
+        "copilot" => format!("Write-Host 'Installing GitHub Copilot CLI...' -ForegroundColor Green; npm i -g @github/copilot; {refresh_path}; copilot"),
+        "kiro" => format!("Write-Host 'Installing Kiro CLI...' -ForegroundColor Green; irm https://kiro.dev/install.ps1 | iex; {refresh_path}; kiro-cli login"),
         _ => return Err(format!("Unknown provider: {provider}")),
     };
     Command::new("powershell")
-        .args(["-NoExit", "-Command", script])
+        .args(["-NoExit", "-Command", &script])
         .spawn()
         .map_err(|e| format!("Failed to launch installer: {e}"))?;
     Ok(())

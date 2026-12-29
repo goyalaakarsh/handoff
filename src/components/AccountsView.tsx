@@ -74,6 +74,22 @@ export const AccountsView: React.FC<Props> = ({
   const [byokUrl, setByokUrl] = useState("http://localhost:11434/v1");
   const [byokModel, setByokModel] = useState("qwen2.5-coder:7b");
   const [byokKey, setByokKey] = useState("");
+  const [autoWatching, setAutoWatching] = useState<string | null>(null);
+
+  // Auto-poll after 1-click Install / Sign-in so user never has to manually click Re-detect
+  useEffect(() => {
+    if (!autoWatching) return;
+    let ticks = 0;
+    const id = window.setInterval(() => {
+      ticks += 1;
+      onRedetect();
+      checkAll();
+      if (ticks >= 24) {
+        setAutoWatching(null);
+      }
+    }, 5000);
+    return () => window.clearInterval(id);
+  }, [autoWatching, onRedetect]);
 
   useEffect(() => {
     invoke<ByokProvider[]>("load_byok_providers")
@@ -208,7 +224,10 @@ export const AccountsView: React.FC<Props> = ({
                   <button
                     onClick={() =>
                       invoke("launch_login", { provider: a.id, configDir: null })
-                        .then(() => notify(`Opened ${a.name} login terminal`))
+                        .then(() => {
+                          setAutoWatching(a.id);
+                          notify(`Opened ${a.name} sign-in — auto-detecting status…`);
+                        })
                         .catch((e) => notify(String(e)))
                     }
                     className="inline-flex shrink-0 items-center gap-1 rounded bg-zinc-800 px-2 py-0.5 text-[10px] font-medium text-zinc-200 hover:bg-zinc-700"
@@ -222,14 +241,15 @@ export const AccountsView: React.FC<Props> = ({
                     <button
                       onClick={() =>
                         invoke("install_agent", { provider: a.id })
-                          .then(() =>
-                            notify(`Installing ${a.name}… click Re-detect once complete.`)
-                          )
+                          .then(() => {
+                            setAutoWatching(a.id);
+                            notify(`Installing & signing into ${a.name}… auto-detecting when ready.`);
+                          })
                           .catch((e) => notify(String(e)))
                       }
                       className="inline-flex items-center gap-1.5 rounded-md bg-accent-600 px-2.5 py-1 text-[10.5px] font-medium text-white hover:bg-accent-500"
                     >
-                      <Download size={11} /> Install {a.name}
+                      <Download size={11} /> 1-Click Setup
                     </button>
                     <button
                       onClick={async () => {
@@ -364,6 +384,30 @@ export const AccountsView: React.FC<Props> = ({
           </div>
 
           {/* Add new isolated account profile */}
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-[10.5px] text-zinc-500">1-click presets:</span>
+            {[
+              { label: "Ollama", url: "http://localhost:11434/v1", model: "qwen2.5-coder:7b" },
+              { label: "LM Studio", url: "http://localhost:1234/v1", model: "local-model" },
+              { label: "OpenRouter", url: "https://openrouter.ai/api/v1", model: "anthropic/claude-sonnet-4" },
+              { label: "Groq", url: "https://api.groq.com/openai/v1", model: "llama-3.3-70b-versatile" },
+              { label: "DeepSeek", url: "https://api.deepseek.com/v1", model: "deepseek-chat" },
+              { label: "OpenAI", url: "https://api.openai.com/v1", model: "gpt-4.1" },
+            ].map((pr) => (
+              <button
+                key={pr.label}
+                type="button"
+                onClick={() => {
+                  setByokLabel(pr.label);
+                  setByokUrl(pr.url);
+                  setByokModel(pr.model);
+                }}
+                className="rounded-md border border-zinc-800 bg-zinc-950 px-2 py-0.5 text-[10.5px] text-zinc-300 transition hover:border-accent-500/50 hover:text-zinc-100"
+              >
+                {pr.label}
+              </button>
+            ))}
+          </div>
           <div className="grid grid-cols-1 gap-2 border-t border-zinc-800 pt-3 sm:grid-cols-12">
             <div className="sm:col-span-2">
               <CustomSelect
@@ -470,6 +514,30 @@ export const AccountsView: React.FC<Props> = ({
               ))}
             </div>
           )}
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-[10.5px] text-zinc-500">1-click presets:</span>
+            {[
+              { label: "Ollama", url: "http://localhost:11434/v1", model: "qwen2.5-coder:7b" },
+              { label: "LM Studio", url: "http://localhost:1234/v1", model: "local-model" },
+              { label: "OpenRouter", url: "https://openrouter.ai/api/v1", model: "anthropic/claude-sonnet-4" },
+              { label: "Groq", url: "https://api.groq.com/openai/v1", model: "llama-3.3-70b-versatile" },
+              { label: "DeepSeek", url: "https://api.deepseek.com/v1", model: "deepseek-chat" },
+              { label: "OpenAI", url: "https://api.openai.com/v1", model: "gpt-4.1" },
+            ].map((pr) => (
+              <button
+                key={pr.label}
+                type="button"
+                onClick={() => {
+                  setByokLabel(pr.label);
+                  setByokUrl(pr.url);
+                  setByokModel(pr.model);
+                }}
+                className="rounded-md border border-zinc-800 bg-zinc-950 px-2 py-0.5 text-[10.5px] text-zinc-300 transition hover:border-accent-500/50 hover:text-zinc-100"
+              >
+                {pr.label}
+              </button>
+            ))}
+          </div>
           <div className="grid grid-cols-1 gap-2 border-t border-zinc-800 pt-3 sm:grid-cols-12">
             <input
               value={byokLabel}
