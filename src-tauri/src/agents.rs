@@ -3,6 +3,7 @@ use serde_json::Value;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter};
 use tokio::io::{AsyncBufReadExt, BufReader};
@@ -128,11 +129,15 @@ impl Default for HandoffConfig {
     }
 }
 
-pub fn config_path() -> PathBuf {
+pub fn app_data_dir() -> PathBuf {
     let base = std::env::var("APPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(|_| PathBuf::from("."));
-    base.join("Handoff").join("config.json")
+    base.join("Handoff")
+}
+
+pub fn config_path() -> PathBuf {
+    app_data_dir().join("config.json")
 }
 
 pub fn load_config() -> HandoffConfig {
@@ -150,8 +155,143 @@ pub fn save_config(cfg: &HandoffConfig) -> Result<(), String> {
     }
     let json = serde_json::to_string_pretty(cfg).map_err(|e| e.to_string())?;
     let tmp = p.with_extension("json.tmp");
-    std::fs::write(&tmp, json).map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, &p).map_err(|e| e.to_string())
+    let bak = p.with_extension("json.bak");
+    std::fs::write(&tmp, &json).map_err(|e| e.to_string())?;
+    if p.exists() {
+        let _ = std::fs::copy(&p, &bak);
+    }
+    if std::fs::rename(&tmp, &p).is_err() {
+        // Fallback when AV/indexer briefly holds handle on Windows
+        let _ = std::fs::remove_file(&p);
+        std::fs::rename(&tmp, &p).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// Kill a process and all its descendant subprocesses on Windows (`taskkill /T /F /PID`).
+pub fn kill_process_tree(pid: u32) {
+    #[cfg(target_os = "windows")]
+    {
+        let _ = silent_cmd("taskkill")
+            .args(["/T", "/F", "/PID", &pid.to_string()])
+            .output();
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = silent_cmd("kill").args(["-9", &pid.to_string()]).output();
+    }
+}
+
+/// On Windows, npm creates `.cmd` wrappers pointing to a `.js` entry script or real `.exe`.
+/// Resolving the wrapper directly avoids `cmd.exe`'s 8,191-char limit and metacharacter corruption.
+pub fn resolve_cmd_shim(exe: &str) -> Option<(String, Vec<String>)> {
+    let lower = exe.to_lowercase();
+    if !lower.ends_with(".cmd") && !lower.ends_with(".bat") {
+        return None;
+    }
+    let p = Path::new(exe);
+    let dir = p.parent()?;
+    let raw = std::fs::read_to_string(p).ok()?;
+
+    // Pattern 1: npm shim `"%dp0%\node_modules\pkg\bin\entry.js" %*`
+    for line in raw.lines() {
+        let t = line.trim();
+        if !t.contains("%dp0%") || t.starts_with('@') || t.to_lowercase().starts_with("if ") {
+            continue;
+        }
+        // Extract quoted target ending in .js / .mjs / .cjs / .exe
+        let parts: Vec<&str> = t.split('"').collect();
+        for part in parts {
+            if part.contains("%dp0%") {
+                let rel = part
+                    .replace("%dp0%\\", "")
+                    .replace("%dp0%/", "")
+                    .replace("%dp0%", "");
+                let candidate = dir.join(rel.trim());
+                let clower = candidate.to_string_lossy().to_lowercase();
+                if candidate.is_file() {
+                    if clower.ends_with(".exe") {
+                        return Some((candidate.to_string_lossy().to_string(), Vec::new()));
+                    }
+                    if clower.ends_with(".js") || clower.ends_with(".mjs") || clower.ends_with(".cjs") {
+                        let node = find_command_path("node", None).unwrap_or_else(|| "node".into());
+                        return Some((node, vec![candidate.to_string_lossy().to_string()]));
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+pub fn parse_agy_models_tsv(raw: &str) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    let mut discovered = Vec::new();
+    for line in raw.lines() {
+        let t = line.trim();
+        if t.is_empty()
+            || t.to_lowercase().starts_with("available")
+            || t.to_lowercase().starts_with("usage")
+        {
+            continue;
+        }
+        // `agy models` outputs TSV: `<id>\t<Display Name (Effort)>`
+        let display = t.split('\t').last().unwrap_or(t).trim();
+        let base = display
+            .split(" (")
+            .next()
+            .unwrap_or(display)
+            .trim()
+            .to_string();
+        if !base.is_empty() && !base.contains(':') && seen.insert(base.clone()) {
+            discovered.push(base);
+        }
+    }
+    discovered
+}
+
+fn provider_bin_name(provider: &str) -> &str {
+    match provider {
+        "cursor" => "cursor-agent",
+        "kiro" => "kiro-cli",
+        other => other,
+    }
+}
+
+pub fn is_path_within_allowed(target: &str, allowed_roots: &[PathBuf]) -> bool {
+    let Ok(canon_target) = std::fs::canonicalize(target) else {
+        // Fallback for non-existent paths: normalize parent
+        let Some(parent) = Path::new(target).parent() else {
+            return false;
+        };
+        let Ok(canon_parent) = std::fs::canonicalize(parent) else {
+            return false;
+        };
+        return allowed_roots.iter().any(|root| {
+            std::fs::canonicalize(root)
+                .map(|r| canon_parent.starts_with(&r))
+                .unwrap_or(false)
+        });
+    };
+    allowed_roots.iter().any(|root| {
+        std::fs::canonicalize(root)
+            .map(|r| canon_target.starts_with(&r))
+            .unwrap_or(false)
+    })
+}
+
+pub fn default_allowed_roots(cfg: &HandoffConfig) -> Vec<PathBuf> {
+    let mut roots: Vec<PathBuf> = cfg.workspaces.iter().map(PathBuf::from).collect();
+    roots.push(app_data_dir());
+    if let Ok(up) = std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")) {
+        let u = PathBuf::from(up);
+        roots.push(u.join(".agents"));
+        roots.push(u.join(".claude"));
+        roots.push(u.join(".codex"));
+        roots.push(u.join(".config").join("opencode"));
+        roots.push(u.join(".gemini"));
+    }
+    roots
 }
 
 /// Compute isolated environment variable overrides for a given provider + config_dir.
@@ -300,10 +440,17 @@ fn build_cli_cmd(exe: &str, args: &[&str]) -> Command {
         c.args(args);
         c
     } else if lower.ends_with(".cmd") || lower.ends_with(".bat") {
-        let mut c = silent_cmd("cmd");
-        c.args(["/C", exe]);
-        c.args(args);
-        c
+        if let Some((real_prog, prefix_args)) = resolve_cmd_shim(exe) {
+            let mut c = silent_cmd(&real_prog);
+            c.args(&prefix_args);
+            c.args(args);
+            c
+        } else {
+            let mut c = silent_cmd("cmd");
+            c.args(["/C", exe]);
+            c.args(args);
+            c
+        }
     } else {
         let mut c = silent_cmd(exe);
         c.args(args);
@@ -328,7 +475,14 @@ fn probe_version(exe: &str) -> Option<String> {
 
 pub fn check_account_auth(provider: &str, config_dir: &str, cfg: &HandoffConfig) -> AccountAuthStatus {
     let ov = cfg.binary_overrides.get(provider).map(String::as_str);
-    let Some(exe) = find_command_path(provider, ov) else {
+    let bin = provider_bin_name(provider);
+    let Some(exe) = find_command_path(bin, ov).or_else(|| {
+        if provider == "cursor" {
+            find_command_path("agent", None)
+        } else {
+            None
+        }
+    }) else {
         return AccountAuthStatus {
             logged_in: false,
             method: "missing".into(),
@@ -534,86 +688,75 @@ pub fn detect_agents(cfg: &HandoffConfig) -> Vec<AgentStatus> {
         ),
     ];
 
-    defs.into_iter()
-        .map(|(id, name, cmd, protocol, hint, default_models)| {
-            let ov = cfg.binary_overrides.get(id).map(String::as_str);
-            let resolved = find_command_path(cmd, ov).or_else(|| {
-                if id == "cursor" {
-                    find_command_path("agent", None)
-                } else {
-                    None
-                }
-            });
-            let version = resolved.as_deref().and_then(probe_version);
-            // Windows ships a stub `copilot` shim that prints "was not found" when @github/copilot isn't installed
-            let is_stub = id == "copilot"
-                && version
-                    .as_deref()
-                    .map(|v| {
-                        let l = v.to_lowercase();
-                        l.contains("was not found") || l.contains("install-copilot-cli")
-                    })
-                    .unwrap_or(false);
-            let installed = resolved.is_some() && !is_stub;
-            let mut models: Vec<String> = default_models.into_iter().map(String::from).collect();
-            if id == "opencode" {
-                if let Some(exe) = resolved.as_deref() {
-                    if let Ok(o) = build_cli_cmd(exe, &["models"]).output() {
-                        let parsed: Vec<String> = String::from_utf8_lossy(&o.stdout)
-                            .lines()
-                            .map(str::trim)
-                            .filter(|l| !l.is_empty() && l.contains('/'))
-                            .take(200)
-                            .map(String::from)
-                            .collect();
-                        if !parsed.is_empty() {
-                            models = parsed;
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = defs
+            .into_iter()
+            .map(|(id, name, cmd, protocol, hint, default_models)| {
+                scope.spawn(move || {
+                    let ov = cfg.binary_overrides.get(id).map(String::as_str);
+                    let resolved = find_command_path(cmd, ov).or_else(|| {
+                        if id == "cursor" {
+                            find_command_path("agent", None)
+                        } else {
+                            None
                         }
-                    }
-                }
-            } else if id == "agy" {
-                // Attempt live `agy models` discovery when supported; deduplicate (Low/Medium/High/XHigh) suffixes
-                if let Some(exe) = resolved.as_deref() {
-                    if let Ok(o) = build_cli_cmd(exe, &["models"]).output() {
-                        if o.status.success() {
-                            let mut seen = std::collections::HashSet::new();
-                            let mut discovered = Vec::new();
-                            for line in String::from_utf8_lossy(&o.stdout).lines() {
-                                let t = line.trim();
-                                if t.is_empty()
-                                    || t.to_lowercase().starts_with("available")
-                                    || t.to_lowercase().starts_with("usage")
-                                {
-                                    continue;
-                                }
-                                // `agy models` outputs TSV: `<id>\t<Display Name (Effort)>`
-                                let display = t.split('\t').last().unwrap_or(t).trim();
-                                let base = display.split(" (").next().unwrap_or(display).trim().to_string();
-                                if !base.is_empty() && !base.contains(':') && seen.insert(base.clone()) {
-                                    discovered.push(base);
+                    });
+                    let version = resolved.as_deref().and_then(probe_version);
+                    // Windows ships a stub `copilot` shim that prints "was not found" when @github/copilot isn't installed
+                    let is_stub = id == "copilot"
+                        && version
+                            .as_deref()
+                            .map(|v| {
+                                let l = v.to_lowercase();
+                                l.contains("was not found") || l.contains("install-copilot-cli")
+                            })
+                            .unwrap_or(false);
+                    let installed = resolved.is_some() && !is_stub;
+                    let mut models: Vec<String> = default_models.into_iter().map(String::from).collect();
+                    if id == "opencode" {
+                        if let Some(exe) = resolved.as_deref() {
+                            if let Ok(o) = build_cli_cmd(exe, &["models"]).output() {
+                                let parsed: Vec<String> = String::from_utf8_lossy(&o.stdout)
+                                    .lines()
+                                    .map(str::trim)
+                                    .filter(|l| !l.is_empty() && l.contains('/'))
+                                    .take(250)
+                                    .map(String::from)
+                                    .collect();
+                                if !parsed.is_empty() {
+                                    models = parsed;
                                 }
                             }
-                            if !discovered.is_empty() {
-                                models = discovered;
+                        }
+                    } else if id == "agy" {
+                        if let Some(exe) = resolved.as_deref() {
+                            if let Ok(o) = build_cli_cmd(exe, &["models"]).output() {
+                                if o.status.success() {
+                                    let discovered = parse_agy_models_tsv(&String::from_utf8_lossy(&o.stdout));
+                                    if !discovered.is_empty() {
+                                        models = discovered;
+                                    }
+                                }
                             }
                         }
                     }
-                }
-            }
-            AgentStatus {
-                id: id.into(),
-                name: name.into(),
-                command: cmd.into(),
-                installed,
-                resolved_path: if installed { resolved } else { None },
-                version: if installed { version } else { None },
-                protocol: protocol.into(),
-                supports_images: true,
-                install_hint: hint.into(),
-                models,
-            }
-        })
-        .collect()
+                    AgentStatus {
+                        id: id.into(),
+                        name: name.into(),
+                        command: cmd.into(),
+                        installed,
+                        resolved_path: if installed { resolved } else { None },
+                        version: if installed { version } else { None },
+                        protocol: protocol.into(),
+                        supports_images: true,
+                        install_hint: hint.into(),
+                        models,
+                    }
+                })
+            })
+            .collect();
+        handles.into_iter().filter_map(|h| h.join().ok()).collect()
+    })
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -649,9 +792,146 @@ impl AgentStreamEvent {
     }
 }
 
+pub struct RunningSession {
+    pub child: tokio::process::Child,
+    pub pid: Option<u32>,
+    pub cancelled: Arc<AtomicBool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PermissionPromptEvent {
+    pub session_id: String,
+    pub request_id: String,
+    pub description: String,
+}
+
+#[derive(Default)]
+pub struct AcpPermissionBus {
+    pub waiters: Arc<Mutex<HashMap<String, tokio::sync::oneshot::Sender<String>>>>,
+}
+
+/// Spawn a live bidirectional ACP session (`agy acp`, `opencode acp`, `kiro-cli`)
+/// with interactive `handoff-permission` approval round-trips over stdin/stdout.
+pub async fn run_acp_prompt_live(
+    app: AppHandle,
+    perm_bus: Arc<Mutex<HashMap<String, tokio::sync::oneshot::Sender<String>>>>,
+    exe: &str,
+    sid: &str,
+    cwd: &str,
+    prompt: &str,
+    cancelled: Arc<AtomicBool>,
+) -> Result<(), String> {
+    use crate::acp::{
+        build_cancel_notification, build_initialize_request, build_permission_response,
+        build_prompt_request, build_session_new_request, parse_acp_line, AcpUpdate,
+    };
+    use tokio::io::AsyncWriteExt;
+
+    let mut child = silent_tokio_cmd(exe)
+        .arg("acp")
+        .current_dir(cwd)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("Failed to spawn ACP server: {e}"))?;
+
+    let mut stdin = child
+        .stdin
+        .take()
+        .ok_or_else(|| "ACP stdin unavailable".to_string())?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| "ACP stdout unavailable".to_string())?;
+    let mut lines = BufReader::new(stdout).lines();
+
+    stdin
+        .write_all(build_initialize_request(1).as_bytes())
+        .await
+        .map_err(|e| e.to_string())?;
+    stdin
+        .write_all(build_session_new_request(2, cwd).as_bytes())
+        .await
+        .map_err(|e| e.to_string())?;
+    stdin.flush().await.map_err(|e| e.to_string())?;
+
+    let mut acp_sid = String::new();
+    let start = std::time::Instant::now();
+
+    while let Ok(Some(line)) = lines.next_line().await {
+        if cancelled.load(Ordering::SeqCst) {
+            if !acp_sid.is_empty() {
+                let _ = stdin
+                    .write_all(build_cancel_notification(&acp_sid).as_bytes())
+                    .await;
+                let _ = stdin.flush().await;
+            }
+            if let Some(pid) = child.id() {
+                kill_process_tree(pid);
+            }
+            let _ = app.emit(
+                "handoff-event",
+                AgentStreamEvent::simple(sid, "cancelled", "Stopped by user"),
+            );
+            return Ok(());
+        }
+        match parse_acp_line(&line) {
+            AcpUpdate::SessionId(new_sid) => {
+                acp_sid = new_sid.clone();
+                let mut ev = AgentStreamEvent::simple(sid, "session", "");
+                ev.provider_session_id = Some(new_sid);
+                let _ = app.emit("handoff-event", ev);
+                stdin
+                    .write_all(build_prompt_request(3, &acp_sid, prompt).as_bytes())
+                    .await
+                    .map_err(|e| e.to_string())?;
+                stdin.flush().await.map_err(|e| e.to_string())?;
+            }
+            AcpUpdate::Text(t) => {
+                let _ = app.emit("handoff-event", AgentStreamEvent::simple(sid, "text", t));
+            }
+            AcpUpdate::Thought(th) => {
+                let _ = app.emit("handoff-event", AgentStreamEvent::simple(sid, "thought", th));
+            }
+            AcpUpdate::ToolCall { name, input } => {
+                let mut ev = AgentStreamEvent::simple(sid, "tool", input);
+                ev.tool_name = Some(name);
+                let _ = app.emit("handoff-event", ev);
+            }
+            AcpUpdate::PermissionRequest { id, description } => {
+                let req_key = format!("{sid}-{}", uuid::Uuid::new_v4());
+                let (tx, rx) = tokio::sync::oneshot::channel();
+                perm_bus.lock().await.insert(req_key.clone(), tx);
+                let _ = app.emit(
+                    "handoff-permission",
+                    PermissionPromptEvent {
+                        session_id: sid.to_string(),
+                        request_id: req_key,
+                        description,
+                    },
+                );
+                let choice = rx.await.unwrap_or_else(|_| "reject_once".to_string());
+                let _ = stdin
+                    .write_all(build_permission_response(&id, &choice).as_bytes())
+                    .await;
+                let _ = stdin.flush().await;
+            }
+            AcpUpdate::Done { .. } => {
+                let mut ev = AgentStreamEvent::simple(sid, "done", "Completed");
+                ev.duration_ms = Some(start.elapsed().as_millis() as u64);
+                let _ = app.emit("handoff-event", ev);
+                break;
+            }
+            AcpUpdate::Unknown => {}
+        }
+    }
+    let _ = child.kill().await;
+    Ok(())
+}
 #[derive(Default)]
 pub struct RunningProcesses {
-    pub children: Arc<Mutex<HashMap<String, tokio::process::Child>>>,
+    pub children: Arc<Mutex<HashMap<String, RunningSession>>>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -670,7 +950,7 @@ pub struct PromptRequest {
 
 pub async fn run_agent_prompt(
     app: AppHandle,
-    state: Arc<Mutex<HashMap<String, tokio::process::Child>>>,
+    state: Arc<Mutex<HashMap<String, RunningSession>>>,
     req: PromptRequest,
     cfg: HandoffConfig,
 ) -> Result<(), String> {
@@ -678,11 +958,7 @@ pub async fn run_agent_prompt(
     let sid = req.session_id.clone();
 
     let ov = cfg.binary_overrides.get(&req.provider).map(String::as_str);
-    let bin_name = match req.provider.as_str() {
-        "cursor" => "cursor-agent",
-        "kiro" => "kiro-cli",
-        other => other,
-    };
+    let bin_name = provider_bin_name(&req.provider);
     let exe = find_command_path(bin_name, ov)
         .or_else(|| {
             if req.provider == "cursor" {
@@ -699,10 +975,31 @@ pub async fn run_agent_prompt(
         })?;
 
     let mut full_prompt = req.prompt.clone();
-    if !req.attachments.is_empty() && req.provider != "codex" && req.provider != "opencode" {
-        full_prompt.push_str("\n\nAttached files:\n");
+    // Codex accepts --image for images; append non-image attachments so they are never silently dropped
+    let mut non_image_codex_files: Vec<&String> = Vec::new();
+    if req.provider == "codex" {
         for a in &req.attachments {
-            full_prompt.push_str(&format!("- @{a}\n"));
+            let lower = a.to_lowercase();
+            let is_img = lower.ends_with(".png")
+                || lower.ends_with(".jpg")
+                || lower.ends_with(".jpeg")
+                || lower.ends_with(".webp");
+            if !is_img {
+                non_image_codex_files.push(a);
+            }
+        }
+    }
+    if !req.attachments.is_empty() && req.provider != "opencode" {
+        let to_append: Vec<&String> = if req.provider == "codex" {
+            non_image_codex_files
+        } else {
+            req.attachments.iter().collect()
+        };
+        if !to_append.is_empty() {
+            full_prompt.push_str("\n\nAttached files:\n");
+            for a in to_append {
+                full_prompt.push_str(&format!("- @{a}\n"));
+            }
         }
     }
 
@@ -787,6 +1084,11 @@ pub async fn run_agent_prompt(
                 args.extend(["resume".into(), rid.into()]);
             }
             args.extend(["--json".into(), "--skip-git-repo-check".into()]);
+            match req.permission.as_deref() {
+                Some("full-auto") => args.push("--dangerously-bypass-approvals-and-sandbox".into()),
+                Some("auto-edit") => args.push("--full-auto".into()),
+                _ => {}
+            }
             if let Some(m) = req.model.as_deref().filter(|s| !s.is_empty() && *s != "default") {
                 args.extend(["--model".into(), m.into()]);
             }
@@ -860,10 +1162,17 @@ pub async fn run_agent_prompt(
         c.args(&args);
         c
     } else if is_cmd {
-        let mut c = silent_tokio_cmd("cmd");
-        c.args(["/C", &exe]);
-        c.args(&args);
-        c
+        if let Some((real_prog, prefix_args)) = resolve_cmd_shim(&exe) {
+            let mut c = silent_tokio_cmd(&real_prog);
+            c.args(&prefix_args);
+            c.args(&args);
+            c
+        } else {
+            let mut c = silent_tokio_cmd("cmd");
+            c.args(["/C", &exe]);
+            c.args(&args);
+            c
+        }
     } else {
         let mut c = silent_tokio_cmd(&exe);
         c.args(&args);
@@ -889,10 +1198,19 @@ pub async fn run_agent_prompt(
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("Failed to spawn {}: {e}", req.provider))?;
+    let pid = child.id();
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
+    let cancelled = Arc::new(AtomicBool::new(false));
 
-    state.lock().await.insert(sid.clone(), child);
+    state.lock().await.insert(
+        sid.clone(),
+        RunningSession {
+            child,
+            pid,
+            cancelled: cancelled.clone(),
+        },
+    );
 
     let app_out = app.clone();
     let sid_out = sid.clone();
@@ -971,8 +1289,8 @@ pub async fn run_agent_prompt(
     loop {
         let done = {
             let mut map = state.lock().await;
-            if let Some(ch) = map.get_mut(&sid) {
-                match ch.try_wait() {
+            if let Some(rs) = map.get_mut(&sid) {
+                match rs.child.try_wait() {
                     Ok(Some(st)) => {
                         exit_ok = st.success();
                         map.remove(&sid);
@@ -998,49 +1316,29 @@ pub async fn run_agent_prompt(
     let _ = out_task.await;
     let _ = err_task.await;
 
-    let mut done_ev = AgentStreamEvent::simple(
-        sid,
-        "done",
-        if exit_ok { "Completed" } else { "Exited with error" },
-    );
+    let was_cancelled = cancelled.load(Ordering::SeqCst);
+    let mut done_ev = if was_cancelled {
+        AgentStreamEvent::simple(sid, "cancelled", "Stopped by user")
+    } else {
+        AgentStreamEvent::simple(
+            sid,
+            "done",
+            if exit_ok { "Completed" } else { "Exited with error" },
+        )
+    };
     done_ev.duration_ms = Some(start.elapsed().as_millis() as u64);
     let _ = app.emit("handoff-event", done_ev);
 
     Ok(())
 }
 
-fn emit_event(app: &AppHandle, sid: &str, kind: &str, content: &str) {
-    let _ = app.emit("handoff-event", AgentStreamEvent::simple(sid, kind, content));
-}
-
-fn emit_usage(
-    app: &AppHandle,
-    sid: &str,
-    input: Option<u64>,
-    output: Option<u64>,
-    cached: Option<u64>,
-    thinking: Option<u64>,
-    cumulative: bool,
-) {
-    let mut ev = AgentStreamEvent::simple(sid, "usage", "");
-    ev.input_tokens = input;
-    ev.output_tokens = output;
-    ev.cached_tokens = cached;
-    ev.thinking_tokens = thinking;
-    ev.usage_is_cumulative = Some(cumulative);
-    let _ = app.emit("handoff-event", ev);
-}
-
-fn emit_tool(app: &AppHandle, sid: &str, name: &str, input: String) {
-    let mut ev = AgentStreamEvent::simple(sid, "tool", input);
-    ev.tool_name = Some(name.into());
-    let _ = app.emit("handoff-event", ev);
-}
-
-fn emit_parsed_line(app: &AppHandle, sid: &str, line: &str) {
+/// Pure, testable NDJSON line parser used by `run_agent_prompt`.
+/// Extracts streaming text, thoughts, tools, usage, session IDs, quota errors, and runtime metadata.
+pub fn parse_line_events(sid: &str, line: &str) -> Vec<AgentStreamEvent> {
+    let mut events = Vec::new();
     let trimmed = line.trim();
     if trimmed.is_empty() {
-        return;
+        return events;
     }
 
     if let Ok(v) = serde_json::from_str::<Value>(trimmed) {
@@ -1057,7 +1355,21 @@ fn emit_parsed_line(app: &AppHandle, sid: &str, line: &str) {
         {
             let mut ev = AgentStreamEvent::simple(sid, "session", "");
             ev.provider_session_id = Some(psid.to_string());
-            let _ = app.emit("handoff-event", ev);
+            events.push(ev);
+        }
+
+        // Claude Code `system/init` carries live MCP servers, plugins, skills, slash commands & subagents!
+        if ty == "system" && v.get("subtype").and_then(Value::as_str) == Some("init") {
+            let meta = serde_json::json!({
+                "mcp_servers": v.get("mcp_servers").cloned().unwrap_or(Value::Array(vec![])),
+                "plugins": v.get("plugins").cloned().unwrap_or(Value::Array(vec![])),
+                "skills": v.get("skills").cloned().unwrap_or(Value::Array(vec![])),
+                "slash_commands": v.get("slash_commands").cloned().unwrap_or(Value::Array(vec![])),
+                "agents": v.get("agents").cloned().unwrap_or(Value::Array(vec![])),
+                "model": v.get("model").cloned().unwrap_or(Value::Null),
+            });
+            events.push(AgentStreamEvent::simple(sid, "meta", meta.to_string()));
+            return events;
         }
 
         // Antigravity (`agy`) JSON envelope: { response, status, usage, conversation_id }
@@ -1068,15 +1380,21 @@ fn emit_parsed_line(app: &AppHandle, sid: &str, line: &str) {
                 let cached = u.get("cache_read_tokens").and_then(Value::as_u64);
                 let thinking = u.get("thinking_tokens").and_then(Value::as_u64);
                 if in_tok.is_some() || out_tok.is_some() {
-                    emit_usage(app, sid, in_tok, out_tok, cached, thinking, true);
+                    let mut ev = AgentStreamEvent::simple(sid, "usage", "");
+                    ev.input_tokens = in_tok;
+                    ev.output_tokens = out_tok;
+                    ev.cached_tokens = cached;
+                    ev.thinking_tokens = thinking;
+                    ev.usage_is_cumulative = Some(true);
+                    events.push(ev);
                 }
             }
             if let Some(resp) = v.get("response").and_then(Value::as_str) {
                 if !resp.is_empty() {
-                    emit_event(app, sid, "text", resp);
+                    events.push(AgentStreamEvent::simple(sid, "text", resp));
                 }
             }
-            return;
+            return events;
         }
 
         // OpenCode step_finish token usage
@@ -1090,36 +1408,72 @@ fn emit_parsed_line(app: &AppHandle, sid: &str, line: &str) {
                     .and_then(Value::as_u64);
                 let thinking = tokens.get("reasoning").and_then(Value::as_u64);
                 if in_tok.is_some() || out_tok.is_some() {
-                    emit_usage(app, sid, in_tok, out_tok, cached, thinking, false);
+                    let mut ev = AgentStreamEvent::simple(sid, "usage", "");
+                    ev.input_tokens = in_tok;
+                    ev.output_tokens = out_tok;
+                    ev.cached_tokens = cached;
+                    ev.thinking_tokens = thinking;
+                    ev.usage_is_cumulative = Some(false);
+                    events.push(ev);
                 }
             }
-            return;
+            return events;
         }
 
         // Codex turn.completed usage (CUMULATIVE across the thread!)
         if ty == "turn.completed" {
             if let Some(u) = v.get("usage") {
-                let in_tok = u.get("input_tokens").and_then(Value::as_u64);
-                let out_tok = u.get("output_tokens").and_then(Value::as_u64);
-                let cached = u.get("cached_input_tokens").and_then(Value::as_u64);
-                let thinking = u.get("reasoning_output_tokens").and_then(Value::as_u64);
-                emit_usage(app, sid, in_tok, out_tok, cached, thinking, true);
+                let mut ev = AgentStreamEvent::simple(sid, "usage", "");
+                ev.input_tokens = u.get("input_tokens").and_then(Value::as_u64);
+                ev.output_tokens = u.get("output_tokens").and_then(Value::as_u64);
+                ev.cached_tokens = u.get("cached_input_tokens").and_then(Value::as_u64);
+                ev.thinking_tokens = u.get("reasoning_output_tokens").and_then(Value::as_u64);
+                ev.usage_is_cumulative = Some(true);
+                events.push(ev);
             }
-            return;
+            return events;
         }
 
-        // Codex top-level error / turn.failed frames
+        // Codex / OpenCode top-level error / turn.failed frames (detect HTTP 429 & quota limits!)
         if ty == "error" || ty == "turn.failed" {
+            let err_obj = v.get("error");
             let msg = v
                 .get("message")
                 .and_then(Value::as_str)
-                .or_else(|| v.get("error").and_then(|e| e.get("message")).and_then(Value::as_str))
-                .or_else(|| v.get("error").and_then(Value::as_str))
+                .or_else(|| err_obj.and_then(|e| e.get("message")).and_then(Value::as_str))
+                .or_else(|| err_obj.and_then(Value::as_str))
                 .unwrap_or("");
+            let err_type = err_obj
+                .and_then(|e| e.get("type"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_lowercase();
+            let status = err_obj
+                .and_then(|e| e.get("status"))
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            let lower = msg.to_lowercase();
+            let kind = if status == 429
+                || err_type.contains("limit")
+                || err_type.contains("quota")
+                || err_type.contains("rate")
+                || lower.contains("usage limit reached")
+                || lower.contains("rate limit")
+                || lower.contains("quota exceeded")
+            {
+                "quota_error"
+            } else if lower.contains("oauth")
+                || lower.contains("authenticate")
+                || lower.contains("not logged in")
+            {
+                "auth_error"
+            } else {
+                "error"
+            };
             if !msg.is_empty() {
-                emit_event(app, sid, "error", msg);
+                events.push(AgentStreamEvent::simple(sid, kind, msg));
             }
-            return;
+            return events;
         }
 
         // Codex item.completed
@@ -1128,24 +1482,28 @@ fn emit_parsed_line(app: &AppHandle, sid: &str, line: &str) {
                 let ity = item.get("type").and_then(Value::as_str).unwrap_or("");
                 if ity == "agent_message" {
                     if let Some(t) = item.get("text").and_then(Value::as_str) {
-                        emit_event(app, sid, "text", t);
+                        events.push(AgentStreamEvent::simple(sid, "text", t));
                     }
                 } else if ity == "reasoning" {
                     if let Some(t) = item.get("text").and_then(Value::as_str) {
-                        emit_event(app, sid, "thought", t);
+                        events.push(AgentStreamEvent::simple(sid, "thought", t));
                     }
                 } else if ity == "command_execution" {
                     let cmd = item.get("command").and_then(Value::as_str).unwrap_or("");
-                    emit_tool(app, sid, "Shell", cmd.to_string());
+                    let mut ev = AgentStreamEvent::simple(sid, "tool", cmd.to_string());
+                    ev.tool_name = Some("Shell".into());
+                    events.push(ev);
                 } else if ity == "file_change" {
                     let summary = item
                         .get("changes")
                         .map(|c| c.to_string())
                         .unwrap_or_default();
-                    emit_tool(app, sid, "Edit", summary);
+                    let mut ev = AgentStreamEvent::simple(sid, "tool", summary);
+                    ev.tool_name = Some("Edit".into());
+                    events.push(ev);
                 }
             }
-            return;
+            return events;
         }
 
         // Silently swallow noisy init/metadata frames
@@ -1163,9 +1521,9 @@ fn emit_parsed_line(app: &AppHandle, sid: &str, line: &str) {
                 } else {
                     "error"
                 };
-                emit_event(app, sid, kind, err);
+                events.push(AgentStreamEvent::simple(sid, kind, err));
             }
-            return;
+            return events;
         }
 
         // Claude stream-json assistant text / thinking / tool_use
@@ -1187,41 +1545,36 @@ fn emit_parsed_line(app: &AppHandle, sid: &str, line: &str) {
                             } else {
                                 "text"
                             };
-                            emit_event(app, sid, kind, t);
+                            events.push(AgentStreamEvent::simple(sid, kind, t));
                         }
                     } else if it == "thinking" {
                         if let Some(t) = item.get("thinking").and_then(Value::as_str) {
-                            emit_event(app, sid, "thought", t);
+                            events.push(AgentStreamEvent::simple(sid, "thought", t));
                         }
                     } else if it == "tool_use" {
                         let name = item.get("name").and_then(Value::as_str).unwrap_or("tool");
                         let input = item.get("input").map(|x| x.to_string()).unwrap_or_default();
-                        emit_tool(app, sid, name, input);
+                        let mut ev = AgentStreamEvent::simple(sid, "tool", input);
+                        ev.tool_name = Some(name.into());
+                        events.push(ev);
                     }
                 }
             }
-            return;
+            return events;
         }
 
         // Usage / result frame
         if ty == "result" {
-            let in_tok = v
-                .get("usage")
-                .and_then(|u| u.get("input_tokens"))
-                .and_then(Value::as_u64);
-            let out_tok = v
-                .get("usage")
-                .and_then(|u| u.get("output_tokens"))
-                .and_then(Value::as_u64);
-            let cached = v
+            let mut ev = AgentStreamEvent::simple(sid, "usage", "");
+            ev.input_tokens = v.get("usage").and_then(|u| u.get("input_tokens")).and_then(Value::as_u64);
+            ev.output_tokens = v.get("usage").and_then(|u| u.get("output_tokens")).and_then(Value::as_u64);
+            ev.cached_tokens = v
                 .get("usage")
                 .and_then(|u| u.get("cache_read_input_tokens").or_else(|| u.get("cache_read_tokens")))
                 .and_then(Value::as_u64);
-            let thinking = v
-                .get("usage")
-                .and_then(|u| u.get("thinking_tokens"))
-                .and_then(Value::as_u64);
-            emit_usage(app, sid, in_tok, out_tok, cached, thinking, false);
+            ev.thinking_tokens = v.get("usage").and_then(|u| u.get("thinking_tokens")).and_then(Value::as_u64);
+            ev.usage_is_cumulative = Some(false);
+            events.push(ev);
             if v.get("is_error").and_then(Value::as_bool) == Some(true) {
                 if let Some(res_txt) = v.get("result").and_then(Value::as_str) {
                     let lower = res_txt.to_lowercase();
@@ -1230,13 +1583,15 @@ fn emit_parsed_line(app: &AppHandle, sid: &str, line: &str) {
                         || lower.contains("not logged in")
                     {
                         "auth_error"
+                    } else if lower.contains("rate limit") || lower.contains("usage limit") {
+                        "quota_error"
                     } else {
                         "error"
                     };
-                    emit_event(app, sid, kind, res_txt);
+                    events.push(AgentStreamEvent::simple(sid, kind, res_txt));
                 }
             }
-            return;
+            return events;
         }
 
         // OpenCode structured part frames
@@ -1245,8 +1600,10 @@ fn emit_parsed_line(app: &AppHandle, sid: &str, line: &str) {
             if pty == "tool" {
                 let name = part.get("tool").and_then(Value::as_str).unwrap_or("tool");
                 let state_str = part.get("state").map(|s| s.to_string()).unwrap_or_default();
-                emit_tool(app, sid, name, state_str);
-                return;
+                let mut ev = AgentStreamEvent::simple(sid, "tool", state_str);
+                ev.tool_name = Some(name.into());
+                events.push(ev);
+                return events;
             }
             if let Some(txt) = part.get("text").and_then(Value::as_str) {
                 if !txt.is_empty() {
@@ -1255,9 +1612,9 @@ fn emit_parsed_line(app: &AppHandle, sid: &str, line: &str) {
                     } else {
                         "text"
                     };
-                    emit_event(app, sid, kind, txt);
+                    events.push(AgentStreamEvent::simple(sid, kind, txt));
                 }
-                return;
+                return events;
             }
         }
 
@@ -1272,13 +1629,12 @@ fn emit_parsed_line(app: &AppHandle, sid: &str, line: &str) {
                 } else {
                     "text"
                 };
-                emit_event(app, sid, kind, txt);
+                events.push(AgentStreamEvent::simple(sid, kind, txt));
             }
-            return;
+            return events;
         }
 
-        // Drop unknown JSON frames silently
-        return;
+        return events;
     }
 
     // Plain-text fallback
@@ -1294,7 +1650,14 @@ fn emit_parsed_line(app: &AppHandle, sid: &str, line: &str) {
     } else {
         format!("{trimmed}\n")
     };
-    emit_event(app, sid, kind, &msg);
+    events.push(AgentStreamEvent::simple(sid, kind, msg));
+    events
+}
+
+fn emit_parsed_line(app: &AppHandle, sid: &str, line: &str) {
+    for ev in parse_line_events(sid, line) {
+        let _ = app.emit("handoff-event", ev);
+    }
 }
 
 /// Launch interactive login in a visible PowerShell window, honoring account config_dir isolation.
@@ -1442,15 +1805,23 @@ pub fn git_unstage_file(cwd: &str, file_path: &str) -> Result<(), String> {
 }
 
 pub fn git_discard_file(cwd: &str, file_path: &str) -> Result<(), String> {
+    let clean = file_path.trim();
+    let full = Path::new(cwd).join(clean);
     let out = silent_cmd("git")
-        .args(["checkout", "--", file_path.trim()])
+        .args(["checkout", "--", clean])
         .current_dir(cwd)
         .output()
         .map_err(|e| format!("git checkout failed: {e}"))?;
     if out.status.success() {
         Ok(())
     } else {
-        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+        // Untracked file: move safely to Recycle Bin via `trash`
+        if full.exists() {
+            trash::delete(&full).map_err(|e| format!("Failed to trash untracked file: {e}"))?;
+            Ok(())
+        } else {
+            Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+        }
     }
 }
 
@@ -1468,6 +1839,100 @@ pub fn git_commit(cwd: &str, message: &str) -> Result<String, String> {
         Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
     } else {
         Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorktreeEntry {
+    pub path: String,
+    pub head: String,
+    pub branch: String,
+}
+
+pub fn git_list_worktrees(repo_path: &str) -> Vec<WorktreeEntry> {
+    let out = silent_cmd("git")
+        .args(["worktree", "list", "--porcelain"])
+        .current_dir(repo_path)
+        .output();
+    let Ok(o) = out else { return Vec::new() };
+    if !o.status.success() {
+        return Vec::new();
+    }
+    let text = String::from_utf8_lossy(&o.stdout);
+    let mut entries = Vec::new();
+    let mut path = String::new();
+    let mut head = String::new();
+    let mut branch = String::new();
+
+    for line in text.lines() {
+        if let Some(p) = line.strip_prefix("worktree ") {
+            if !path.is_empty() {
+                entries.push(WorktreeEntry {
+                    path: path.clone(),
+                    head: head.clone(),
+                    branch: branch.clone(),
+                });
+                head.clear();
+                branch.clear();
+            }
+            path = p.trim().to_string();
+        } else if let Some(h) = line.strip_prefix("HEAD ") {
+            head = h.trim().chars().take(8).collect();
+        } else if let Some(b) = line.strip_prefix("branch ") {
+            branch = b
+                .trim()
+                .strip_prefix("refs/heads/")
+                .unwrap_or(b.trim())
+                .to_string();
+        }
+    }
+    if !path.is_empty() {
+        entries.push(WorktreeEntry { path, head, branch });
+    }
+    entries
+}
+
+pub fn git_remove_worktree(repo_path: &str, wt_path: &str) -> Result<(), String> {
+    let out = silent_cmd("git")
+        .args(["worktree", "remove", "--force", wt_path])
+        .current_dir(repo_path)
+        .output()
+        .map_err(|e| format!("git worktree remove failed: {e}"))?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+    }
+}
+
+pub fn git_merge_branch(repo_path: &str, branch_name: &str) -> Result<String, String> {
+    let out = silent_cmd("git")
+        .args(["merge", "--no-ff", branch_name.trim()])
+        .current_dir(repo_path)
+        .output()
+        .map_err(|e| format!("git merge failed: {e}"))?;
+    if out.status.success() {
+        Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+    }
+}
+
+pub fn read_last_provider_log(provider: &str) -> Result<String, String> {
+    let safe: String = provider
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .collect();
+    let p = app_data_dir().join(format!("last_{safe}_stdout.log"));
+    if !p.exists() {
+        return Ok(String::new());
+    }
+    let raw = std::fs::read_to_string(&p).map_err(|e| e.to_string())?;
+    if raw.len() > 24_000 {
+        let start = raw.len() - 24_000;
+        Ok(raw[raw.floor_char_boundary(start)..].to_string())
+    } else {
+        Ok(raw)
     }
 }
 
@@ -1713,35 +2178,33 @@ mod tests {
     }
 
     #[test]
-    fn parses_agy_and_codex_fixtures() {
+    fn parses_agy_and_codex_via_production_parser() {
         let agy_raw = r#"{"conversation_id":"6f9289d2","status":"SUCCESS","response":"Hey!","usage":{"input_tokens":18546,"output_tokens":92,"thinking_tokens":65,"cache_read_tokens":13916}}"#;
-        let v: Value = serde_json::from_str(agy_raw).unwrap();
-        assert_eq!(v.get("response").and_then(Value::as_str), Some("Hey!"));
-        assert_eq!(
-            v.get("usage").and_then(|u| u.get("cache_read_tokens")).and_then(Value::as_u64),
-            Some(13916)
-        );
+        let evs = parse_line_events("s1", agy_raw);
+        assert!(evs.iter().any(|e| e.kind == "session" && e.provider_session_id.as_deref() == Some("6f9289d2")));
+        assert!(evs.iter().any(|e| e.kind == "usage" && e.cached_tokens == Some(13916) && e.usage_is_cumulative == Some(true)));
+        assert!(evs.iter().any(|e| e.kind == "text" && e.content == "Hey!"));
 
         let codex_raw = r#"{"type":"turn.completed","usage":{"input_tokens":44840,"cached_input_tokens":37246,"output_tokens":32,"reasoning_output_tokens":0}}"#;
-        let cv: Value = serde_json::from_str(codex_raw).unwrap();
-        assert_eq!(cv.get("type").and_then(Value::as_str), Some("turn.completed"));
-        assert_eq!(
-            cv.get("usage").and_then(|u| u.get("cached_input_tokens")).and_then(Value::as_u64),
-            Some(37246)
-        );
+        let cevs = parse_line_events("s2", codex_raw);
+        assert_eq!(cevs.len(), 1);
+        assert_eq!(cevs[0].kind, "usage");
+        assert_eq!(cevs[0].cached_tokens, Some(37246));
+        assert_eq!(cevs[0].usage_is_cumulative, Some(true));
     }
 
     #[test]
-    fn parses_claude_and_opencode_fixtures() {
-        let claude_raw = r#"{"type":"result","is_error":false,"usage":{"input_tokens":1200,"output_tokens":45,"cache_read_input_tokens":800}}"#;
-        let cv: Value = serde_json::from_str(claude_raw).unwrap();
-        assert_eq!(cv["usage"]["cache_read_input_tokens"], 800);
+    fn parses_claude_init_meta_and_opencode_quota_error() {
+        let claude_init = r#"{"type":"system","subtype":"init","session_id":"c1","mcp_servers":[{"name":"figma","status":"connected"}],"plugins":[{"name":"vercel"}],"skills":["brainstorming"]}"#;
+        let evs = parse_line_events("s1", claude_init);
+        assert!(evs.iter().any(|e| e.kind == "session" && e.provider_session_id.as_deref() == Some("c1")));
+        let meta = evs.iter().find(|e| e.kind == "meta").expect("expected meta event");
+        assert!(meta.content.contains("figma"));
+        assert!(meta.content.contains("brainstorming"));
 
-        let oc_raw = r#"{"type":"step_finish","sessionID":"ses_1","part":{"tokens":{"input":500,"output":22,"reasoning":5,"cache":{"read":200}}}}"#;
-        let ov: Value = serde_json::from_str(oc_raw).unwrap();
-        assert_eq!(ov["sessionID"], "ses_1");
-        assert_eq!(ov["part"]["tokens"]["cache"]["read"], 200);
-        assert_eq!(ov["part"]["tokens"]["reasoning"], 5);
+        let oc_err = r#"{"type":"error","sessionID":"ses_1","error":{"type":"provider.free-limit","status":429,"message":"Free usage limit reached."}}"#;
+        let oevs = parse_line_events("s2", oc_err);
+        assert!(oevs.iter().any(|e| e.kind == "quota_error" && e.content.contains("Free usage limit")));
     }
 
     #[test]
@@ -1776,16 +2239,7 @@ mod tests {
     #[test]
     fn agy_models_tsv_dedup_extracts_clean_base_names() {
         let raw = "gemini-helium-high\tGemini Helium (High)\ngemini-helium-low\tGemini Helium (Low)\ngemini-hydrogen-medium\tGemini Hydrogen (Medium)\n";
-        let mut seen = std::collections::HashSet::new();
-        let mut out = Vec::new();
-        for line in raw.lines() {
-            let display = line.split('\t').last().unwrap_or(line).trim();
-            let base = display.split(" (").next().unwrap_or(display).trim().to_string();
-            if !base.is_empty() && seen.insert(base.clone()) {
-                out.push(base);
-            }
-        }
-        assert_eq!(out, vec!["Gemini Helium", "Gemini Hydrogen"]);
+        assert_eq!(parse_agy_models_tsv(raw), vec!["Gemini Helium", "Gemini Hydrogen"]);
     }
 }
 

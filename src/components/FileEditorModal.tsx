@@ -54,10 +54,17 @@ export const FileEditorModal: React.FC<Props> = ({ filePath, onClose, notify }) 
     }
   };
 
+  const requestClose = () => {
+    if (dirty && !window.confirm(`Discard unsaved changes to ${fileName}?`)) {
+      return;
+    }
+    onClose();
+  };
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
-        onClose();
+        requestClose();
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
         e.preventDefault();
         handleSave();
@@ -65,7 +72,7 @@ export const FileEditorModal: React.FC<Props> = ({ filePath, onClose, notify }) 
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  });
+  }, [content, savedContent, dirty, saving, fileName]);
 
   const lineCount = content ? content.split("\n").length : 1;
 

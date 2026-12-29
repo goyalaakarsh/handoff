@@ -45,6 +45,15 @@ const ENV_HINT: Record<ProviderId, string> = {
   kiro: "HOME",
 };
 
+interface ByokProvider {
+  id: string;
+  label: string;
+  base_url: string;
+  api_key: string;
+  default_model: string;
+  enabled: boolean;
+}
+
 export const AccountsView: React.FC<Props> = ({
   agents,
   cfg,
@@ -60,6 +69,22 @@ export const AccountsView: React.FC<Props> = ({
   const [newDir, setNewDir] = useState("");
   const [authMap, setAuthMap] = useState<Record<string, AccountAuthStatus>>({});
   const [checkingIds, setCheckingIds] = useState<Record<string, boolean>>({});
+  const [byokList, setByokList] = useState<ByokProvider[]>([]);
+  const [byokLabel, setByokLabel] = useState("");
+  const [byokUrl, setByokUrl] = useState("http://localhost:11434/v1");
+  const [byokModel, setByokModel] = useState("qwen2.5-coder:7b");
+  const [byokKey, setByokKey] = useState("");
+
+  useEffect(() => {
+    invoke<ByokProvider[]>("load_byok_providers")
+      .then(setByokList)
+      .catch(() => {});
+  }, []);
+
+  const saveByok = (next: ByokProvider[]) => {
+    setByokList(next);
+    invoke("save_byok_providers", { providers: next }).catch((e) => notify(String(e)));
+  };
 
   const checkOne = useCallback(async (acc: AccountProfile) => {
     setCheckingIds((p) => ({ ...p, [acc.id]: true }));
@@ -399,6 +424,97 @@ export const AccountsView: React.FC<Props> = ({
               className="flex items-center justify-center gap-1 rounded-md bg-accent-600 px-3 py-1.5 font-medium text-white hover:bg-accent-500 disabled:opacity-40 sm:col-span-2"
             >
               <Plus size={12} /> Add Profile
+            </button>
+          </div>
+        </div>
+
+        {/* Direct BYOK / Local API Providers (Ollama, OpenRouter, Groq, DeepSeek, OpenAI) */}
+        <div className="space-y-4 rounded-xl border border-zinc-800 bg-zinc-900/40 p-5">
+          <div>
+            <h3 className="text-sm font-semibold text-zinc-100">
+              Direct BYOK & Local API Providers
+            </h3>
+            <p className="mt-0.5 text-[11px] text-zinc-400">
+              Zero-CLI OpenAI-compatible endpoints (Ollama, LM Studio, OpenRouter, Groq, DeepSeek, OpenAI) stored locally in <code className="font-mono">%APPDATA%\Handoff\byok.json</code>.
+            </p>
+          </div>
+          {byokList.length > 0 && (
+            <div className="space-y-1.5">
+              {byokList.map((bp) => (
+                <div
+                  key={bp.id}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-2">
+                      <span className="font-semibold text-zinc-100">{bp.label}</span>
+                      <span className="rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-[10px] text-accent-300">
+                        {bp.default_model}
+                      </span>
+                    </div>
+                    <div className="truncate font-mono text-[10px] text-zinc-500">
+                      {bp.base_url} {bp.api_key ? "· Key set" : "· No key (local)"}
+                    </div>
+                  </div>
+                  <button
+                    onClick={() => {
+                      saveByok(byokList.filter((x) => x.id !== bp.id));
+                      notify(`Removed BYOK provider "${bp.label}"`);
+                    }}
+                    className="rounded p-1 text-zinc-500 hover:bg-zinc-800 hover:text-rose-400"
+                    title="Remove BYOK provider"
+                  >
+                    <Trash2 size={12} />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+          <div className="grid grid-cols-1 gap-2 border-t border-zinc-800 pt-3 sm:grid-cols-12">
+            <input
+              value={byokLabel}
+              onChange={(e) => setByokLabel(e.target.value)}
+              placeholder="Label (e.g. Ollama)"
+              className="rounded-md border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-xs outline-none focus:border-accent-500 sm:col-span-2"
+            />
+            <input
+              value={byokUrl}
+              onChange={(e) => setByokUrl(e.target.value)}
+              placeholder="Base URL (.../v1)"
+              className="rounded-md border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 font-mono text-[11px] outline-none focus:border-accent-500 sm:col-span-4"
+            />
+            <input
+              value={byokModel}
+              onChange={(e) => setByokModel(e.target.value)}
+              placeholder="Default model"
+              className="rounded-md border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 font-mono text-[11px] outline-none focus:border-accent-500 sm:col-span-2"
+            />
+            <input
+              type="password"
+              value={byokKey}
+              onChange={(e) => setByokKey(e.target.value)}
+              placeholder="API key (optional)"
+              className="rounded-md border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 font-mono text-[11px] outline-none focus:border-accent-500 sm:col-span-2"
+            />
+            <button
+              disabled={!byokLabel.trim() || !byokUrl.trim()}
+              onClick={() => {
+                const entry: ByokProvider = {
+                  id: `byok-${Date.now()}`,
+                  label: byokLabel.trim(),
+                  base_url: byokUrl.trim(),
+                  api_key: byokKey.trim(),
+                  default_model: byokModel.trim() || "default",
+                  enabled: true,
+                };
+                saveByok([...byokList, entry]);
+                setByokLabel("");
+                setByokKey("");
+                notify(`Saved BYOK provider "${entry.label}"`);
+              }}
+              className="flex items-center justify-center gap-1 rounded-md bg-accent-600 px-3 py-1.5 font-medium text-white hover:bg-accent-500 disabled:opacity-40 sm:col-span-2"
+            >
+              <Plus size={12} /> Add API
             </button>
           </div>
         </div>

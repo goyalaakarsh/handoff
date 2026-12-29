@@ -54,17 +54,23 @@ function renderInline(line: string, keyPrefix: string): React.ReactNode[] {
     } else if (tok.startsWith("[")) {
       const m = tok.match(/^\[([^\]]+)\]\(([^)]+)\)$/);
       if (m) {
-        nodes.push(
-          <a
-            key={`${keyPrefix}-a-${idx++}`}
-            href={m[2]}
-            target="_blank"
-            rel="noreferrer"
-            className="text-accent-400 underline decoration-accent-500/40 underline-offset-2 hover:decoration-accent-400"
-          >
-            {m[1]}
-          </a>
-        );
+        const href = m[2].trim();
+        const isSafe = /^(https?:|mailto:|#)/i.test(href);
+        if (isSafe) {
+          nodes.push(
+            <a
+              key={`${keyPrefix}-a-${idx++}`}
+              href={href}
+              target="_blank"
+              rel="noreferrer"
+              className="text-accent-400 underline decoration-accent-500/40 underline-offset-2 hover:decoration-accent-400"
+            >
+              {m[1]}
+            </a>
+          );
+        } else {
+          nodes.push(m[1]);
+        }
       } else {
         nodes.push(tok);
       }

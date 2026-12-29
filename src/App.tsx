@@ -25,14 +25,19 @@ import {
   Split,
   Square,
   Sun,
+  Swords,
   Terminal,
   Trash2,
   X,
 } from "lucide-react";
 import { AccountsView } from "./components/AccountsView";
+import { ArenaModal } from "./components/ArenaModal";
 import { AttachmentChip } from "./components/AttachmentChip";
+import { CommandPalette } from "./components/CommandPalette";
 import { CustomSelect } from "./components/CustomSelect";
+import { ExtensionsView } from "./components/ExtensionsView";
 import { FileEditorModal } from "./components/FileEditorModal";
+import { estimateCostUsd, formatUsd } from "./cost";
 import { GuideView } from "./components/GuideView";
 import { Inspector, type InspectorTab } from "./components/Inspector";
 import {
@@ -42,7 +47,7 @@ import {
 } from "./components/ManageModelsModal";
 import { MarkdownView } from "./components/MarkdownView";
 import { SettingsView, type AppPreferences } from "./components/SettingsView";
-import { PROVIDER_META, Sidebar } from "./components/Sidebar";
+import { getProviderMeta, PROVIDER_META, Sidebar } from "./components/Sidebar";
 import { ToolCard } from "./components/ToolCard";
 import { TooltipHost } from "./components/TooltipHost";
 import { getCurrentZoom, resetZoom } from "./zoom";
@@ -56,7 +61,7 @@ import type {
   ProviderId,
 } from "./types";
 
-type OverlayView = "none" | "accounts" | "guide" | "settings";
+type OverlayView = "none" | "accounts" | "extensions" | "guide" | "settings";
 
 function makeSession(
   provider: ProviderId,
@@ -219,6 +224,19 @@ export default function App() {
   });
   const [menuOpen, setMenuOpen] = useState(false);
   const [manageModelsOpen, setManageModelsOpen] = useState(false);
+  const [arenaOpen, setArenaOpen] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [secondaryDraft, setSecondaryDraft] = useState("");
+  const [byokProviders, setByokProviders] = useState<
+    { id: string; label: string; default_model: string }[]
+  >([]);
+  const [discoveredSkills, setDiscoveredSkills] = useState<{ name: string; description: string }[]>([]);
+  const [runtimeSlashCmds, setRuntimeSlashCmds] = useState<string[]>([]);
+  const [pendingPerm, setPendingPerm] = useState<{
+    session_id: string;
+    request_id: string;
+    description: string;
+  } | null>(null);
   const [hiddenModels, setHiddenModels] = useState<string[]>(() => {
     try {
       const r = localStorage.getItem("ho_hidden_models_v1");
@@ -310,12 +328,11 @@ export default function App() {
   useEffect(() => {
     if (sessions.length === 0) return;
     const t = window.setTimeout(() => {
-      try {
-        localStorage.setItem(SESSIONS_KEY, JSON.stringify(sessions.slice(0, 50)));
-      } catch {
-        /* ignore quota errors */
+      // Persist to durable SQLite store (never hits 5 MB localStorage ceiling)
+      for (const s of sessions.slice(0, 50)) {
+        invoke("db_save_session", { session: s }).catch(() => {});
       }
-    }, 300);
+    }, 350);
     return () => window.clearTimeout(t);
   }, [sessions]);
 
@@ -337,10 +354,15 @@ export default function App() {
     return () => window.removeEventListener("handoff-zoom-change", onZoom);
   }, []);
 
-  const persistConfig = useCallback((next: HandoffConfig) => {
-    setCfg(next);
-    invoke("save_config", { cfg: next }).catch(() => {});
-  }, []);
+  const persistConfig = useCallback(
+    (next: HandoffConfig) => {
+      setCfg(next);
+      invoke("save_config", { cfg: next }).catch((err) => {
+        notify(`Failed to save config: ${String(err)}`);
+      });
+    },
+    [notify]
+  );
 
   const redetect = useCallback(async () => {
     setRedetecting(true);
@@ -374,7 +396,22 @@ export default function App() {
         const loadedCfg = await invoke<HandoffConfig>("load_config");
         if (cancelled) return;
         setCfg(loadedCfg);
-        const saved = loadSavedSessions();
+        let saved: AgentSession[] = [];
+        try {
+          saved = await invoke<AgentSession[]>("db_list_sessions", { limit: 100 });
+        } catch {
+          saved = [];
+        }
+        if (saved.length === 0) {
+          // One-time automatic migration from legacy localStorage key
+          const legacy = loadSavedSessions();
+          if (legacy.length > 0) {
+            saved = legacy;
+            for (const ls of legacy) {
+              invoke("db_save_session", { session: ls }).catch(() => {});
+            }
+          }
+        }
         if (saved.length > 0) {
           setSessions(saved);
           setActiveId(saved[0].id);
@@ -570,20 +607,30 @@ export default function App() {
       );
 
       try {
-        await invoke("send_prompt", {
-          req: {
-            session_id: sessionId,
-            provider: target.provider,
-            cwd: target.cwd,
-            prompt: promptText,
+        if ((target.provider as string).startsWith("byok:")) {
+          const byokId = (target.provider as string).slice(5);
+          await invoke("run_byok_prompt", {
+            sessionId,
+            providerId: byokId,
             model: target.model,
-            effort: target.effort,
-            permission: target.permission,
-            config_dir: acc?.config_dir || null,
-            resume_session_id: target.providerSessionId || null,
-            attachments: attachList,
-          },
-        });
+            prompt: promptText,
+          });
+        } else {
+          await invoke("send_prompt", {
+            req: {
+              session_id: sessionId,
+              provider: target.provider,
+              cwd: target.cwd,
+              prompt: promptText,
+              model: target.model,
+              effort: target.effort,
+              permission: target.permission,
+              config_dir: acc?.config_dir || null,
+              resume_session_id: target.providerSessionId || null,
+              attachments: attachList,
+            },
+          });
+        }
       } catch (err) {
         setSessions((prev) =>
           prev.map((s) => {
@@ -618,6 +665,37 @@ export default function App() {
           if (s.id !== p.session_id) return s;
           if (p.kind === "session" && p.provider_session_id) {
             return { ...s, providerSessionId: p.provider_session_id };
+          }
+          if (p.kind === "meta") {
+            try {
+              const parsed = JSON.parse(p.content);
+              if (Array.isArray(parsed?.slash_commands)) {
+                setRuntimeSlashCmds(parsed.slash_commands.filter((x: unknown) => typeof x === "string"));
+              }
+            } catch {
+              /* ignore */
+            }
+            return s;
+          }
+          if (p.kind === "cancelled") {
+            const msgs = [...s.messages];
+            const last = msgs[msgs.length - 1];
+            if (last && last.role === "assistant") {
+              msgs[msgs.length - 1] = {
+                ...last,
+                cancelled: true,
+                durationMs:
+                  p.duration_ms ??
+                  last.durationMs ??
+                  (last.startedAt ? Date.now() - last.startedAt : undefined),
+              };
+            }
+            return {
+              ...s,
+              status: "idle" as const,
+              messages: msgs,
+              lastDurationMs: p.duration_ms ?? s.lastDurationMs,
+            };
           }
           if (p.kind === "done") {
             const nextQueue = [...s.queue];
@@ -699,9 +777,16 @@ export default function App() {
           } else if (p.kind === "auth_error") {
             msgs[msgs.length - 1] = {
               ...last,
-              text: p.content,
+              text: last.text ? `${last.text}\n\n${p.content}` : p.content,
               error: true,
               authError: true,
+            };
+          } else if (p.kind === "quota_error") {
+            msgs[msgs.length - 1] = {
+              ...last,
+              text: last.text ? `${last.text}\n\n${p.content}` : p.content,
+              error: true,
+              quotaError: true,
             };
           } else if (p.kind === "error") {
             msgs[msgs.length - 1] = {
@@ -723,6 +808,39 @@ export default function App() {
     });
     return () => {
       if (unlisten) unlisten();
+    };
+  }, []);
+
+  useEffect(() => {
+    invoke<{ id: string; label: string; default_model: string }[]>("load_byok_providers")
+      .then((list) => setByokProviders(Array.isArray(list) ? list : []))
+      .catch(() => {});
+  }, [overlay]);
+
+  useEffect(() => {
+    invoke<{ skills?: { name: string; description: string }[] }>("scan_extensions", {
+      workspaceCwd: activeSession?.cwd ?? cfg.workspaces[0] ?? null,
+    })
+      .then((snap) => {
+        if (Array.isArray(snap?.skills)) {
+          setDiscoveredSkills(snap.skills.map((sk) => ({ name: sk.name, description: sk.description })));
+        }
+      })
+      .catch(() => {});
+  }, [activeSession?.cwd, cfg.workspaces]);
+
+  useEffect(() => {
+    let unlistenPerm: (() => void) | null = null;
+    listen<{ session_id: string; request_id: string; description: string }>(
+      "handoff-permission",
+      (ev) => {
+        setPendingPerm(ev.payload);
+      }
+    ).then((fn) => {
+      unlistenPerm = fn;
+    });
+    return () => {
+      if (unlistenPerm) unlistenPerm();
     };
   }, []);
 
@@ -756,6 +874,10 @@ export default function App() {
         setOverlay("none");
         setMenuOpen(false);
         setRenamingId(null);
+        setPaletteOpen(false);
+      } else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setPaletteOpen((v) => !v);
       } else if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "n") {
         e.preventDefault();
         const cwd = activeSession?.cwd ?? cfg.workspaces[0] ?? "E:\\Projects";
@@ -862,7 +984,14 @@ export default function App() {
 
   const updateActiveSession = (patch: Partial<AgentSession>) => {
     if (!activeSession) return;
-    setSessions((prev) => prev.map((s) => (s.id === activeSession.id ? { ...s, ...patch } : s)));
+    const clearingResume =
+      patch.accountId !== undefined && patch.accountId !== activeSession.accountId;
+    const effectivePatch = clearingResume
+      ? { ...patch, providerSessionId: null }
+      : patch;
+    setSessions((prev) =>
+      prev.map((s) => (s.id === activeSession.id ? { ...s, ...effectivePatch } : s))
+    );
     // Persist user's preferred model / effort / permission / account per provider
     if (
       patch.model !== undefined ||
@@ -925,7 +1054,7 @@ export default function App() {
           (s) =>
             s.title.toLowerCase().includes(q) ||
             folderLabel(s.cwd).toLowerCase().includes(q) ||
-            PROVIDER_META[s.provider].label.toLowerCase().includes(q)
+            getProviderMeta(s.provider).label.toLowerCase().includes(q)
         )
       : sessions;
     return [...list].sort((a, b) => (b.updatedAt ?? b.createdAt) - (a.updatedAt ?? a.createdAt));
@@ -1112,6 +1241,39 @@ export default function App() {
                   </button>
                   <button
                     onClick={() => {
+                      const recent = activeSession.messages
+                        .slice(-6)
+                        .map((m) => `### ${m.role === "user" ? "User" : "Assistant"}\n${m.text}`)
+                        .join("\n\n");
+                      const files =
+                        changedFiles.length > 0
+                          ? `\n\n## Modified files\n${changedFiles.join("\n")}`
+                          : "";
+                      const pack = `Continuing work from **${getProviderMeta(activeSession.provider).label}** on workspace \`${activeSession.cwd}\`.\n\n## Context Summary\n${recent}${files}\n\nPlease review the current state and continue cleanly.`;
+                      setDraft(pack);
+                      setMenuOpen(false);
+                      notify("Handoff pack inserted — switch provider & press Send!");
+                    }}
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-accent-300 hover:bg-zinc-800"
+                  >
+                    <ArrowUp size={12} className="rotate-45 text-accent-400" /> Build Handoff pack
+                  </button>
+                  <button
+                    onClick={() => {
+                      const header = `# ${activeSession.title}\n\n- **Provider:** ${getProviderMeta(activeSession.provider).label}\n- **Model:** ${activeSession.model}\n- **Workspace:** \`${activeSession.cwd}\`\n- **Tokens:** ${totalTokens.toLocaleString()} (${formatUsd(estimateCostUsd(activeSession.model, activeSession.inputTokens, activeSession.outputTokens, activeSession.cachedTokens ?? 0))})\n\n---\n\n`;
+                      const body = activeSession.messages
+                        .map((m) => `## ${m.role === "user" ? "User" : "Assistant"}\n\n${m.text}\n`)
+                        .join("\n");
+                      navigator.clipboard.writeText(header + body);
+                      setMenuOpen(false);
+                      notify("Exported session Markdown to clipboard");
+                    }}
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-zinc-200 hover:bg-zinc-800"
+                  >
+                    <Download size={12} className="text-zinc-400" /> Export Markdown
+                  </button>
+                  <button
+                    onClick={() => {
                       navigator.clipboard.writeText(activeSession.cwd);
                       setMenuOpen(false);
                       notify("Copied workspace path");
@@ -1134,6 +1296,7 @@ export default function App() {
                     onClick={() => {
                       setMenuOpen(false);
                       invoke("stop_session", { sessionId: activeSession.id }).catch(() => {});
+                      invoke("db_delete_session", { id: activeSession.id }).catch(() => {});
                       setSessions((prev) => {
                         const next = prev.filter((x) => x.id !== activeSession.id);
                         if (activeId === activeSession.id) setActiveId(next[0]?.id ?? null);
@@ -1148,6 +1311,13 @@ export default function App() {
               )}
             </div>
           )}
+          <button
+            onClick={() => setArenaOpen(true)}
+            className="flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium text-accent-300 transition hover:bg-zinc-900 hover:text-accent-200"
+            title="Parallel Arena — broadcast 1 prompt to multiple agents"
+          >
+            <Swords size={12} /> <span className="hidden md:inline">Arena</span>
+          </button>
           <button
             onClick={() => setSplitMode((v) => !v)}
             className={`rounded-md p-1.5 transition ${
@@ -1205,6 +1375,7 @@ export default function App() {
             }}
             onRenameCancel={() => setRenamingId(null)}
             onCloseSession={(id) => {
+              invoke("db_delete_session", { id }).catch(() => {});
               setSessions((prev) => {
                 const next = prev.filter((x) => x.id !== id);
                 if (activeId === id) setActiveId(next[0]?.id ?? null);
@@ -1319,7 +1490,7 @@ export default function App() {
                               })
                                 .then(() =>
                                   notify(
-                                    `Opened ${PROVIDER_META[activeSession.provider].label} login terminal`
+                                    `Opened ${getProviderMeta(activeSession.provider).label} login terminal`
                                   )
                                 )
                                 .catch((e) => notify(String(e)))
@@ -1333,7 +1504,7 @@ export default function App() {
                         <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-zinc-800 bg-zinc-900/80 px-4 py-3 text-xs text-zinc-200">
                           <div>
                             <div className="font-semibold text-zinc-100">
-                              {PROVIDER_META[activeSession.provider].label} CLI isn’t set up yet
+                              {getProviderMeta(activeSession.provider).label} CLI isn’t set up yet
                             </div>
                             <div className="mt-0.5 text-[11px] text-zinc-400">
                               Install it in one click, locate an existing binary, or re-detect after setup.
@@ -1345,7 +1516,7 @@ export default function App() {
                                 invoke("install_agent", { provider: activeSession.provider })
                                   .then(() =>
                                     notify(
-                                      `Installing ${PROVIDER_META[activeSession.provider].label}… click Re-detect once complete.`
+                                      `Installing ${getProviderMeta(activeSession.provider).label}… click Re-detect once complete.`
                                     )
                                   )
                                   .catch((e) => notify(String(e)))
@@ -1353,12 +1524,12 @@ export default function App() {
                               className="inline-flex items-center gap-1.5 rounded-lg bg-accent-600 px-3 py-1.5 text-[11px] font-medium text-white hover:bg-accent-500"
                             >
                               <Download size={11} /> Install{" "}
-                              {PROVIDER_META[activeSession.provider].label}
+                              {getProviderMeta(activeSession.provider).label}
                             </button>
                             <button
                               onClick={async () => {
                                 const picked = await invoke<string | null>("pick_binary_file", {
-                                  title: `Locate ${PROVIDER_META[activeSession.provider].label} binary`,
+                                  title: `Locate ${getProviderMeta(activeSession.provider).label} binary`,
                                 });
                                 if (picked) {
                                   persistConfig({
@@ -1392,6 +1563,26 @@ export default function App() {
                               {lastDetectMsg}
                             </div>
                           )}
+                        </div>
+                      ) : m.quotaError ? (
+                        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-xs text-amber-200">
+                          <div>
+                            <div className="font-semibold">Rate limit / quota reached</div>
+                            <div className="mt-0.5 text-[11px] text-amber-200/80">{m.text}</div>
+                          </div>
+                          <button
+                            onClick={() => setManageModelsOpen(true)}
+                            className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-amber-500 px-3 py-1.5 text-[11.5px] font-semibold text-zinc-950 hover:bg-amber-400"
+                          >
+                            Switch model
+                          </button>
+                        </div>
+                      ) : m.cancelled ? (
+                        <div className="space-y-1.5">
+                          {m.text ? <MarkdownView text={m.text} /> : null}
+                          <div className="inline-flex items-center gap-1.5 rounded-md bg-zinc-900 px-2.5 py-1 text-[11px] text-zinc-400 ring-1 ring-zinc-800">
+                            Stopped by user
+                          </div>
                         </div>
                       ) : m.error ? (
                         <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-xs text-rose-200 whitespace-pre-wrap">
@@ -1452,7 +1643,7 @@ export default function App() {
                         ) : null}
                         {m.provider && (
                           <span className="text-zinc-500">
-                            {PROVIDER_META[m.provider].label}
+                            {getProviderMeta(m.provider).label}
                           </span>
                         )}
                         {m.model && (
@@ -1531,7 +1722,96 @@ export default function App() {
                   </div>
                 )}
 
-                <div className="rounded-2xl border border-zinc-800 bg-zinc-900/90 px-3.5 py-2.5 shadow-2xl focus-within:border-zinc-600">
+                <div className="relative rounded-2xl border border-zinc-800 bg-zinc-900/90 px-3.5 py-2.5 shadow-2xl focus-within:border-zinc-600">
+                  {pendingPerm && pendingPerm.session_id === activeSession.id && (
+                    <div className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200">
+                      <span className="min-w-0 truncate">
+                        <strong>Approval requested:</strong> {pendingPerm.description}
+                      </span>
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            invoke("respond_permission", {
+                              requestId: pendingPerm.request_id,
+                              optionId: "allow_once",
+                            }).catch(() => {});
+                            setPendingPerm(null);
+                          }}
+                          className="rounded-md bg-emerald-600 px-2.5 py-1 text-[10.5px] font-semibold text-white hover:bg-emerald-500"
+                        >
+                          Allow
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            invoke("respond_permission", {
+                              requestId: pendingPerm.request_id,
+                              optionId: "reject_once",
+                            }).catch(() => {});
+                            setPendingPerm(null);
+                          }}
+                          className="rounded-md bg-rose-600 px-2.5 py-1 text-[10.5px] font-semibold text-white hover:bg-rose-500"
+                        >
+                          Deny
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {draft.startsWith("/") && !draft.includes(" ") && (() => {
+                    const q = draft.slice(1).toLowerCase();
+                    const builtins = [
+                      { cmd: "arena", desc: "Launch Parallel Arena Mode" },
+                      { cmd: "mcp", desc: "Open MCP, Skills & Plugins Hub" },
+                      { cmd: "worktree", desc: "Isolate session in git worktree" },
+                      { cmd: "palette", desc: "Open Ctrl+K Command Palette" },
+                    ];
+                    const skills = discoveredSkills.map((sk) => ({ cmd: sk.name, desc: sk.description || "Skill" }));
+                    const runtime = runtimeSlashCmds.map((c) => ({ cmd: c, desc: "CLI command" }));
+                    const seen = new Set<string>();
+                    const items = [...builtins, ...runtime, ...skills]
+                      .filter((it) => {
+                        const k = it.cmd.toLowerCase();
+                        if (seen.has(k)) return false;
+                        if (q && !k.includes(q)) return false;
+                        seen.add(k);
+                        return true;
+                      })
+                      .slice(0, 8);
+                    if (items.length === 0) return null;
+                    return (
+                      <div className="absolute bottom-full left-0 right-0 z-[90] mb-1.5 overflow-hidden rounded-xl border border-zinc-700/80 bg-zinc-900/98 p-1 shadow-2xl backdrop-blur-sm">
+                        {items.map((it) => (
+                          <button
+                            key={it.cmd}
+                            type="button"
+                            onClick={() => {
+                              if (it.cmd === "arena") {
+                                setDraft("");
+                                setArenaOpen(true);
+                              } else if (it.cmd === "mcp") {
+                                setDraft("");
+                                setOverlay("extensions");
+                              } else if (it.cmd === "worktree") {
+                                setDraft("");
+                                isolateInWorktree();
+                              } else if (it.cmd === "palette") {
+                                setDraft("");
+                                setPaletteOpen(true);
+                              } else {
+                                setDraft(`/${it.cmd} `);
+                              }
+                            }}
+                            className="flex w-full items-center justify-between gap-3 rounded-lg px-2.5 py-1.5 text-left text-[11.5px] hover:bg-zinc-800"
+                          >
+                            <span className="font-mono font-medium text-accent-300">/{it.cmd}</span>
+                            <span className="truncate text-[10.5px] text-zinc-400">{it.desc}</span>
+                          </button>
+                        ))}
+                      </div>
+                    );
+                  })()}
                   {attachments.length > 0 && (
                     <div className="mb-2 flex flex-wrap items-center gap-2">
                       {attachments.map((a) => (
@@ -1560,7 +1840,7 @@ export default function App() {
                         handleSendOrQueue();
                       }
                     }}
-                    placeholder={`Ask ${PROVIDER_META[activeSession.provider].label} anything…`}
+                    placeholder={`Ask ${getProviderMeta(activeSession.provider).label} anything…`}
                     className="w-full resize-none bg-transparent text-[13px] leading-relaxed text-zinc-100 outline-none placeholder:text-zinc-500"
                   />
 
@@ -1582,28 +1862,34 @@ export default function App() {
                         placement="up"
                         value={activeSession.provider}
                         onChange={(v) => switchProvider(v as ProviderId)}
-                        options={(
-                          [
-                            "agy",
-                            "claude",
-                            "codex",
-                            "opencode",
-                            "gemini",
-                            "aider",
-                            "cursor",
-                            "copilot",
-                            "kiro",
-                          ] as ProviderId[]
-                        ).map(
-                          (pid) => {
+                        options={[
+                          ...(
+                            [
+                              "agy",
+                              "claude",
+                              "codex",
+                              "opencode",
+                              "gemini",
+                              "aider",
+                              "cursor",
+                              "copilot",
+                              "kiro",
+                            ] as ProviderId[]
+                          ).map((pid) => {
                             const st = agents.find((a) => a.id === pid);
                             return {
                               value: pid,
                               label: PROVIDER_META[pid].label,
                               badge: st?.installed ? "Ready" : "Missing",
                             };
-                          }
-                        )}
+                          }),
+                          ...byokProviders.map((bp) => ({
+                            value: `byok:${bp.id}`,
+                            label: bp.label,
+                            sub: bp.default_model,
+                            badge: "API",
+                          })),
+                        ]}
                       />
 
                       <CustomSelect
@@ -1619,7 +1905,7 @@ export default function App() {
                         options={(() => {
                           const list = activeAgentMeta?.models ?? ["default"];
                           const aid = activeSession.provider;
-                          const aname = PROVIDER_META[aid].label;
+                          const aname = getProviderMeta(aid).label;
                           const opts = list
                             .filter((m) => {
                               const g = getModelGroup(aid, aname, m);
@@ -1717,9 +2003,17 @@ export default function App() {
                             setInspectorOpen(true);
                           }}
                           className="rounded-md px-1.5 py-0.5 font-mono text-[10px] text-zinc-500 transition hover:bg-zinc-800 hover:text-zinc-200"
-                          title="Session total usage — click to inspect"
+                          title="Session total usage & estimated cost — click to inspect"
                         >
-                          Session: {totalTokens.toLocaleString()} tok
+                          {totalTokens.toLocaleString()} tok ·{" "}
+                          {formatUsd(
+                            estimateCostUsd(
+                              activeSession.model,
+                              activeSession.inputTokens,
+                              activeSession.outputTokens,
+                              activeSession.cachedTokens ?? 0
+                            )
+                          )}
                         </button>
                       )}
                       {activeSession.status === "running" && (
@@ -1760,7 +2054,7 @@ export default function App() {
                     className={`h-2 w-2 shrink-0 rounded-full ${
                       secondarySession.status === "running"
                         ? "animate-pulse bg-accent-400"
-                        : PROVIDER_META[secondarySession.provider].dot
+                        : getProviderMeta(secondarySession.provider).dot
                     }`}
                   />
                 )}
@@ -1775,11 +2069,29 @@ export default function App() {
                     .map((s) => ({
                       value: s.id,
                       label: s.title,
-                      sub: PROVIDER_META[s.provider].label,
+                      sub: getProviderMeta(s.provider).label,
                     }))}
                 />
               </div>
               <div className="flex shrink-0 items-center gap-1">
+                {secondarySession && secondarySession.branch && activeSession && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!window.confirm(`Merge winning Arena branch "${secondarySession.branch}" into "${activeSession.cwd}"?`)) return;
+                      invoke("git_merge_branch", {
+                        repoPath: activeSession.cwd,
+                        branchName: secondarySession.branch,
+                      })
+                        .then(() => notify(`Merged winner "${secondarySession.branch}"!`))
+                        .catch((e) => notify(`Merge failed: ${String(e)}`));
+                    }}
+                    className="rounded-md border border-accent-500/40 bg-accent-500/10 px-2 py-1 text-[10.5px] font-medium text-accent-300 transition hover:bg-accent-500/20"
+                    title="Merge this Arena branch as winner"
+                  >
+                    Keep Winner
+                  </button>
+                )}
                 {secondarySession && (
                   <button
                     type="button"
@@ -1843,12 +2155,63 @@ export default function App() {
                             Working…
                           </div>
                         ) : null}
+                        {m.cancelled && (
+                          <div className="inline-flex items-center rounded bg-zinc-900 px-2 py-0.5 text-[10px] text-zinc-400 ring-1 ring-zinc-800">
+                            Stopped
+                          </div>
+                        )}
                       </div>
                     )
                   )}
                 </div>
               )}
             </div>
+
+            {secondarySession && (
+              <div className="shrink-0 border-t border-zinc-800/70 bg-zinc-950 px-4 py-2.5">
+                <div className="flex items-center gap-2 rounded-xl border border-zinc-800 bg-zinc-900/90 px-3 py-1.5 focus-within:border-zinc-600">
+                  <input
+                    value={secondaryDraft}
+                    onChange={(e) => setSecondaryDraft(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" && !e.shiftKey && secondaryDraft.trim()) {
+                        e.preventDefault();
+                        const txt = secondaryDraft.trim();
+                        setSecondaryDraft("");
+                        dispatchPrompt(secondarySession.id, txt, []);
+                      }
+                    }}
+                    placeholder={`Message ${getProviderMeta(secondarySession.provider).label}…`}
+                    className="min-w-0 flex-1 bg-transparent text-[12px] text-zinc-100 outline-none placeholder:text-zinc-500"
+                  />
+                  {secondarySession.status === "running" && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        invoke("stop_session", { sessionId: secondarySession.id }).catch(() => {})
+                      }
+                      className="flex h-6 w-6 items-center justify-center rounded-full bg-rose-500/20 text-rose-300 hover:bg-rose-500/35"
+                      title="Stop secondary agent"
+                    >
+                      <Square size={9} fill="currentColor" />
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    disabled={!secondaryDraft.trim()}
+                    onClick={() => {
+                      const txt = secondaryDraft.trim();
+                      setSecondaryDraft("");
+                      dispatchPrompt(secondarySession.id, txt, []);
+                    }}
+                    className="flex h-6 w-6 items-center justify-center rounded-full bg-zinc-100 text-zinc-950 hover:bg-white disabled:bg-zinc-800 disabled:text-zinc-500"
+                    title="Send to secondary agent"
+                  >
+                    <ArrowUp size={12} strokeWidth={2.5} />
+                  </button>
+                </div>
+              </div>
+            )}
           </section>
         )}
 
@@ -1883,6 +2246,14 @@ export default function App() {
           notify={notify}
         />
       )}
+      {overlay === "extensions" && (
+        <ExtensionsView
+          workspaceCwd={activeSession?.cwd ?? cfg.workspaces[0] ?? "E:\\Projects"}
+          onOpenFile={(path) => setEditingFile(path)}
+          onClose={() => setOverlay("none")}
+          notify={notify}
+        />
+      )}
       {overlay === "guide" && (
         <GuideView
           onUsePrompt={(t) => {
@@ -1911,6 +2282,7 @@ export default function App() {
           prefs={appPrefs}
           onPrefsChange={setAppPrefs}
           onClearSessions={() => {
+            invoke("db_clear_sessions").catch(() => {});
             try {
               localStorage.removeItem(SESSIONS_KEY);
             } catch {
@@ -1939,9 +2311,9 @@ export default function App() {
             <>
               <span className="flex items-center gap-1.5 text-zinc-300">
                 <span
-                  className={`h-1.5 w-1.5 rounded-full ${PROVIDER_META[activeSession.provider].dot}`}
+                  className={`h-1.5 w-1.5 rounded-full ${getProviderMeta(activeSession.provider).dot}`}
                 />
-                {PROVIDER_META[activeSession.provider].label}
+                {getProviderMeta(activeSession.provider).label}
               </span>
               <button
                 onClick={() => {
@@ -1966,11 +2338,15 @@ export default function App() {
           )}
         </div>
         <div className="flex shrink-0 items-center gap-2.5">
-          {activeSession?.status === "running" && (
-            <span className="flex items-center gap-1 text-accent-300">
-              <Loader2 size={10} className="animate-spin" /> Working…
-            </span>
-          )}
+          {(() => {
+            const runCount = sessions.filter((s) => s.status === "running").length;
+            if (runCount === 0) return null;
+            return (
+              <span className="flex items-center gap-1 rounded bg-accent-500/15 px-1.5 py-0.5 font-mono text-[10px] text-accent-300">
+                <Loader2 size={10} className="animate-spin" /> {runCount} running
+              </span>
+            );
+          })()}
           <button
             onClick={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
             className="flex items-center gap-1 rounded px-1.5 py-0.5 hover:bg-zinc-900 hover:text-zinc-200"
@@ -1986,6 +2362,80 @@ export default function App() {
           </button>
         </div>
       </footer>
+
+      {paletteOpen && (
+        <CommandPalette
+          sessions={sessions}
+          onSelectSession={(id) => {
+            setActiveId(id);
+            setOverlay("none");
+          }}
+          onAction={(action) => {
+            if (action === "arena") setArenaOpen(true);
+            else if (action === "extensions") setOverlay("extensions");
+            else if (action === "accounts") setOverlay("accounts");
+            else if (action === "settings") setOverlay("settings");
+            else if (action === "worktree") isolateInWorktree();
+          }}
+          onClose={() => setPaletteOpen(false)}
+        />
+      )}
+
+      {arenaOpen && activeSession && (
+        <ArenaModal
+          agents={agents}
+          cwd={activeSession.cwd}
+          onClose={() => setArenaOpen(false)}
+          onLaunch={async (providers, sharedPrompt, isolateWorktrees) => {
+            const baseCwd = activeSession.cwd;
+            const created: AgentSession[] = [];
+            for (const pid of providers) {
+              let targetCwd = baseCwd;
+              let br: string | undefined;
+              if (isolateWorktrees) {
+                const brName = `arena-${pid}-${Date.now().toString().slice(-4)}`;
+                try {
+                  targetCwd = await invoke<string>("create_worktree", {
+                    repoPath: baseCwd,
+                    branchName: brName,
+                  });
+                  br = brName;
+                } catch {
+                  // Fall back to shared cwd if not a git repo
+                }
+              }
+              const pref = providerPrefs[pid];
+              const acc = pref?.accountId ?? cfg.accounts.find((a) => a.provider === pid)?.id ?? null;
+              const s = makeSession(
+                pid,
+                targetCwd,
+                agents,
+                acc,
+                pref?.effort ?? ((cfg.default_effort as EffortLevel) || "medium"),
+                pref?.permission ?? ((cfg.default_permission as PermissionMode) || "ask")
+              );
+              if (br) s.branch = br;
+              s.title = `[Arena] ${sharedPrompt.slice(0, 32)}`;
+              created.push(s);
+            }
+            if (created.length > 0) {
+              sessionsRef.current = [...created, ...sessionsRef.current];
+              setSessions((prev) => [...created, ...prev]);
+              setActiveId(created[0].id);
+              if (created.length >= 2) {
+                setSecondaryId(created[1].id);
+                setSplitMode(true);
+              }
+              notify(`Launched ${created.length} Arena agents in parallel!`);
+              window.setTimeout(() => {
+                for (const cs of created) {
+                  dispatchRef.current(cs.id, sharedPrompt, []);
+                }
+              }, 80);
+            }
+          }}
+        />
+      )}
 
       {manageModelsOpen && (
         <ManageModelsModal

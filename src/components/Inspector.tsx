@@ -15,13 +15,21 @@ import {
   RefreshCw,
   RotateCcw,
   Terminal,
+  Trash2,
   Wrench,
 } from "lucide-react";
+import { estimateCostUsd, formatUsd } from "../cost";
 import { DiffView } from "./DiffView";
 import { ToolCard } from "./ToolCard";
 import type { AgentSession, FileEntry } from "../types";
 
-export type InspectorTab = "files" | "thoughts" | "tools" | "tokens";
+export type InspectorTab = "files" | "thoughts" | "tools" | "tokens" | "logs";
+
+interface WorktreeEntry {
+  path: string;
+  head: string;
+  branch: string;
+}
 
 interface Props {
   session: AgentSession;
@@ -68,6 +76,20 @@ export const Inspector: React.FC<Props> = ({
   const [loadingDiff, setLoadingDiff] = useState(false);
   const [commitMsg, setCommitMsg] = useState("");
   const [committing, setCommitting] = useState(false);
+  const [rawLog, setRawLog] = useState("");
+  const [worktrees, setWorktrees] = useState<WorktreeEntry[]>([]);
+
+  useEffect(() => {
+    if (inspectorTab === "logs") {
+      invoke<string>("read_last_provider_log", { provider: session.provider })
+        .then(setRawLog)
+        .catch(() => setRawLog(""));
+    } else if (inspectorTab === "files") {
+      invoke<WorktreeEntry[]>("git_list_worktrees", { repoPath: session.cwd })
+        .then(setWorktrees)
+        .catch(() => setWorktrees([]));
+    }
+  }, [inspectorTab, session.provider, session.cwd, session.status]);
 
   // File tree state
   const [treeCache, setTreeCache] = useState<Record<string, FileEntry[]>>({});
@@ -178,6 +200,7 @@ export const Inspector: React.FC<Props> = ({
             ["thoughts", "Think", Brain],
             ["tools", "Tools", Wrench],
             ["tokens", "Usage", Coins],
+            ["logs", "Logs", Terminal],
           ] as const
         ).map(([id, lbl, Icon]) => (
           <button
@@ -380,7 +403,14 @@ export const Inspector: React.FC<Props> = ({
                           {!isUntracked && (
                             <button
                               type="button"
-                              onClick={() =>
+                              onClick={() => {
+                                if (
+                                  !window.confirm(
+                                    `Discard all uncommitted changes to "${rel}"? This cannot be undone.`
+                                  )
+                                ) {
+                                  return;
+                                }
                                 invoke("git_discard_file", { cwd: session.cwd, filePath: rel })
                                   .then(() => {
                                     onRefreshGit();
@@ -390,8 +420,8 @@ export const Inspector: React.FC<Props> = ({
                                     }
                                     notify(`Discarded ${rel}`);
                                   })
-                                  .catch((e) => notify(String(e)))
-                              }
+                                  .catch((e) => notify(String(e)));
+                              }}
                               className="hidden shrink-0 rounded p-1 text-zinc-500 hover:bg-zinc-800 hover:text-rose-400 group-hover:inline-flex"
                               title="Discard changes"
                             >
@@ -498,6 +528,17 @@ export const Inspector: React.FC<Props> = ({
         {inspectorTab === "tokens" && (
           <div className="space-y-1.5">
             {[
+              [
+                "Est. Cost",
+                formatUsd(
+                  estimateCostUsd(
+                    session.model,
+                    session.inputTokens,
+                    session.outputTokens,
+                    session.cachedTokens ?? 0
+                  )
+                ),
+              ],
               ["Input", session.inputTokens.toLocaleString()],
               [
                 "Cached",
@@ -537,6 +578,96 @@ export const Inspector: React.FC<Props> = ({
                 <span className="font-mono font-semibold text-zinc-100">{v}</span>
               </div>
             ))}
+          </div>
+        )}
+
+        {inspectorTab === "logs" && (
+          <div className="space-y-2">
+            <div className="flex items-center justify-between">
+              <span className="font-mono text-[10px] text-zinc-400">
+                last_{session.provider}_stdout.log
+              </span>
+              <button
+                type="button"
+                onClick={() =>
+                  invoke<string>("read_last_provider_log", { provider: session.provider })
+                    .then(setRawLog)
+                    .catch(() => setRawLog(""))
+                }
+                className="rounded px-1.5 py-0.5 text-[10px] text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
+              >
+                Refresh
+              </button>
+            </div>
+            <pre className="max-h-[65vh] overflow-auto whitespace-pre-wrap break-all rounded-lg border border-zinc-800 bg-zinc-950 p-2.5 font-mono text-[10px] leading-4 text-zinc-400">
+              {rawLog || "No log output captured yet for this provider."}
+            </pre>
+            {worktrees.length > 1 && (
+              <div className="space-y-1.5 pt-2">
+                <div className="text-[10.5px] font-medium text-zinc-300">
+                  Active Worktrees ({worktrees.length})
+                </div>
+                {worktrees.map((wt) => (
+                  <div
+                    key={wt.path}
+                    className="flex items-center justify-between gap-2 rounded-lg bg-zinc-950 px-2.5 py-1.5"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate font-mono text-[10px] text-accent-300">
+                        {wt.branch || wt.head}
+                      </div>
+                      <div className="truncate font-mono text-[9.5px] text-zinc-500">
+                        {wt.path}
+                      </div>
+                    </div>
+                    {wt.path.toLowerCase() !== session.cwd.toLowerCase() && (
+                      <div className="flex shrink-0 items-center gap-1">
+                        {wt.branch && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (!window.confirm(`Merge branch "${wt.branch}" into the current workspace?`)) return;
+                              invoke("git_merge_branch", {
+                                repoPath: session.cwd,
+                                branchName: wt.branch,
+                              })
+                                .then(() => {
+                                  onRefreshGit();
+                                  notify(`Merged "${wt.branch}"!`);
+                                })
+                                .catch((e) => notify(`Merge failed: ${String(e)}`));
+                            }}
+                            className="rounded border border-accent-500/40 bg-accent-500/10 px-1.5 py-0.5 text-[9.5px] font-medium text-accent-300 hover:bg-accent-500/20"
+                            title="Merge branch into current workspace"
+                          >
+                            Merge
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (!window.confirm(`Remove worktree "${wt.branch || wt.path}"?`)) return;
+                            invoke("git_remove_worktree", {
+                              repoPath: session.cwd,
+                              wtPath: wt.path,
+                            })
+                              .then(() => {
+                                setWorktrees((p) => p.filter((x) => x.path !== wt.path));
+                                notify("Removed worktree");
+                              })
+                              .catch((e) => notify(String(e)));
+                          }}
+                          className="rounded p-1 text-zinc-500 hover:bg-zinc-800 hover:text-rose-400"
+                          title="Remove worktree"
+                        >
+                          <Trash2 size={11} />
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         )}
       </div>

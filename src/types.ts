@@ -58,6 +58,9 @@ export interface AgentStreamEvent {
     | "usage"
     | "error"
     | "auth_error"
+    | "quota_error"
+    | "cancelled"
+    | "meta"
     | "done"
     | "status"
     | "session";
@@ -81,6 +84,8 @@ export interface ChatMessage {
   tools?: { name: string; input: string }[];
   error?: boolean;
   authError?: boolean;
+  quotaError?: boolean;
+  cancelled?: boolean;
   ts: number;
   model?: string;
   provider?: ProviderId;
@@ -91,6 +96,45 @@ export interface ChatMessage {
   thinkingTokens?: number;
   durationMs?: number;
   startedAt?: number;
+}
+
+export interface McpServerEntry {
+  id: string;
+  name: string;
+  source: string;
+  config_path: string;
+  transport: "stdio" | "remote";
+  target: string;
+  args: string[];
+  enabled: boolean;
+}
+
+export interface SkillEntry {
+  name: string;
+  description: string;
+  source: string;
+  path: string;
+}
+
+export interface PluginEntry {
+  name: string;
+  version: string;
+  source: string;
+  path: string;
+}
+
+export interface RuleFileEntry {
+  name: string;
+  path: string;
+  exists: boolean;
+  size: number;
+}
+
+export interface ExtensionsSnapshot {
+  mcp_servers: McpServerEntry[];
+  skills: SkillEntry[];
+  plugins: PluginEntry[];
+  rule_files: RuleFileEntry[];
 }
 
 export interface QueuedPrompt {

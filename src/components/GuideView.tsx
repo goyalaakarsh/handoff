@@ -91,7 +91,7 @@ export const GuideView: React.FC<Props> = ({ onUsePrompt, onClose, notify }) => 
           </h3>
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
             {[
-              ["Ctrl + Enter", "Send prompt (or queue if running)"],
+              ["Enter (or Ctrl+Enter)", "Send prompt (configurable in Settings)"],
               ["Ctrl + Shift + N", "New parallel agent session"],
               ["Ctrl + Plus / Minus / 0", "Zoom UI in / out / reset"],
               ["Esc", "Close active overlay view"],

@@ -64,6 +64,33 @@ pub fn build_prompt_request(id: u64, session_id: &str, text: &str) -> String {
     format!("{payload}\n")
 }
 
+/// Build an ACP `session/request_permission` JSON-RPC 2.0 response line.
+pub fn build_permission_response(id: &Value, option_id: &str) -> String {
+    let payload = json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "result": {
+            "outcome": {
+                "outcome": "selected",
+                "optionId": option_id
+            }
+        }
+    });
+    format!("{payload}\n")
+}
+
+/// Build an ACP `session/cancel` JSON-RPC 2.0 notification line.
+pub fn build_cancel_notification(session_id: &str) -> String {
+    let payload = json!({
+        "jsonrpc": "2.0",
+        "method": "session/cancel",
+        "params": {
+            "sessionId": session_id
+        }
+    });
+    format!("{payload}\n")
+}
+
 /// Parse one NDJSON line received from an ACP server's stdout.
 pub fn parse_acp_line(line: &str) -> AcpUpdate {
     let Ok(v) = serde_json::from_str::<Value>(line.trim()) else {

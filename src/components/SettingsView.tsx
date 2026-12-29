@@ -723,10 +723,9 @@ export const SettingsView: React.FC<Props> = ({
                   <button
                     type="button"
                     onClick={() => {
-                      invoke("open_target", {
-                        target: "%APPDATA%\\Handoff",
-                        kind: "explorer",
-                      }).catch(() => notify("Check %APPDATA%\\Handoff in Explorer"));
+                      invoke("open_app_data_dir").catch(() =>
+                        notify("Check %APPDATA%\\Handoff in Explorer")
+                      );
                     }}
                     className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-[11px] font-medium text-zinc-200 hover:bg-zinc-800"
                   >

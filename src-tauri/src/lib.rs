@@ -1,7 +1,19 @@
 mod acp;
 mod agents;
+mod byok;
+mod extensions;
+mod store;
+mod window_state;
 
-use agents::{AccountAuthStatus, AgentStatus, FileEntry, HandoffConfig, PromptRequest, RunningProcesses};
+use agents::{
+    AccountAuthStatus, AcpPermissionBus, AgentStatus, FileEntry, HandoffConfig, PromptRequest,
+    RunningProcesses, WorktreeEntry,
+};
+use byok::ByokProvider;
+use extensions::ExtensionsSnapshot;
+use serde_json::Value;
+use std::sync::atomic::Ordering;
+use store::SearchHit;
 use tauri::{AppHandle, Manager, State};
 
 #[tauri::command]
@@ -54,6 +66,58 @@ async fn check_account_auth(
 }
 
 #[tauri::command]
+async fn respond_permission(
+    bus: State<'_, AcpPermissionBus>,
+    request_id: String,
+    option_id: String,
+) -> Result<bool, String> {
+    let tx = bus.waiters.lock().await.remove(&request_id);
+    if let Some(sender) = tx {
+        let _ = sender.send(option_id);
+        Ok(true)
+    } else {
+        Ok(false)
+    }
+}
+
+#[tauri::command]
+async fn send_acp_prompt(
+    app: AppHandle,
+    bus: State<'_, AcpPermissionBus>,
+    session_id: String,
+    provider: String,
+    cwd: String,
+    prompt: String,
+) -> Result<(), String> {
+    let cfg = tauri::async_runtime::spawn_blocking(agents::load_config)
+        .await
+        .unwrap_or_default();
+    let exe = agents::detect_agents(&cfg)
+        .into_iter()
+        .find(|a| a.id == provider)
+        .and_then(|a| a.resolved_path)
+        .ok_or_else(|| format!("CLI `{provider}` not found."))?;
+    let cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    agents::run_acp_prompt_live(
+        app,
+        bus.waiters.clone(),
+        &exe,
+        &session_id,
+        &cwd,
+        &prompt,
+        cancelled,
+    )
+    .await
+}
+
+#[tauri::command]
+async fn git_merge_branch(repo_path: String, branch_name: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || agents::git_merge_branch(&repo_path, &branch_name))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 async fn send_prompt(
     app: AppHandle,
     procs: State<'_, RunningProcesses>,
@@ -71,11 +135,157 @@ async fn stop_session(
     procs: State<'_, RunningProcesses>,
     session_id: String,
 ) -> Result<(), String> {
-    let mut map = procs.children.lock().await;
-    if let Some(mut child) = map.remove(&session_id) {
-        let _ = child.kill().await;
+    let entry = {
+        let mut map = procs.children.lock().await;
+        map.remove(&session_id)
+    };
+    if let Some(mut rs) = entry {
+        rs.cancelled.store(true, Ordering::SeqCst);
+        if let Some(pid) = rs.pid {
+            let _ = tauri::async_runtime::spawn_blocking(move || agents::kill_process_tree(pid)).await;
+        }
+        let _ = rs.child.kill().await;
     }
     Ok(())
+}
+
+#[tauri::command]
+async fn db_list_sessions(limit: Option<usize>) -> Result<Vec<Value>, String> {
+    tauri::async_runtime::spawn_blocking(move || store::list_sessions(limit.unwrap_or(100)))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn db_save_session(session: Value) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || store::upsert_session(&session))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn db_delete_session(id: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || store::delete_session(&id))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn db_clear_sessions() -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(store::clear_sessions)
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn db_search_sessions(query: String, limit: Option<usize>) -> Result<Vec<SearchHit>, String> {
+    tauri::async_runtime::spawn_blocking(move || store::search_sessions(&query, limit.unwrap_or(30)))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn open_app_data_dir() -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let dir = agents::app_data_dir();
+        let _ = std::fs::create_dir_all(&dir);
+        agents::open_target(&dir.to_string_lossy(), "explorer")
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn scan_extensions(workspace_cwd: Option<String>) -> ExtensionsSnapshot {
+    tauri::async_runtime::spawn_blocking(move || {
+        extensions::scan_extensions(workspace_cwd.as_deref())
+    })
+    .await
+    .unwrap_or(ExtensionsSnapshot {
+        mcp_servers: Vec::new(),
+        skills: Vec::new(),
+        plugins: Vec::new(),
+        rule_files: Vec::new(),
+    })
+}
+
+#[tauri::command]
+async fn upsert_mcp_server(
+    source: String,
+    workspace_cwd: Option<String>,
+    name: String,
+    transport: String,
+    target: String,
+    args: Vec<String>,
+) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        extensions::upsert_mcp_server(
+            &source,
+            workspace_cwd.as_deref(),
+            &name,
+            &transport,
+            &target,
+            args,
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn remove_mcp_server(
+    source: String,
+    config_path: String,
+    name: String,
+) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        extensions::remove_mcp_server(&source, &config_path, &name)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn sync_rules_files(workspace_cwd: String, source_name: String) -> Result<Vec<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        extensions::sync_rules_files(&workspace_cwd, &source_name)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn load_byok_providers() -> Vec<ByokProvider> {
+    tauri::async_runtime::spawn_blocking(byok::load_byok_providers)
+        .await
+        .unwrap_or_default()
+}
+
+#[tauri::command]
+async fn save_byok_providers(providers: Vec<ByokProvider>) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || byok::save_byok_providers(&providers))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn run_byok_prompt(
+    app: AppHandle,
+    session_id: String,
+    provider_id: String,
+    model: String,
+    prompt: String,
+) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let list = byok::load_byok_providers();
+        let prov = list
+            .iter()
+            .find(|p| p.id == provider_id)
+            .ok_or_else(|| format!("BYOK provider `{provider_id}` not found."))?;
+        byok::run_byok_prompt(&app, &session_id, prov, &model, &prompt)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -136,23 +346,44 @@ async fn git_commit(cwd: String, message: String) -> Result<String, String> {
 
 #[tauri::command]
 async fn list_dir(path: String) -> Result<Vec<FileEntry>, String> {
-    tauri::async_runtime::spawn_blocking(move || agents::list_dir(&path))
-        .await
-        .map_err(|e| e.to_string())?
+    tauri::async_runtime::spawn_blocking(move || {
+        let cfg = agents::load_config();
+        let allowed = agents::default_allowed_roots(&cfg);
+        if !agents::is_path_within_allowed(&path, &allowed) {
+            return Err("Access denied: path is outside configured workspaces.".into());
+        }
+        agents::list_dir(&path)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
 async fn read_file_text(path: String) -> Result<String, String> {
-    tauri::async_runtime::spawn_blocking(move || agents::read_file_text(&path))
-        .await
-        .map_err(|e| e.to_string())?
+    tauri::async_runtime::spawn_blocking(move || {
+        let cfg = agents::load_config();
+        let allowed = agents::default_allowed_roots(&cfg);
+        if !agents::is_path_within_allowed(&path, &allowed) {
+            return Err("Access denied: file is outside configured workspaces.".into());
+        }
+        agents::read_file_text(&path)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
 async fn write_file_text(path: String, content: String) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || agents::write_file_text(&path, &content))
-        .await
-        .map_err(|e| e.to_string())?
+    tauri::async_runtime::spawn_blocking(move || {
+        let cfg = agents::load_config();
+        let allowed = agents::default_allowed_roots(&cfg);
+        if !agents::is_path_within_allowed(&path, &allowed) {
+            return Err("Access denied: file is outside configured workspaces.".into());
+        }
+        agents::write_file_text(&path, &content)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -179,6 +410,27 @@ async fn read_image_data_url(path: String) -> Result<String, String> {
 #[tauri::command]
 async fn create_worktree(repo_path: String, branch_name: String) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || agents::create_worktree(&repo_path, &branch_name))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn git_list_worktrees(repo_path: String) -> Vec<WorktreeEntry> {
+    tauri::async_runtime::spawn_blocking(move || agents::git_list_worktrees(&repo_path))
+        .await
+        .unwrap_or_default()
+}
+
+#[tauri::command]
+async fn git_remove_worktree(repo_path: String, wt_path: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || agents::git_remove_worktree(&repo_path, &wt_path))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn read_last_provider_log(provider: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || agents::read_last_provider_log(&provider))
         .await
         .map_err(|e| e.to_string())?
 }
@@ -269,7 +521,9 @@ async fn pick_files() -> Vec<String> {
 pub fn run() {
     tauri::Builder::default()
         .manage(RunningProcesses::default())
+        .manage(AcpPermissionBus::default())
         .setup(|app| {
+            window_state::restore_and_track(app.handle());
             // Safety fallback: never leave main window hidden if JS throws before show_main_window
             let handle = app.handle().clone();
             std::thread::spawn(move || {
@@ -289,7 +543,23 @@ pub fn run() {
             detect_agents,
             check_account_auth,
             send_prompt,
+            send_acp_prompt,
+            git_merge_branch,
+            respond_permission,
             stop_session,
+            db_list_sessions,
+            db_save_session,
+            db_delete_session,
+            db_clear_sessions,
+            db_search_sessions,
+            open_app_data_dir,
+            scan_extensions,
+            upsert_mcp_server,
+            remove_mcp_server,
+            sync_rules_files,
+            load_byok_providers,
+            save_byok_providers,
+            run_byok_prompt,
             git_changed_files,
             git_diff_summary,
             git_diff_file,
@@ -305,6 +575,9 @@ pub fn run() {
             save_pasted_file,
             read_image_data_url,
             create_worktree,
+            git_list_worktrees,
+            git_remove_worktree,
+            read_last_provider_log,
             open_target,
             launch_login,
             install_agent,

@@ -1,6 +1,7 @@
 import React from "react";
 import { invoke } from "@tauri-apps/api/core";
 import {
+  Blocks,
   BookOpen,
   Folder,
   FolderOpen,
@@ -27,6 +28,15 @@ export const PROVIDER_META: Record<ProviderId, { label: string; dot: string }> =
   kiro: { label: "Kiro", dot: "bg-fuchsia-400" },
 };
 
+export function getProviderMeta(pid: string): { label: string; dot: string } {
+  const known = PROVIDER_META[pid as ProviderId];
+  if (known) return known;
+  if (pid.startsWith("byok:")) {
+    return { label: "BYOK API", dot: "bg-lime-400" };
+  }
+  return { label: pid, dot: "bg-zinc-400" };
+}
+
 function folderLabel(p: string): string {
   const clean = p.replace(/[\\/]+$/, "");
   return clean.split(/[\\/]/).pop() || clean;
@@ -48,7 +58,7 @@ interface Props {
   sessions: AgentSession[];
   activeSession: AgentSession | null;
   activeId: string | null;
-  overlay: "none" | "accounts" | "guide" | "settings";
+  overlay: "none" | "accounts" | "extensions" | "guide" | "settings";
   sessionQuery: string;
   sidebarMode: "status" | "project";
   renamingId: string | null;
@@ -66,7 +76,7 @@ interface Props {
   onSelectWorkspace: (path: string) => void;
   onAddWorkspace: () => void;
   onIsolateWorktree: () => void;
-  onToggleOverlay: (view: "accounts" | "guide" | "settings") => void;
+  onToggleOverlay: (view: "accounts" | "extensions" | "guide" | "settings") => void;
 }
 
 export const Sidebar: React.FC<Props> = ({
@@ -115,7 +125,7 @@ export const Sidebar: React.FC<Props> = ({
         ) : (
           <span
             className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-              s.status === "error" ? "bg-rose-400" : PROVIDER_META[s.provider].dot
+              s.status === "error" ? "bg-rose-400" : getProviderMeta(s.provider).dot
             }`}
           />
         )}
@@ -395,6 +405,16 @@ export const Sidebar: React.FC<Props> = ({
           }`}
         >
           <Users size={13} /> Accounts & Auth
+        </button>
+        <button
+          onClick={() => onToggleOverlay("extensions")}
+          className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 transition ${
+            overlay === "extensions"
+              ? "bg-zinc-800 text-zinc-100"
+              : "text-zinc-400 hover:bg-zinc-800/50 hover:text-zinc-200"
+          }`}
+        >
+          <Blocks size={13} /> MCP & Skills
         </button>
         <button
           onClick={() => onToggleOverlay("guide")}
