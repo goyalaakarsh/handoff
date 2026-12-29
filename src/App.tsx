@@ -693,7 +693,15 @@ export default function App() {
               effort: target.effort,
               permission: target.permission,
               config_dir: acc?.config_dir || null,
-              resume_session_id: target.providerSessionId || null,
+              resume_session_id:
+                target.providerSessionIds?.[target.provider] ??
+                (target.provider === "opencode"
+                  ? target.providerSessionId?.startsWith("ses")
+                    ? target.providerSessionId
+                    : null
+                  : target.providerSessionId?.startsWith("ses_")
+                    ? null
+                    : target.providerSessionId || null),
               attachments: attachList,
             },
           });
@@ -732,7 +740,14 @@ export default function App() {
         const updated = prev.map((s) => {
           if (s.id !== p.session_id) return s;
           if (p.kind === "session" && p.provider_session_id) {
-            return { ...s, providerSessionId: p.provider_session_id };
+            return {
+              ...s,
+              providerSessionId: p.provider_session_id,
+              providerSessionIds: {
+                ...(s.providerSessionIds ?? {}),
+                [s.provider]: p.provider_session_id,
+              },
+            };
           }
           if (p.kind === "meta") {
             try {
@@ -1132,7 +1147,7 @@ export default function App() {
           ? {
               ...s,
               provider: pid,
-              providerSessionId: null,
+              providerSessionId: s.providerSessionIds?.[pid] ?? null,
               model: nextModel,
               effort: pref?.effort ?? s.effort,
               permission: pref?.permission ?? s.permission,

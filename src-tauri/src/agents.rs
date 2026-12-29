@@ -947,6 +947,16 @@ pub struct PromptRequest {
     pub attachments: Vec<String>,
 }
 
+/// Defense-in-depth guard: never pass one provider's session ID to a different CLI.
+pub fn compatible_resume_id<'a>(provider: &str, raw: Option<&'a str>) -> Option<&'a str> {
+    let rid = raw.map(str::trim).filter(|s| !s.is_empty())?;
+    match provider {
+        "opencode" => rid.starts_with("ses").then_some(rid),
+        // OpenCode session IDs always start with `ses_`; never feed them to other CLIs
+        _ => (!rid.starts_with("ses_")).then_some(rid),
+    }
+}
+
 pub async fn run_agent_prompt(
     app: AppHandle,
     state: Arc<Mutex<HashMap<String, RunningSession>>>,
@@ -1002,11 +1012,7 @@ pub async fn run_agent_prompt(
         }
     }
 
-    let resume_id = req
-        .resume_session_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
+    let resume_id = compatible_resume_id(&req.provider, req.resume_session_id.as_deref());
 
     let mut args: Vec<String> = Vec::new();
     let is_ps1 = exe.to_lowercase().ends_with(".ps1");
@@ -1038,8 +1044,7 @@ pub async fn run_agent_prompt(
         }
         "opencode" => {
             args.extend(["run".into(), "--format".into(), "json".into(), "--thinking".into()]);
-            // OpenCode strictly requires sessionID to start with "ses"
-            if let Some(rid) = resume_id.filter(|r| r.starts_with("ses")) {
+            if let Some(rid) = resume_id {
                 args.extend(["--session".into(), rid.into()]);
             }
             if let Some(m) = req.model.as_deref().filter(|s| !s.is_empty() && *s != "default") {
@@ -2362,6 +2367,16 @@ mod tests {
         let revs = parse_line_events("s1", res);
         assert!(revs.iter().any(|e| e.kind == "usage" && e.input_tokens == Some(14450) && e.thinking_tokens == Some(25)));
         assert!(!revs.iter().any(|e| e.kind == "text"));
+    }
+
+    #[test]
+    fn compatible_resume_id_blocks_cross_provider_leaks() {
+        assert_eq!(compatible_resume_id("opencode", Some("ses_abc123")), Some("ses_abc123"));
+        assert_eq!(compatible_resume_id("opencode", Some("99c83644-5fdf")), None);
+        assert_eq!(compatible_resume_id("agy", Some("ses_abc123")), None);
+        assert_eq!(compatible_resume_id("codex", Some("ses_abc123")), None);
+        assert_eq!(compatible_resume_id("claude", Some("ses_abc123")), None);
+        assert_eq!(compatible_resume_id("agy", Some("99c83644-5fdf")), Some("99c83644-5fdf"));
     }
 
     #[test]

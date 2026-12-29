@@ -155,6 +155,7 @@ export interface AgentSession {
   title: string;
   provider: ProviderId;
   providerSessionId?: string | null;
+  providerSessionIds?: Partial<Record<string, string>>;
   model: string;
   effort: EffortLevel;
   permission: PermissionMode;
