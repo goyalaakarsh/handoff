@@ -1343,6 +1343,75 @@ pub fn parse_line_events(sid: &str, line: &str) -> Vec<AgentStreamEvent> {
 
     if let Ok(v) = serde_json::from_str::<Value>(trimmed) {
         let ty = v.get("type").and_then(Value::as_str).unwrap_or("");
+        let ev_name = v.get("event").and_then(Value::as_str).unwrap_or("");
+
+        // Antigravity (`agy --output-format stream-json`) frames use `"event"`
+        if ev_name == "init" {
+            if let Some(cid) = v.get("conversation_id").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                let mut ev = AgentStreamEvent::simple(sid, "session", "");
+                ev.provider_session_id = Some(cid.to_string());
+                events.push(ev);
+            }
+            return events;
+        }
+        if ev_name == "step_update" {
+            if let Some(su) = v.get("step_update") {
+                if let Some(cid) = su.get("conversation_id").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                    let mut ev = AgentStreamEvent::simple(sid, "session", "");
+                    ev.provider_session_id = Some(cid.to_string());
+                    events.push(ev);
+                }
+                if let Some(delta) = su.get("text_delta").and_then(Value::as_str) {
+                    if !delta.is_empty() {
+                        events.push(AgentStreamEvent::simple(sid, "text", delta));
+                    }
+                }
+                if let Some(th) = su.get("thinking_delta").and_then(Value::as_str) {
+                    if !th.is_empty() {
+                        events.push(AgentStreamEvent::simple(sid, "thought", th));
+                    }
+                }
+                let stype = su.get("step_type").and_then(Value::as_str).unwrap_or("");
+                if stype == "tool_call" {
+                    let name = su
+                        .get("tool_name")
+                        .or_else(|| su.get("name"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("tool");
+                    let input = su
+                        .get("tool_input")
+                        .or_else(|| su.get("input"))
+                        .map(|x| x.to_string())
+                        .unwrap_or_default();
+                    let mut ev = AgentStreamEvent::simple(sid, "tool", input);
+                    ev.tool_name = Some(name.into());
+                    events.push(ev);
+                }
+            }
+            return events;
+        }
+        if ev_name == "result" {
+            if let Some(r) = v.get("result") {
+                if let Some(cid) = r.get("conversation_id").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                    let mut ev = AgentStreamEvent::simple(sid, "session", "");
+                    ev.provider_session_id = Some(cid.to_string());
+                    events.push(ev);
+                }
+                if let Some(u) = r.get("usage") {
+                    let mut ev = AgentStreamEvent::simple(sid, "usage", "");
+                    ev.input_tokens = u.get("input_tokens").and_then(Value::as_u64);
+                    ev.output_tokens = u.get("output_tokens").and_then(Value::as_u64);
+                    ev.cached_tokens = u.get("cache_read_tokens").and_then(Value::as_u64);
+                    ev.thinking_tokens = u.get("thinking_tokens").and_then(Value::as_u64);
+                    ev.usage_is_cumulative = Some(false);
+                    events.push(ev);
+                }
+                if let Some(err) = r.get("error").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                    events.push(AgentStreamEvent::simple(sid, "error", err));
+                }
+            }
+            return events;
+        }
 
         // Capture CLI session/conversation/thread id whenever present for multi-turn resume
         if let Some(psid) = v
@@ -2280,6 +2349,19 @@ mod tests {
     fn agy_models_tsv_dedup_extracts_clean_base_names() {
         let raw = "gemini-helium-high\tGemini Helium (High)\ngemini-helium-low\tGemini Helium (Low)\ngemini-hydrogen-medium\tGemini Hydrogen (Medium)\n";
         assert_eq!(parse_agy_models_tsv(raw), vec!["Gemini Helium", "Gemini Hydrogen"]);
+    }
+
+    #[test]
+    fn parses_agy_stream_json_events() {
+        let delta = r#"{"event":"step_update","step_update":{"conversation_id":"99c8","step_index":1,"state":"ACTIVE","step_type":"agent_response","text_delta":"Hi! How can I help?"}}"#;
+        let evs = parse_line_events("s1", delta);
+        assert!(evs.iter().any(|e| e.kind == "session" && e.provider_session_id.as_deref() == Some("99c8")));
+        assert!(evs.iter().any(|e| e.kind == "text" && e.content == "Hi! How can I help?"));
+
+        let res = r#"{"event":"result","result":{"conversation_id":"99c8","status":"SUCCESS","response":"Hi!","usage":{"input_tokens":14450,"output_tokens":35,"thinking_tokens":25,"cache_read_tokens":0}}}"#;
+        let revs = parse_line_events("s1", res);
+        assert!(revs.iter().any(|e| e.kind == "usage" && e.input_tokens == Some(14450) && e.thinking_tokens == Some(25)));
+        assert!(!revs.iter().any(|e| e.kind == "text"));
     }
 
     #[test]
