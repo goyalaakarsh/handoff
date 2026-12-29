@@ -214,7 +214,7 @@ function buildContextCarryover(
 }
 
 function extractEditedFiles(
-  tools: { name: string; input: string }[] | undefined
+  tools: { name: string; input: string; status?: string; diff?: string }[] | undefined
 ): string[] {
   if (!tools || tools.length === 0) return [];
   const out: string[] = [];
@@ -233,28 +233,50 @@ function extractEditedFiles(
     }
     return null;
   };
+  const hasWritePayload = (obj: Record<string, unknown> | null | undefined): boolean => {
+    if (!obj || typeof obj !== "object") return false;
+    return [
+      "Content",
+      "content",
+      "CodeContent",
+      "Replacement",
+      "TargetContent",
+      "Edits",
+      "edits",
+      "Overwrite",
+      "Append",
+    ].some((k) => k in obj);
+  };
+  const pushUnique = (raw: string | null) => {
+    const clean = raw?.trim();
+    if (clean && !seen.has(clean)) {
+      seen.add(clean);
+      out.push(clean);
+    }
+  };
   for (const t of tools) {
+    if (t.status === "error") continue;
     const n = t.name.toLowerCase();
-    if (
-      !n.includes("write") &&
-      !n.includes("edit") &&
-      !n.includes("create") &&
-      !n.includes("replace") &&
-      !n.includes("patch") &&
-      !n.includes("file_change")
-    ) {
+    const isNamedEdit =
+      n.includes("write") ||
+      n.includes("edit") ||
+      n.includes("create") ||
+      n.includes("replace") ||
+      n.includes("patch") ||
+      n.includes("file_change");
+    const filePrefixMatch = t.name.match(/^File\s+(.+)$/i);
+    let parsed: Record<string, unknown> | null = null;
+    try {
+      parsed = JSON.parse(t.input) as Record<string, unknown>;
+    } catch {
+      parsed = null;
+    }
+    const isAgyFileEdit =
+      Boolean(filePrefixMatch) && (Boolean(t.diff) || hasWritePayload(parsed));
+    if (!isNamedEdit && !isAgyFileEdit) {
       continue;
     }
-    try {
-      const obj = JSON.parse(t.input) as Record<string, unknown>;
-      const raw = findPath(obj);
-      if (raw && !seen.has(raw)) {
-        seen.add(raw);
-        out.push(raw);
-      }
-    } catch {
-      /* ignore non-JSON input */
-    }
+    pushUnique(findPath(parsed) ?? filePrefixMatch?.[1] ?? null);
   }
   return out;
 }
@@ -732,8 +754,12 @@ export default function App() {
       const target = sessionsRef.current.find((s) => s.id === sessionId);
       if (!target) return;
       const acc = cfg.accounts.find((a) => a.id === target.accountId);
-      const userMsgId = `u-${Date.now()}`;
-      const botMsgId = `a-${Date.now() + 1}`;
+      const uniq =
+        typeof crypto !== "undefined" && crypto.randomUUID
+          ? crypto.randomUUID().slice(0, 8)
+          : `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      const userMsgId = `u-${uniq}`;
+      const botMsgId = `a-${uniq}`;
       const knownResumeId = target.providerSessionIds?.[target.provider] ?? null;
       const lastSeenCount = target.providerLastMsgCount?.[target.provider] ?? 0;
       const carryover = buildContextCarryover(
@@ -2328,7 +2354,7 @@ export default function App() {
                           activeSession.status === "running" &&
                           m.id === activeSession.messages[activeSession.messages.length - 1]?.id ? (
                           <span className="text-accent-400">
-                            {Math.max(0, (tickNow - m.startedAt) / 1000).toFixed(1)}s
+                            Live · {Math.max(0, (tickNow - m.startedAt) / 1000).toFixed(1)}s
                           </span>
                         ) : null}
                         {(m.inputTokens ?? 0) > 0 || (m.outputTokens ?? 0) > 0 ? (
@@ -2805,10 +2831,13 @@ export default function App() {
                           options={[
                             {
                               value: "ask",
-                              label: "Ask",
+                              label:
+                                activeAgentMeta?.capabilities?.live_permissions === false
+                                  ? "Ask (Read-only)"
+                                  : "Ask",
                               sub:
                                 activeAgentMeta?.capabilities?.live_permissions === false
-                                  ? "CLI runs non-interactively (no live ACP approval)"
+                                  ? "No live approval over stdin — pick Auto-Edit or Full Auto to write files"
                                   : "Confirm edits & commands",
                             },
                             {
@@ -2850,9 +2879,9 @@ export default function App() {
                             setInspectorOpen(true);
                           }}
                           className="rounded-md px-1.5 py-0.5 font-mono text-[10px] text-zinc-500 transition hover:bg-zinc-800 hover:text-zinc-200"
-                          title="Session total usage & estimated cost — click to inspect"
+                          title="Session total (input + output) & estimated cost — click to inspect"
                         >
-                          {totalTokens.toLocaleString()} tok ·{" "}
+                          Session {totalTokens.toLocaleString()} tok ·{" "}
                           {formatUsd(
                             estimateCostUsd(
                               activeSession.model,

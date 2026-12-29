@@ -202,6 +202,73 @@ pub fn extract_ask_question_from_input(raw: &str) -> Option<(String, Vec<String>
     None
 }
 
+/// Returns true when an ACP tool call represents a subagent / delegation step.
+pub fn is_subagent_tool(kind: &str, name: &str) -> bool {
+    let lower = name.to_lowercase();
+    kind.eq_ignore_ascii_case("subagent")
+        || lower.contains("invoke_subagent")
+        || lower.contains("subagent")
+        || matches!(lower.as_str(), "task" | "agent")
+}
+
+/// Ensure non-high-risk permission prompts always expose an "Allow for session" option
+/// even when the CLI only advertises single-allow / deny options.
+pub fn ensure_session_allow_option(
+    options: Vec<AcpPermissionOption>,
+    risk_level: &str,
+) -> Vec<AcpPermissionOption> {
+    if options.is_empty() {
+        let mut defaults = vec![AcpPermissionOption {
+            option_id: "allow_once".into(),
+            name: "Allow once".into(),
+            kind: "allow_once".into(),
+        }];
+        if risk_level != "high" {
+            defaults.push(AcpPermissionOption {
+                option_id: "allow_session".into(),
+                name: "Allow for session".into(),
+                kind: "allow_always".into(),
+            });
+        }
+        defaults.push(AcpPermissionOption {
+            option_id: "reject_once".into(),
+            name: "Deny".into(),
+            kind: "reject_once".into(),
+        });
+        return defaults;
+    }
+    let has_session = options
+        .iter()
+        .any(|o| o.kind.contains("always") || o.option_id.contains("session"));
+    if has_session || risk_level == "high" {
+        return options;
+    }
+    let mut out = options;
+    let session_opt = AcpPermissionOption {
+        option_id: "allow_session".into(),
+        name: "Allow for session".into(),
+        kind: "allow_always".into(),
+    };
+    if let Some(pos) = out
+        .iter()
+        .position(|o| o.kind.contains("reject") || o.option_id.contains("reject"))
+    {
+        out.insert(pos, session_opt);
+    } else {
+        out.push(session_opt);
+    }
+    out
+}
+
+fn find_single_allow_option_id(options: &[AcpPermissionOption]) -> &str {
+    options
+        .iter()
+        .find(|o| o.kind.contains("allow_once") || (o.kind.contains("allow") && !o.option_id.contains("session")))
+        .or_else(|| options.iter().find(|o| o.kind.contains("allow")))
+        .map(|o| o.option_id.as_str())
+        .unwrap_or("allow_once")
+}
+
 /// Evaluate basic risk level for an ACP permission request.
 pub fn assess_permission_risk(kind: &str, description: &str, raw_input: &str, cwd: &str) -> (&'static str, Option<String>) {
     let combined = format!("{description}\n{raw_input}").to_lowercase();
@@ -418,11 +485,7 @@ impl AcpPool {
                                 );
                             }
                         }
-                        let is_sub = kind.eq_ignore_ascii_case("subagent")
-                            || matches!(
-                                lower_name.as_str(),
-                                "task" | "agent" | "subagent" | "invoke_subagent"
-                            );
+                        let is_sub = is_subagent_tool(&kind, &name);
                         let mut ev = AgentStreamEvent::simple(&sid, "tool", &input);
                         ev.tool_name = Some(name);
                         ev.tool_id = if id.is_empty() { None } else { Some(id) };
@@ -476,43 +539,21 @@ impl AcpPool {
                         raw_input,
                         kind,
                     } => {
+                        let (risk_level, risk_reason) =
+                            assess_permission_risk(&kind, &description, &raw_input, &w_out.key.cwd);
                         let rule_key = format!("{kind}:{description}");
-                        let already_allowed = w_out.session_allow_rules.lock().await.contains(&rule_key);
+                        let already_allowed = risk_level != "high"
+                            && w_out.session_allow_rules.lock().await.contains(&rule_key);
                         if already_allowed {
-                            let allow_id = options
-                                .iter()
-                                .find(|o| o.kind.contains("allow"))
-                                .map(|o| o.option_id.as_str())
-                                .unwrap_or("allow_once");
+                            let allow_id = find_single_allow_option_id(&options);
                             let _ = w_out.write_line(&build_permission_response(&id, allow_id)).await;
                             continue;
                         }
-                        let (risk_level, risk_reason) =
-                            assess_permission_risk(&kind, &description, &raw_input, &w_out.key.cwd);
+                        let single_allow_id = find_single_allow_option_id(&options).to_string();
                         let req_key = format!("{sid}-{}", uuid::Uuid::new_v4());
                         let (tx, rx) = oneshot::channel();
                         perm_bus_out.lock().await.insert(req_key.clone(), tx);
-                        let normalized_opts: Vec<AcpPermissionOption> = if options.is_empty() {
-                            vec![
-                                AcpPermissionOption {
-                                    option_id: "allow_once".into(),
-                                    name: "Allow once".into(),
-                                    kind: "allow_once".into(),
-                                },
-                                AcpPermissionOption {
-                                    option_id: "allow_session".into(),
-                                    name: "Allow for session".into(),
-                                    kind: "allow_always".into(),
-                                },
-                                AcpPermissionOption {
-                                    option_id: "reject_once".into(),
-                                    name: "Deny".into(),
-                                    kind: "reject_once".into(),
-                                },
-                            ]
-                        } else {
-                            options
-                        };
+                        let normalized_opts = ensure_session_allow_option(options, risk_level);
                         let _ = app_out.emit(
                             "handoff-permission",
                             PermissionPromptEvent {
@@ -534,8 +575,12 @@ impl AcpPool {
                             }
                         };
                         if choice == "allow_session" {
-                            w_out.session_allow_rules.lock().await.insert(rule_key);
-                            let _ = w_out.write_line(&build_permission_response(&id, "allow_once")).await;
+                            if risk_level != "high" {
+                                w_out.session_allow_rules.lock().await.insert(rule_key);
+                            }
+                            let _ = w_out
+                                .write_line(&build_permission_response(&id, &single_allow_id))
+                                .await;
                         } else if choice == "cancelled" {
                             let _ = w_out.write_line(&build_permission_cancelled_response(&id)).await;
                         } else {
@@ -1003,9 +1048,41 @@ mod tests {
     #[test]
     fn resolves_acp_mode_ids_safely_per_provider() {
         assert_eq!(resolve_acp_mode_id("agy", "full-auto"), Some("auto"));
+        assert_eq!(resolve_acp_mode_id("agy", "auto-edit"), Some("accept-edits"));
         assert_eq!(resolve_acp_mode_id("agy", "ask"), Some("default"));
         assert_eq!(resolve_acp_mode_id("opencode", "ask"), None);
         assert_eq!(resolve_acp_mode_id("claude", "full-auto"), None);
+    }
+
+    #[test]
+    fn detects_prefixed_subagent_tool_names() {
+        assert!(is_subagent_tool("other", "Run invoke_subagent"));
+        assert!(is_subagent_tool("subagent", "Test Inspector"));
+        assert!(is_subagent_tool("other", "Task"));
+        assert!(!is_subagent_tool("read", "File stress_run/math_utils.js"));
+    }
+
+    #[test]
+    fn injects_allow_for_session_except_high_risk() {
+        let base = vec![
+            AcpPermissionOption {
+                option_id: "approve_once".into(),
+                name: "Allow".into(),
+                kind: "allow_once".into(),
+            },
+            AcpPermissionOption {
+                option_id: "deny".into(),
+                name: "Deny".into(),
+                kind: "reject_once".into(),
+            },
+        ];
+        let low = ensure_session_allow_option(base.clone(), "low");
+        assert!(low.iter().any(|o| o.option_id == "allow_session"));
+        assert_eq!(low[1].option_id, "allow_session");
+        assert_eq!(find_single_allow_option_id(&low), "approve_once");
+
+        let high = ensure_session_allow_option(base, "high");
+        assert!(!high.iter().any(|o| o.option_id == "allow_session"));
     }
 
     #[test]
