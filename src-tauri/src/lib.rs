@@ -6,8 +6,8 @@ mod store;
 mod window_state;
 
 use agents::{
-    AccountAuthStatus, AcpPermissionBus, AgentStatus, FileEntry, HandoffConfig, PromptRequest,
-    QuotaItem, RunningProcesses, WorktreeEntry,
+    AccountAuthStatus, AcpPermissionBus, AgentStatus, DiffNumStat, FileEntry, HandoffConfig,
+    PromptRequest, QuotaItem, RunningProcesses, WorktreeEntry,
 };
 use byok::{ByokMessage, ByokProvider};
 use extensions::ExtensionsSnapshot;
@@ -322,6 +322,32 @@ async fn git_diff_file(cwd: String, file_path: String) -> String {
 }
 
 #[tauri::command]
+async fn git_numstat(cwd: String) -> DiffNumStat {
+    tauri::async_runtime::spawn_blocking(move || agents::git_numstat(&cwd))
+        .await
+        .unwrap_or(DiffNumStat { added: 0, deleted: 0 })
+}
+
+#[tauri::command]
+async fn export_db_backup() -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let src = store::db_path();
+        if !src.exists() {
+            return Err("Database does not exist yet.".into());
+        }
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let dst = agents::app_data_dir().join(format!("handoff-backup-{ts}.sqlite"));
+        std::fs::copy(&src, &dst).map_err(|e| e.to_string())?;
+        Ok(dst.to_string_lossy().to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 async fn git_full_diff(cwd: String) -> String {
     tauri::async_runtime::spawn_blocking(move || agents::git_full_diff(&cwd))
         .await
@@ -575,6 +601,8 @@ pub fn run() {
             git_changed_files,
             git_diff_summary,
             git_diff_file,
+            git_numstat,
+            export_db_backup,
             git_full_diff,
             git_stage_file,
             git_unstage_file,

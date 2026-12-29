@@ -733,6 +733,22 @@ export const SettingsView: React.FC<Props> = ({
                   </button>
                 </SettingRow>
                 <SettingRow
+                  title="Backup SQLite Database"
+                  description="Create a timestamped snapshot copy of handoff.sqlite in %APPDATA%\\Handoff."
+                >
+                  <button
+                    type="button"
+                    onClick={() => {
+                      invoke<string>("export_db_backup")
+                        .then((p) => notify(`Backup saved: ${p}`))
+                        .catch((e) => notify(`Backup failed: ${String(e)}`));
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-accent-500/40 bg-accent-500/10 px-3 py-1.5 text-[11px] font-medium text-accent-300 hover:bg-accent-500/20"
+                  >
+                    Backup DB
+                  </button>
+                </SettingRow>
+                <SettingRow
                   title="Clear saved sessions"
                   description="Remove all local conversation history from Handoff (does not delete CLI logs)."
                 >

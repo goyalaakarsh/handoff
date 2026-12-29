@@ -1809,6 +1809,32 @@ pub fn git_diff_summary(cwd: &str) -> String {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DiffNumStat {
+    pub added: u64,
+    pub deleted: u64,
+}
+
+pub fn git_numstat(cwd: &str) -> DiffNumStat {
+    let out = silent_cmd("git")
+        .args(["diff", "--numstat"])
+        .current_dir(cwd)
+        .output();
+    let Ok(o) = out else {
+        return DiffNumStat { added: 0, deleted: 0 };
+    };
+    let mut added = 0u64;
+    let mut deleted = 0u64;
+    for line in String::from_utf8_lossy(&o.stdout).lines() {
+        let cols: Vec<&str> = line.split('\t').collect();
+        if cols.len() >= 2 {
+            added += cols[0].parse::<u64>().unwrap_or(0);
+            deleted += cols[1].parse::<u64>().unwrap_or(0);
+        }
+    }
+    DiffNumStat { added, deleted }
+}
+
 pub fn git_diff_file(cwd: &str, file_path: &str) -> String {
     let clean = file_path.trim();
     if clean.is_empty() {
@@ -1831,6 +1857,20 @@ pub fn git_diff_file(cwd: &str, file_path: &str) -> String {
                     let s = String::from_utf8_lossy(&so.stdout).to_string();
                     if !s.trim().is_empty() {
                         return s;
+                    }
+                }
+                // Untracked / newly created file: synthesize a full green `+` preview diff!
+                let full = Path::new(cwd).join(clean);
+                if full.is_file() {
+                    if let Ok(content) = read_file_text(&full.to_string_lossy()) {
+                        let lines: Vec<&str> = content.lines().take(200).collect();
+                        let mut synth = format!("--- /dev/null\n+++ b/{clean}\n@@ -0,0 +1,{} @@\n", lines.len());
+                        for ln in lines {
+                            synth.push('+');
+                            synth.push_str(ln);
+                            synth.push('\n');
+                        }
+                        return synth;
                     }
                 }
                 String::new()

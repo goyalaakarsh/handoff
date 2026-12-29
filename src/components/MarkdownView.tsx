@@ -86,9 +86,15 @@ function renderInline(line: string, keyPrefix: string): React.ReactNode[] {
 const KEYWORDS =
   /\b(const|let|var|function|return|if|else|for|while|match|switch|case|break|continue|async|await|try|catch|finally|throw|new|class|interface|type|enum|struct|impl|fn|pub|mod|use|from|import|export|default|true|false|null|undefined|None|Some|Ok|Err|def|elif|pass|with|as|in|of|self|this)\b/;
 
-function highlightLine(line: string, lineIdx: number): React.ReactNode[] {
-  const re =
-    /(\/\/.*$|#.*$|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|\b\d+(?:\.\d+)?\b|\b(?:const|let|var|function|return|if|else|for|while|match|switch|case|break|continue|async|await|try|catch|finally|throw|new|class|interface|type|enum|struct|impl|fn|pub|mod|use|from|import|export|default|true|false|null|undefined|None|Some|Ok|Err|def|elif|pass|with|as|in|of|self|this)\b)/g;
+function langUsesHashComment(lang: string): boolean {
+  const l = lang.toLowerCase();
+  return ["py", "python", "sh", "bash", "zsh", "ps1", "powershell", "yaml", "yml", "toml", "rb", "ruby", "r", "makefile", "dockerfile", "ini", "conf"].includes(l);
+}
+
+function highlightLine(line: string, lineIdx: number, lang: string): React.ReactNode[] {
+  const re = langUsesHashComment(lang)
+    ? /(\/\/.*$|#.*$|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|\b\d+(?:\.\d+)?\b|\b(?:const|let|var|function|return|if|else|for|while|match|switch|case|break|continue|async|await|try|catch|finally|throw|new|class|interface|type|enum|struct|impl|fn|pub|mod|use|from|import|export|default|true|false|null|undefined|None|Some|Ok|Err|def|elif|pass|with|as|in|of|self|this)\b)/g
+    : /(\/\/.*$|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|\b\d+(?:\.\d+)?\b|\b(?:const|let|var|function|return|if|else|for|while|match|switch|case|break|continue|async|await|try|catch|finally|throw|new|class|interface|type|enum|struct|impl|fn|pub|mod|use|from|import|export|default|true|false|null|undefined|None|Some|Ok|Err|def|elif|pass|with|as|in|of|self|this)\b)/g;
   const nodes: React.ReactNode[] = [];
   let last = 0;
   let m: RegExpExecArray | null;
@@ -161,7 +167,7 @@ const CodeBlock: React.FC<{ lang: string; code: string }> = ({ lang, code }) => 
         <code>
           {lines.map((ln, idx) => (
             <div key={idx}>
-              {highlightLine(ln, idx)}
+              {highlightLine(ln, idx, lang)}
               {ln === "" ? "\n" : ""}
             </div>
           ))}

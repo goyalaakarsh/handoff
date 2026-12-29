@@ -153,6 +153,61 @@ function loadSavedSessions(): AgentSession[] {
   }
 }
 
+function formatReadableError(raw: string): string {
+  const txt = raw.trim();
+  const jsonStart = txt.indexOf("{");
+  if (jsonStart >= 0) {
+    try {
+      const parsed = JSON.parse(txt.slice(jsonStart));
+      const msg =
+        parsed?.error?.message ??
+        parsed?.message ??
+        (typeof parsed?.error === "string" ? parsed.error : null);
+      if (typeof msg === "string" && msg.trim()) return msg.trim();
+    } catch {
+      /* fall back to raw */
+    }
+  }
+  return txt;
+}
+
+function smartTitle(existing: string, nextPrompt: string): string {
+  const trivial = new Set(["new conversation", "hi", "hello", "hey", "test", "yo", "sup"]);
+  const cur = existing.trim().toLowerCase();
+  if (cur && !trivial.has(cur)) return existing;
+  const cleaned = nextPrompt
+    .replace(/[#`*_\[\]()]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!cleaned) return existing;
+  return cleaned.length > 48 ? `${cleaned.slice(0, 48).trim()}…` : cleaned;
+}
+
+function buildContextCarryover(
+  provider: string,
+  messages: { role: string; text: string; error?: boolean; provider?: string }[],
+  hasPriorProviderSession: boolean,
+  lastSeenCount: number
+): string | null {
+  const valid = messages.filter(
+    (m) => (m.role === "user" || m.role === "assistant") && m.text.trim() && !m.error
+  );
+  if (valid.length === 0) return null;
+  // If provider has no session yet, share full recent history; otherwise share only missed turns!
+  const slice = hasPriorProviderSession
+    ? messages
+        .slice(Math.max(0, lastSeenCount))
+        .filter((m) => (m.role === "user" || m.role === "assistant") && m.text.trim() && !m.error)
+    : valid.slice(-16);
+  if (slice.length === 0) return null;
+  // Skip carryover if the provider already saw the most recent non-error turn
+  if (hasPriorProviderSession && lastSeenCount >= messages.length) return null;
+  const lines = slice
+    .map((m) => `${m.role === "user" ? "User" : `Assistant (${m.provider ?? "prior"})`}: ${m.text.trim().slice(0, 2000)}`)
+    .join("\n\n");
+  return `<conversation_context note="Earlier turns from this same chat (for seamless continuity across ${provider} and other providers)">\n${lines}\n</conversation_context>\n\n`;
+}
+
 function extractEditedFiles(
   tools: { name: string; input: string }[] | undefined
 ): string[] {
@@ -246,6 +301,8 @@ export default function App() {
   );
   const [changedFiles, setChangedFiles] = useState<string[]>([]);
   const [diffStat, setDiffStat] = useState("");
+  const [numStat, setNumStat] = useState<{ added: number; deleted: number }>({ added: 0, deleted: 0 });
+  const [cwdFiles, setCwdFiles] = useState<{ name: string; path: string; is_dir: boolean }[]>([]);
   const [toast, setToast] = useState<string | null>(null);
   const [zoom, setZoom] = useState<number>(() => getCurrentZoom());
   const [theme, setTheme] = useState<"dark" | "light">(() => {
@@ -328,8 +385,15 @@ export default function App() {
 
   const menuRef = useRef<HTMLDivElement | null>(null);
   const scrollEndRef = useRef<HTMLDivElement | null>(null);
+  const chatScrollRef = useRef<HTMLDivElement | null>(null);
+  const closedStackRef = useRef<AgentSession[]>([]);
+  const [isNearBottom, setIsNearBottom] = useState(true);
+  const [findOpen, setFindOpen] = useState(false);
+  const [findQuery, setFindQuery] = useState("");
   const sessionsRef = useRef<AgentSession[]>([]);
   sessionsRef.current = sessions;
+  const activeIdRef = useRef<string | null>(activeId);
+  activeIdRef.current = activeId;
   const toastTimer = useRef<number | null>(null);
 
   const notify = useCallback((msg: string) => {
@@ -385,7 +449,18 @@ export default function App() {
   useEffect(() => {
     if (!anyRunning) return;
     const id = window.setInterval(() => setTickNow(Date.now()), 250);
-    return () => window.clearInterval(id);
+    // Crash-safe periodic SQLite flush while streaming (every 2.5s)
+    const saveId = window.setInterval(() => {
+      for (const s of sessionsRef.current) {
+        if (s.status === "running") {
+          invoke("db_save_session", { session: s }).catch(() => {});
+        }
+      }
+    }, 2500);
+    return () => {
+      window.clearInterval(id);
+      window.clearInterval(saveId);
+    };
   }, [anyRunning]);
 
   useEffect(() => {
@@ -617,6 +692,12 @@ export default function App() {
     invoke<string>("git_diff_summary", { cwd })
       .then(setDiffStat)
       .catch(() => setDiffStat(""));
+    invoke<{ added: number; deleted: number }>("git_numstat", { cwd })
+      .then((ns) => setNumStat(ns ?? { added: 0, deleted: 0 }))
+      .catch(() => setNumStat({ added: 0, deleted: 0 }));
+    invoke<{ name: string; path: string; is_dir: boolean }[]>("list_dir", { path: cwd })
+      .then((list) => setCwdFiles(Array.isArray(list) ? list : []))
+      .catch(() => setCwdFiles([]));
   }, []);
 
   useEffect(() => {
@@ -631,6 +712,25 @@ export default function App() {
       const acc = cfg.accounts.find((a) => a.id === target.accountId);
       const userMsgId = `u-${Date.now()}`;
       const botMsgId = `a-${Date.now() + 1}`;
+      const knownResumeId =
+        target.providerSessionIds?.[target.provider] ??
+        (target.provider === "opencode"
+          ? target.providerSessionId?.startsWith("ses")
+            ? target.providerSessionId
+            : null
+          : target.providerSessionId?.startsWith("ses_")
+            ? null
+            : target.providerSessionId || null);
+      const lastSeenCount = target.providerLastMsgCount?.[target.provider] ?? 0;
+      const carryover = buildContextCarryover(
+        target.provider,
+        target.messages,
+        Boolean(knownResumeId),
+        lastSeenCount
+      );
+      const effectivePrompt = carryover ? `${carryover}${promptText}` : promptText;
+      const nextSeenCount = target.messages.length + 2;
+
       setSessions((prev) =>
         prev.map((s) =>
           s.id === sessionId
@@ -638,10 +738,11 @@ export default function App() {
                 ...s,
                 status: "running",
                 updatedAt: Date.now(),
-                title:
-                  s.messages.length === 0
-                    ? promptText.trim().slice(0, 42) || s.title
-                    : s.title,
+                title: smartTitle(s.title, promptText),
+                providerLastMsgCount: {
+                  ...(s.providerLastMsgCount ?? {}),
+                  [target.provider]: nextSeenCount,
+                },
                 messages: [
                   ...s.messages,
                   {
@@ -688,20 +789,12 @@ export default function App() {
               session_id: sessionId,
               provider: target.provider,
               cwd: target.cwd,
-              prompt: promptText,
+              prompt: effectivePrompt,
               model: target.model,
               effort: target.effort,
               permission: target.permission,
               config_dir: acc?.config_dir || null,
-              resume_session_id:
-                target.providerSessionIds?.[target.provider] ??
-                (target.provider === "opencode"
-                  ? target.providerSessionId?.startsWith("ses")
-                    ? target.providerSessionId
-                    : null
-                  : target.providerSessionId?.startsWith("ses_")
-                    ? null
-                    : target.providerSessionId || null),
+              resume_session_id: knownResumeId,
               attachments: attachList,
             },
           });
@@ -805,6 +898,19 @@ export default function App() {
                   (last.startedAt ? Date.now() - last.startedAt : undefined),
               };
             }
+            if (s.id !== activeIdRef.current) {
+              const msg = hadError
+                ? `${getProviderMeta(s.provider).label} hit an error in "${s.title}"`
+                : `${getProviderMeta(s.provider).label} finished "${s.title}"`;
+              notify(msg);
+              if (typeof Notification !== "undefined" && Notification.permission === "granted") {
+                try {
+                  new Notification("Handoff", { body: msg });
+                } catch {
+                  /* ignore */
+                }
+              }
+            }
             return {
               ...s,
               status: hadError ? ("error" as const) : ("idle" as const),
@@ -866,29 +972,29 @@ export default function App() {
               tools: [...(last.tools ?? []), { name: p.tool_name || "tool", input: p.content }],
             };
           } else if (p.kind === "auth_error") {
-            const trimmed = p.content.trim();
-            if (trimmed && last.text.includes(trimmed)) return s;
+            const clean = formatReadableError(p.content);
+            if (clean && last.text.includes(clean)) return s;
             msgs[msgs.length - 1] = {
               ...last,
-              text: last.text ? `${last.text}\n\n${p.content}` : p.content,
+              text: last.text ? `${last.text}\n\n${clean}` : clean,
               error: true,
               authError: true,
             };
           } else if (p.kind === "quota_error") {
-            const trimmed = p.content.trim();
-            if (trimmed && last.text.includes(trimmed)) return s;
+            const clean = formatReadableError(p.content);
+            if (clean && last.text.includes(clean)) return s;
             msgs[msgs.length - 1] = {
               ...last,
-              text: last.text ? `${last.text}\n\n${p.content}` : p.content,
+              text: last.text ? `${last.text}\n\n${clean}` : clean,
               error: true,
               quotaError: true,
             };
           } else if (p.kind === "error") {
-            const trimmed = p.content.trim();
-            if (trimmed && last.text.includes(trimmed)) return s;
+            const clean = formatReadableError(p.content);
+            if (clean && last.text.includes(clean)) return s;
             msgs[msgs.length - 1] = {
               ...last,
-              text: last.text ? `${last.text}\n${p.content}` : p.content,
+              text: last.text ? `${last.text}\n${clean}` : clean,
               error: true,
             };
           }
@@ -942,10 +1048,13 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    scrollEndRef.current?.scrollIntoView({ behavior: "smooth" });
+    if (isNearBottom) {
+      scrollEndRef.current?.scrollIntoView({ behavior: "auto" });
+    }
   }, [
     activeSession?.messages.length,
     activeSession?.messages[activeSession.messages.length - 1]?.text,
+    isNearBottom,
   ]);
 
   const isolateInWorktree = useCallback(async () => {
@@ -987,6 +1096,19 @@ export default function App() {
         setMenuOpen(false);
         setRenamingId(null);
         setPaletteOpen(false);
+        setFindOpen(false);
+      } else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "f") {
+        e.preventDefault();
+        setFindOpen((v) => !v);
+      } else if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "t") {
+        e.preventDefault();
+        const restored = closedStackRef.current.pop();
+        if (restored) {
+          invoke("db_save_session", { session: restored }).catch(() => {});
+          setSessions((prev) => [restored, ...prev]);
+          setActiveId(restored.id);
+          notify(`Restored "${restored.title}"`);
+        }
       } else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && /^[1-9]$/.test(e.key)) {
         const idx = parseInt(e.key, 10) - 1;
         if (sessions[idx]) {
@@ -1426,6 +1548,7 @@ export default function App() {
                   <button
                     onClick={() => {
                       setMenuOpen(false);
+                      closedStackRef.current.push(activeSession);
                       invoke("stop_session", { sessionId: activeSession.id }).catch(() => {});
                       invoke("db_delete_session", { id: activeSession.id }).catch(() => {});
                       setSessions((prev) => {
@@ -1433,6 +1556,7 @@ export default function App() {
                         if (activeId === activeSession.id) setActiveId(next[0]?.id ?? null);
                         return next;
                       });
+                      notify("Closed chat — Ctrl+Shift+T to restore");
                     }}
                     className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-rose-400 hover:bg-zinc-800"
                   >
@@ -1499,12 +1623,15 @@ export default function App() {
             }}
             onRenameCancel={() => setRenamingId(null)}
             onCloseSession={(id) => {
+              const target = sessions.find((x) => x.id === id);
+              if (target) closedStackRef.current.push(target);
               invoke("db_delete_session", { id }).catch(() => {});
               setSessions((prev) => {
                 const next = prev.filter((x) => x.id !== id);
                 if (activeId === id) setActiveId(next[0]?.id ?? null);
                 return next;
               });
+              notify("Closed chat — Ctrl+Shift+T to restore");
             }}
             onSelectWorkspace={(path) => {
               if (activeSession && activeSession.messages.length === 0) {
@@ -1533,8 +1660,47 @@ export default function App() {
         )}
 
         {/* Center Reading Column & Floating Pill Composer */}
-        <main className="flex min-h-0 min-w-0 flex-1 flex-col bg-zinc-950">
-          <div className="min-h-0 flex-1 overflow-y-auto px-6 py-6">
+        <main className="relative flex min-h-0 min-w-0 flex-1 flex-col bg-zinc-950">
+          {findOpen && (
+            <div className="absolute right-6 top-3 z-30 flex items-center gap-1.5 rounded-xl border border-zinc-700 bg-zinc-900/95 px-2.5 py-1.5 shadow-xl backdrop-blur-sm">
+              <input
+                autoFocus
+                value={findQuery}
+                onChange={(e) => setFindQuery(e.target.value)}
+                placeholder="Find in chat…"
+                className="w-44 bg-transparent text-[11.5px] text-zinc-100 outline-none placeholder:text-zinc-500"
+              />
+              {findQuery.trim() && activeSession && (
+                <span className="font-mono text-[10px] text-zinc-400">
+                  {
+                    activeSession.messages.filter((m) =>
+                      m.text.toLowerCase().includes(findQuery.trim().toLowerCase())
+                    ).length
+                  }{" "}
+                  hits
+                </span>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setFindOpen(false);
+                  setFindQuery("");
+                }}
+                className="rounded p-0.5 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
+              >
+                <X size={11} />
+              </button>
+            </div>
+          )}
+          <div
+            ref={chatScrollRef}
+            onScroll={(e) => {
+              const el = e.currentTarget;
+              const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
+              setIsNearBottom(dist < 120);
+            }}
+            className="min-h-0 flex-1 overflow-y-auto px-6 py-6"
+          >
             {!activeSession || activeSession.messages.length === 0 ? (
               <div className="mx-auto flex h-full max-w-2xl flex-col items-center justify-center text-center">
                 <div className="mb-4 flex h-11 w-11 items-center justify-center rounded-2xl bg-zinc-900 text-accent-400 ring-1 ring-zinc-800">
@@ -1876,6 +2042,18 @@ export default function App() {
               </div>
             )}
           </div>
+          {!isNearBottom && activeSession && activeSession.messages.length > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                setIsNearBottom(true);
+                scrollEndRef.current?.scrollIntoView({ behavior: "smooth" });
+              }}
+              className="absolute bottom-36 right-8 z-20 rounded-full border border-zinc-700 bg-zinc-900/95 px-3 py-1 text-[11px] font-medium text-zinc-200 shadow-xl hover:bg-zinc-800"
+            >
+              ↓ Jump to bottom
+            </button>
+          )}
 
           {/* Floating Pill Composer */}
           {activeSession && (
@@ -2066,6 +2244,12 @@ export default function App() {
                             className={`text-zinc-500 transition-transform ${changesExpanded ? "rotate-90" : ""}`}
                           />
                           {merged.length} File{merged.length === 1 ? "" : "s"} With Changes
+                          {(numStat.added > 0 || numStat.deleted > 0) && (
+                            <span className="ml-1.5 font-mono text-[10.5px]">
+                              <span className="text-emerald-400">+{numStat.added}</span>{" "}
+                              <span className="text-rose-400">-{numStat.deleted}</span>
+                            </span>
+                          )}
                         </button>
                         <div className="flex items-center gap-1.5">
                           <button
@@ -2130,6 +2314,37 @@ export default function App() {
                       </div>
                     </div>
                   )}
+
+                  {/@([^\s@]*)$/.test(draft) && cwdFiles.length > 0 && (() => {
+                    const m = draft.match(/@([^\s@]*)$/);
+                    const q = (m?.[1] ?? "").toLowerCase();
+                    const matches = cwdFiles
+                      .filter((f) => !q || f.name.toLowerCase().includes(q))
+                      .slice(0, 7);
+                    if (matches.length === 0) return null;
+                    return (
+                      <div className="absolute bottom-full left-0 right-0 z-[90] mb-1.5 overflow-hidden rounded-xl border border-zinc-700/80 bg-zinc-900/98 p-1 shadow-2xl backdrop-blur-sm">
+                        {matches.map((f) => (
+                          <button
+                            key={f.path}
+                            type="button"
+                            onClick={() => {
+                              setDraft((prev) => prev.replace(/@([^\s@]*)$/, `@${f.name} `));
+                              if (!f.is_dir && !attachments.includes(f.path)) {
+                                setAttachments((prev) => [...prev, f.path]);
+                              }
+                            }}
+                            className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-[11.5px] hover:bg-zinc-800"
+                          >
+                            <span className="font-mono font-medium text-zinc-200">@{f.name}</span>
+                            <span className="text-[10px] text-zinc-500">
+                              {f.is_dir ? "folder" : "attach file"}
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                    );
+                  })()}
 
                   {draft.startsWith("/") && !draft.includes(" ") && (() => {
                     const q = draft.slice(1).toLowerCase();

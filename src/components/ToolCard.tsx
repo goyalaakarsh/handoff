@@ -4,6 +4,15 @@ import { ChevronRight, FileText, Pencil, Search, Terminal, Wrench } from "lucide
 interface Props {
   name: string;
   input: string;
+  output?: string;
+}
+
+function isDangerousCommand(name: string, raw: string): boolean {
+  const n = name.toLowerCase();
+  if (!n.includes("bash") && !n.includes("shell") && !n.includes("cmd") && !n.includes("run") && !n.includes("exec")) {
+    return false;
+  }
+  return /\b(rm\s+-rf|git\s+reset\s+--hard|git\s+clean\s+-fd|drop\s+table|format\s+[a-z]:|del\s+\/s|remove-item\s+.*-recurse)\b/i.test(raw);
 }
 
 function summarizeInput(raw: string): string {
@@ -42,13 +51,20 @@ function pickIcon(name: string) {
   return Wrench;
 }
 
-export const ToolCard: React.FC<Props> = ({ name, input }) => {
+export const ToolCard: React.FC<Props> = ({ name, input, output }) => {
   const [open, setOpen] = useState(false);
   const summary = useMemo(() => summarizeInput(input), [input]);
+  const dangerous = useMemo(() => isDangerousCommand(name, input), [name, input]);
   const Icon = pickIcon(name);
 
   return (
-    <div className="rounded-lg border border-zinc-800/70 bg-zinc-900/35">
+    <div
+      className={`rounded-lg border ${
+        dangerous
+          ? "border-rose-500/40 bg-rose-500/10"
+          : "border-zinc-800/70 bg-zinc-900/35"
+      }`}
+    >
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
@@ -58,18 +74,32 @@ export const ToolCard: React.FC<Props> = ({ name, input }) => {
           size={11}
           className={`shrink-0 text-zinc-500 transition-transform ${open ? "rotate-90" : ""}`}
         />
-        <Icon size={11} className="shrink-0 text-accent-400/80" />
+        <Icon size={11} className={`shrink-0 ${dangerous ? "text-rose-400" : "text-accent-400/80"}`} />
         <span className="shrink-0 font-mono font-medium text-zinc-200">{name}</span>
+        {dangerous && (
+          <span className="shrink-0 rounded bg-rose-500/20 px-1.5 py-0.5 text-[9px] font-semibold uppercase text-rose-300">
+            Risky
+          </span>
+        )}
         {summary && (
           <span className="min-w-0 truncate font-mono text-[10.5px] text-zinc-500">
             {summary}
           </span>
         )}
       </button>
-      {open && input && (
-        <pre className="max-h-56 overflow-auto border-t border-zinc-800/70 bg-zinc-950/90 p-2.5 font-mono text-[10px] leading-5 text-zinc-400">
-          {prettyInput(input)}
-        </pre>
+      {open && (input || output) && (
+        <div className="divide-y divide-zinc-800/70 border-t border-zinc-800/70 bg-zinc-950/90">
+          {input && (
+            <pre className="max-h-48 overflow-auto p-2.5 font-mono text-[10px] leading-5 text-zinc-400">
+              {prettyInput(input)}
+            </pre>
+          )}
+          {output && (
+            <pre className="max-h-48 overflow-auto p-2.5 font-mono text-[10px] leading-5 text-emerald-300/85">
+              {output}
+            </pre>
+          )}
+        </div>
       )}
     </div>
   );

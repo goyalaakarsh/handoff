@@ -156,6 +156,8 @@ export interface AgentSession {
   provider: ProviderId;
   providerSessionId?: string | null;
   providerSessionIds?: Partial<Record<string, string>>;
+  providerLastMsgCount?: Partial<Record<string, number>>;
+  archived?: boolean;
   model: string;
   effort: EffortLevel;
   permission: PermissionMode;
