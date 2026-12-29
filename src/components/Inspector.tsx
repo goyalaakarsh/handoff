@@ -36,6 +36,7 @@ interface Props {
   inspectorTab: InspectorTab;
   onTabChange: (tab: InspectorTab) => void;
   changedFiles: string[];
+  toolEditedFiles?: string[];
   diffStat: string;
   allThoughts: string[];
   allTools: { name: string; input: string }[];
@@ -60,6 +61,7 @@ export const Inspector: React.FC<Props> = ({
   inspectorTab,
   onTabChange,
   changedFiles,
+  toolEditedFiles = [],
   diffStat,
   allThoughts,
   allTools,
@@ -230,7 +232,7 @@ export const Inspector: React.FC<Props> = ({
                     : "text-zinc-500 hover:text-zinc-300"
                 }`}
               >
-                Changes ({changedFiles.length})
+                Changes ({changedFiles.length > 0 ? changedFiles.length : toolEditedFiles.length})
               </button>
               <button
                 onClick={() => setFilesMode("tree")}
@@ -319,7 +321,7 @@ export const Inspector: React.FC<Props> = ({
 
                 <div className="flex items-center justify-between pt-1">
                   <span className="font-medium text-zinc-300">
-                    Changed ({changedFiles.length})
+                    Changed ({changedFiles.length > 0 ? changedFiles.length : toolEditedFiles.length})
                   </span>
                   {changedFiles.length > 0 && (
                     <button
@@ -332,7 +334,32 @@ export const Inspector: React.FC<Props> = ({
                 </div>
 
                 {changedFiles.length === 0 ? (
-                  <div className="text-zinc-500">Clean working tree.</div>
+                  toolEditedFiles.length === 0 ? (
+                    <div className="text-zinc-500">Clean working tree.</div>
+                  ) : (
+                    <div className="space-y-1 font-mono text-[10.5px]">
+                      {toolEditedFiles.map((fp) => {
+                        const base = fp.split(/[\\/]/).pop() || fp;
+                        return (
+                          <button
+                            key={fp}
+                            type="button"
+                            onClick={() => onOpenFile(fp)}
+                            className="flex w-full items-center justify-between gap-2 rounded-md bg-zinc-950 px-2 py-1.5 text-left text-zinc-300 hover:bg-zinc-900"
+                            title={fp}
+                          >
+                            <span className="flex min-w-0 items-center gap-1.5">
+                              <span className="w-4 shrink-0 text-[10px] font-semibold text-emerald-400">
+                                E
+                              </span>
+                              <span className="truncate">{base}</span>
+                            </span>
+                            <FileCode2 size={11} className="shrink-0 text-zinc-500" />
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )
                 ) : (
                   <div className="space-y-1 font-mono text-[10.5px]">
                     {changedFiles.map((f) => {

@@ -1377,14 +1377,18 @@ pub fn parse_line_events(sid: &str, line: &str) -> Vec<AgentStreamEvent> {
                     }
                 }
                 let stype = su.get("step_type").and_then(Value::as_str).unwrap_or("");
-                if stype == "tool_call" {
+                let state = su.get("state").and_then(Value::as_str).unwrap_or("");
+                if (stype == "tool" || stype == "tool_call" || stype == "subagent") && state == "DONE" {
                     let name = su
                         .get("tool_name")
                         .or_else(|| su.get("name"))
                         .and_then(Value::as_str)
-                        .unwrap_or("tool");
+                        .unwrap_or(stype);
                     let input = su
-                        .get("tool_input")
+                        .get("tool_info")
+                        .and_then(|ti| ti.get("parameters"))
+                        .or_else(|| su.get("subagent_info"))
+                        .or_else(|| su.get("tool_input"))
                         .or_else(|| su.get("input"))
                         .map(|x| x.to_string())
                         .unwrap_or_default();
@@ -2402,6 +2406,10 @@ mod tests {
         let evs = parse_line_events("s1", delta);
         assert!(evs.iter().any(|e| e.kind == "session" && e.provider_session_id.as_deref() == Some("99c8")));
         assert!(evs.iter().any(|e| e.kind == "text" && e.content == "Hi! How can I help?"));
+
+        let tool_done = r#"{"event":"step_update","step_update":{"conversation_id":"99c8","step_index":4,"state":"DONE","step_type":"tool","tool_name":"write_file","tool_info":{"name":"write_file","parameters":{"Path":"E:\\Documents\\index.html"}}}}"#;
+        let tevs = parse_line_events("s1", tool_done);
+        assert!(tevs.iter().any(|e| e.kind == "tool" && e.tool_name.as_deref() == Some("write_file") && e.content.contains("index.html")));
 
         let res = r#"{"event":"result","result":{"conversation_id":"99c8","status":"SUCCESS","response":"Hi!","usage":{"input_tokens":14450,"output_tokens":35,"thinking_tokens":25,"cache_read_tokens":0}}}"#;
         let revs = parse_line_events("s1", res);

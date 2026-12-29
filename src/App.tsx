@@ -3024,6 +3024,9 @@ export default function App() {
             inspectorTab={inspectorTab}
             onTabChange={setInspectorTab}
             changedFiles={changedFiles}
+            toolEditedFiles={extractEditedFiles(
+              activeSession.messages.flatMap((m) => m.tools ?? [])
+            )}
             diffStat={diffStat}
             allThoughts={allThoughts}
             allTools={allTools}

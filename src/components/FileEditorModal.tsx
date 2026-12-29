@@ -14,14 +14,32 @@ export const FileEditorModal: React.FC<Props> = ({ filePath, onClose, notify }) 
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [imgSrc, setImgSrc] = useState<string | null>(null);
 
   const fileName = filePath.split(/[\\/]/).pop() || filePath;
-  const dirty = content !== savedContent;
+  const isImage = /\.(png|jpe?g|webp|gif|svg|bmp)$/i.test(fileName);
+  const dirty = !isImage && content !== savedContent;
 
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
     setError(null);
+    setImgSrc(null);
+    if (isImage) {
+      invoke<string>("read_image_data_url", { path: filePath })
+        .then((url) => {
+          if (!cancelled) setImgSrc(url);
+        })
+        .catch((e) => {
+          if (!cancelled) setError(String(e));
+        })
+        .finally(() => {
+          if (!cancelled) setLoading(false);
+        });
+      return () => {
+        cancelled = true;
+      };
+    }
     invoke<string>("read_file_text", { path: filePath })
       .then((txt) => {
         if (cancelled) return;
@@ -38,7 +56,7 @@ export const FileEditorModal: React.FC<Props> = ({ filePath, onClose, notify }) 
     return () => {
       cancelled = true;
     };
-  }, [filePath]);
+  }, [filePath, isImage]);
 
   const handleSave = async () => {
     if (!dirty || saving) return;
@@ -151,6 +169,14 @@ export const FileEditorModal: React.FC<Props> = ({ filePath, onClose, notify }) 
             </div>
           ) : error ? (
             <div className="p-6 text-xs text-rose-300">{error}</div>
+          ) : isImage && imgSrc ? (
+            <div className="flex h-full items-center justify-center overflow-auto bg-zinc-950 p-6">
+              <img
+                src={imgSrc}
+                alt={fileName}
+                className="max-h-full max-w-full rounded-xl border border-zinc-800 object-contain shadow-2xl"
+              />
+            </div>
           ) : (
             <div className="flex h-full overflow-auto bg-zinc-950 font-mono text-[11.5px] leading-[1.6]">
               <div className="select-none border-r border-zinc-800/80 bg-zinc-900/30 px-3 py-3 text-right text-zinc-600">
