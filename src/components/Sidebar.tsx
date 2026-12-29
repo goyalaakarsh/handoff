@@ -97,7 +97,7 @@ interface Props {
   onToggleOverlay: (view: "accounts" | "extensions" | "guide" | "settings") => void;
 }
 
-export const Sidebar: React.FC<Props> = ({
+export const Sidebar: React.FC<Props> = React.memo(({
   workspaces,
   activeSession,
   activeId,
@@ -345,8 +345,50 @@ export const Sidebar: React.FC<Props> = ({
     );
   };
 
+  const [sidebarWidth, setSidebarWidth] = React.useState<number>(() => {
+    try {
+      const n = parseInt(localStorage.getItem("ho_sidebar_w_v1") || "240", 10);
+      return Number.isFinite(n) ? Math.min(380, Math.max(200, n)) : 240;
+    } catch {
+      return 240;
+    }
+  });
+  const startSidebarResize = (e: React.MouseEvent) => {
+    e.preventDefault();
+    const startX = e.clientX;
+    const startW = sidebarWidth;
+    let latest = startW;
+    const onMove = (ev: MouseEvent) => {
+      latest = Math.min(380, Math.max(200, startW + (ev.clientX - startX)));
+      setSidebarWidth(latest);
+    };
+    const onUp = () => {
+      try {
+        localStorage.setItem("ho_sidebar_w_v1", String(latest));
+      } catch {
+        /* ignore */
+      }
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  };
+
   return (
-    <aside className="flex h-full w-60 shrink-0 flex-col border-r border-zinc-800/70 bg-zinc-900/35 select-none">
+    <aside
+      style={{ width: sidebarWidth }}
+      className="relative flex h-full shrink-0 flex-col border-r border-zinc-800/70 bg-zinc-900/35 select-none"
+    >
+      <div
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Resize sidebar"
+        onMouseDown={startSidebarResize}
+        className="group/sbres absolute inset-y-0 -right-1 z-20 flex w-2 cursor-col-resize items-center justify-center"
+      >
+        <span className="h-full w-[1px] bg-transparent transition-colors group-hover/sbres:w-[2px] group-hover/sbres:bg-zinc-500/70" />
+      </div>
       {/* Full-height Sidebar Brand Header (toggle pinned on left for zero cursor jump!) */}
       <div className="flex h-[48px] shrink-0 items-center gap-2 border-b border-zinc-800/70 px-3">
         <button
@@ -828,4 +870,4 @@ export const Sidebar: React.FC<Props> = ({
       )}
     </aside>
   );
-};
+});

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import {
@@ -34,26 +34,36 @@ import {
 import { AppMenu } from "./components/AppMenu";
 import { AskQuestionCard, type AskQuestionPayload } from "./components/AskQuestionCard";
 import { AttachmentChip } from "./components/AttachmentChip";
-import { CommandPalette } from "./components/CommandPalette";
+import { copyText } from "./clipboard";
 import { CustomSelect } from "./components/CustomSelect";
-import { FileEditorModal } from "./components/FileEditorModal";
 import { PromptDotsNav } from "./components/PromptDotsNav";
 import logoUrl from "./assets/logo.png";
 import { estimateCostUsd, formatUsd } from "./cost";
 import { Inspector, type InspectorTab } from "./components/Inspector";
-import {
-  formatModelName,
-  getModelGroup,
-  ManageModelsModal,
-} from "./components/ManageModelsModal";
+import { formatModelName, getModelGroup } from "./components/ManageModelsModal";
 import { MarkdownView } from "./components/MarkdownView";
 import { PermissionCard, type PermissionRequestPayload } from "./components/PermissionCard";
 import { QueueBar } from "./components/QueueBar";
-import { SettingsView, type AppPreferences, type SettingsTab } from "./components/SettingsView";
+import type { AppPreferences, SettingsTab } from "./components/SettingsView";
 import { getProviderMeta, PROVIDER_META, Sidebar } from "./components/Sidebar";
-import { TerminalPanel } from "./components/TerminalPanel";
 import { ToolCard } from "./components/ToolCard";
 import { TooltipHost } from "./components/TooltipHost";
+
+const CommandPalette = lazy(() =>
+  import("./components/CommandPalette").then((m) => ({ default: m.CommandPalette }))
+);
+const FileEditorModal = lazy(() =>
+  import("./components/FileEditorModal").then((m) => ({ default: m.FileEditorModal }))
+);
+const SettingsView = lazy(() =>
+  import("./components/SettingsView").then((m) => ({ default: m.SettingsView }))
+);
+const TerminalPanel = lazy(() =>
+  import("./components/TerminalPanel").then((m) => ({ default: m.TerminalPanel }))
+);
+const ManageModelsModal = lazy(() =>
+  import("./components/ManageModelsModal").then((m) => ({ default: m.ManageModelsModal }))
+);
 import { getCurrentZoom, resetZoom } from "./zoom";
 import type {
   AgentSession,
@@ -313,9 +323,31 @@ export default function App() {
   activeIdRef.current = activeId;
   const [overlay, setOverlay] = useState<OverlayView>("none");
   const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTab>("general");
-  const [sidebarOpen, setSidebarOpen] = useState(true);
-  const [inspectorOpen, setInspectorOpen] = useState(false);
-  const [inspectorTab, setInspectorTab] = useState<InspectorTab>("files");
+  const [sidebarOpen, setSidebarOpen] = useState<boolean>(() => {
+    try {
+      const v = localStorage.getItem("ho_sidebar_open_v1");
+      return v === null ? true : v === "true";
+    } catch {
+      return true;
+    }
+  });
+  const [inspectorOpen, setInspectorOpen] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem("ho_inspector_open_v1") === "true";
+    } catch {
+      return false;
+    }
+  });
+  const [inspectorTab, setInspectorTab] = useState<InspectorTab>(() => {
+    try {
+      const v = localStorage.getItem("ho_inspector_tab_v1") as InspectorTab | null;
+      return v && ["files", "thoughts", "tools", "artifacts", "preview", "tokens", "logs"].includes(v)
+        ? v
+        : "files";
+    } catch {
+      return "files";
+    }
+  });
   const [terminalOpen, setTerminalOpen] = useState(false);
   const [pendingTermCmd, setPendingTermCmd] = useState<{ id: number; command: string } | null>(null);
   const runInTerminal = useCallback((command: string) => {
@@ -324,6 +356,8 @@ export default function App() {
   }, []);
   const [showArchived, setShowArchived] = useState(false);
   const [dragTabId, setDragTabId] = useState<string | null>(null);
+  const [tabCtxMenu, setTabCtxMenu] = useState<{ tid: string; x: number; y: number } | null>(null);
+  const tabCtxMenuRef = useRef<HTMLDivElement | null>(null);
   const [openTabIds, setOpenTabIds] = useState<string[]>(() => {
     try {
       const r = localStorage.getItem("ho_open_tabs_v1");
@@ -472,10 +506,40 @@ export default function App() {
   const [findQuery, setFindQuery] = useState("");
   const sessionsRef = useRef<AgentSession[]>([]);
   sessionsRef.current = sessions;
+  const lastSavedSessionsRef = useRef<Map<string, AgentSession>>(new Map());
+  const pendingStreamEventsRef = useRef<AgentStreamEvent[]>([]);
+  const streamRafRef = useRef<number | null>(null);
+  const bootDoneRef = useRef(false);
+  const lastScannedExtCwdRef = useRef<string | null>(null);
+  const [visibleMsgLimit, setVisibleMsgLimit] = useState(60);
 
   const notify = useCallback((_msg: string) => {
     // Pill alert popups disabled per user preference
   }, []);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem("ho_sidebar_open_v1", String(sidebarOpen));
+      localStorage.setItem("ho_inspector_open_v1", String(inspectorOpen));
+      localStorage.setItem("ho_inspector_tab_v1", inspectorTab);
+    } catch {
+      /* ignore */
+    }
+  }, [sidebarOpen, inspectorOpen, inspectorTab]);
+
+  useEffect(() => {
+    if (overlay === "none") {
+      window.setTimeout(() => composerRef.current?.focus(), 20);
+    }
+  }, [overlay]);
+
+  useEffect(() => {
+    if (!activeId) return;
+    const el = document.querySelector(`[data-tab-id="${activeId}"]`);
+    if (el instanceof HTMLElement) {
+      el.scrollIntoView({ inline: "nearest", block: "nearest" });
+    }
+  }, [activeId]);
 
   useEffect(() => {
     document.documentElement.setAttribute("data-theme", theme);
@@ -535,11 +599,15 @@ export default function App() {
   useEffect(() => {
     if (!anyRunning) return;
     const id = window.setInterval(() => setTickNow(Date.now()), 250);
-    // Crash-safe periodic SQLite flush while streaming (every 2.5s)
+    // Crash-safe periodic SQLite flush while streaming (only dirty running sessions)
     const saveId = window.setInterval(() => {
+      const savedMap = lastSavedSessionsRef.current;
       for (const s of sessionsRef.current) {
-        if (s.status === "running") {
-          invoke("db_save_session", { session: s }).catch(() => {});
+        if (s.status === "running" && savedMap.get(s.id) !== s) {
+          savedMap.set(s.id, s);
+          invoke("db_save_session", { session: s }).catch(() => {
+            savedMap.delete(s.id);
+          });
         }
       }
     }, 2500);
@@ -552,9 +620,14 @@ export default function App() {
   useEffect(() => {
     if (sessions.length === 0) return;
     const t = window.setTimeout(() => {
-      // Persist to durable SQLite store (never hits 5 MB localStorage ceiling)
+      // Dirty-only SQLite persistence: only write the session(s) whose object reference changed
+      const savedMap = lastSavedSessionsRef.current;
       for (const s of sessions.slice(0, 50)) {
-        invoke("db_save_session", { session: s }).catch(() => {});
+        if (savedMap.get(s.id) === s) continue;
+        savedMap.set(s.id, s);
+        invoke("db_save_session", { session: s }).catch(() => {
+          savedMap.delete(s.id);
+        });
       }
     }, 350);
     return () => window.clearTimeout(t);
@@ -612,20 +685,20 @@ export default function App() {
     }
   }, [notify]);
 
-  // Frame-1 instant boot: hydrate config + saved sessions first, show window immediately, then detect CLIs off-thread
+  // Frame-1 instant boot: hydrate config + saved sessions in parallel, show window immediately, then detect CLIs off-thread
   useEffect(() => {
     let cancelled = false;
     (async () => {
       try {
-        const loadedCfg = await invoke<HandoffConfig>("load_config");
+        const [loadedCfg, dbSessions] = await Promise.all([
+          invoke<HandoffConfig>("load_config"),
+          invoke<AgentSession[]>("db_list_sessions", { limit: 100 }).catch(
+            () => [] as AgentSession[]
+          ),
+        ]);
         if (cancelled) return;
         setCfg(loadedCfg);
-        let saved: AgentSession[] = [];
-        try {
-          saved = await invoke<AgentSession[]>("db_list_sessions", { limit: 100 });
-        } catch {
-          saved = [];
-        }
+        let saved: AgentSession[] = Array.isArray(dbSessions) ? dbSessions : [];
         if (saved.length === 0) {
           // One-time automatic migration from legacy localStorage key
           const legacy = loadSavedSessions();
@@ -637,6 +710,10 @@ export default function App() {
           }
         }
         if (saved.length > 0) {
+          // Seed dirty-tracking map so initial hydration doesn't re-write all 50 sessions to SQLite
+          const seedMap = new Map<string, AgentSession>();
+          for (const s of saved) seedMap.set(s.id, s);
+          lastSavedSessionsRef.current = seedMap;
           setSessions(saved);
           setActiveId(saved[0].id);
         } else {
@@ -654,6 +731,7 @@ export default function App() {
           setSessions([s]);
           setActiveId(s.id);
         }
+        bootDoneRef.current = true;
         requestAnimationFrame(() => {
           invoke("show_main_window").catch(() => {});
         });
@@ -676,8 +754,9 @@ export default function App() {
               );
             })
             .catch(() => {});
-        }, 120);
+        }, 220);
       } catch (err) {
+        bootDoneRef.current = true;
         invoke("show_main_window").catch(() => {});
         notify(String(err));
       }
@@ -766,6 +845,12 @@ export default function App() {
       e.preventDefault();
       e.stopPropagation();
       setDraggingFiles(false);
+      const internalPath = e.dataTransfer?.getData("application/x-handoff-file");
+      if (internalPath) {
+        setAttachments((prev) => (prev.includes(internalPath) ? prev : [...prev, internalPath]));
+        composerRef.current?.focus();
+        return;
+      }
       const files = Array.from(e.dataTransfer?.files ?? []);
       if (files.length === 0) return;
       const added: string[] = [];
@@ -790,19 +875,33 @@ export default function App() {
     [notify]
   );
 
-  const refreshGitInfo = useCallback((cwd: string) => {
-    invoke<string[]>("git_changed_files", { cwd })
-      .then(setChangedFiles)
-      .catch(() => setChangedFiles([]));
-    invoke<string>("git_diff_summary", { cwd })
-      .then(setDiffStat)
-      .catch(() => setDiffStat(""));
-    invoke<{ added: number; deleted: number }>("git_numstat", { cwd })
-      .then((ns) => setNumStat(ns ?? { added: 0, deleted: 0 }))
-      .catch(() => setNumStat({ added: 0, deleted: 0 }));
+  const refreshGitInfo = useCallback((cwd: string, includeDiffStat = false) => {
+    // Consolidated: derive changedFiles & numStat from the single cached git_file_numstat call
     invoke<{ path: string; added: number; deleted: number; status: string }[]>("git_file_numstat", { cwd })
-      .then((list) => setFileNumStats(Array.isArray(list) ? list : []))
-      .catch(() => setFileNumStats([]));
+      .then((list) => {
+        const items = Array.isArray(list) ? list : [];
+        setFileNumStats(items);
+        setChangedFiles(
+          items.map((it) => `${it.status === "A" ? "??" : it.status.padEnd(2, " ")} ${it.path}`)
+        );
+        let added = 0;
+        let deleted = 0;
+        for (const it of items) {
+          added += it.added || 0;
+          deleted += it.deleted || 0;
+        }
+        setNumStat({ added, deleted });
+      })
+      .catch(() => {
+        setFileNumStats([]);
+        setChangedFiles([]);
+        setNumStat({ added: 0, deleted: 0 });
+      });
+    if (includeDiffStat) {
+      invoke<string>("git_diff_summary", { cwd })
+        .then(setDiffStat)
+        .catch(() => setDiffStat(""));
+    }
     invoke<{ name: string; path: string; is_dir: boolean }[]>("list_dir", { path: cwd })
       .then((list) => setCwdFiles(Array.isArray(list) ? list : []))
       .catch(() => setCwdFiles([]));
@@ -810,8 +909,13 @@ export default function App() {
 
   useEffect(() => {
     if (!activeSession) return;
-    refreshGitInfo(activeSession.cwd);
-  }, [activeSession?.id, activeSession?.cwd, activeSession?.status, refreshGitInfo]);
+    // Defer slightly so Frame-1 boot never competes with git/fs subprocesses
+    const delay = bootDoneRef.current ? 40 : 180;
+    const t = window.setTimeout(() => {
+      refreshGitInfo(activeSession.cwd, inspectorOpen);
+    }, delay);
+    return () => window.clearTimeout(t);
+  }, [activeSession?.id, activeSession?.cwd, activeSession?.status, inspectorOpen, refreshGitInfo]);
 
   const dispatchPrompt = useCallback(
     async (sessionId: string, promptText: string, attachList: string[]) => {
@@ -930,21 +1034,40 @@ export default function App() {
 
   useEffect(() => {
     let unlisten: (() => void) | null = null;
-    listen<AgentStreamEvent>("handoff-event", (ev) => {
-      const p = ev.payload;
-      setSessions((prev) => {
-        let nextPrompt: { sid: string; text: string; attachments: string[] } | null = null;
-        const updated = prev.map((s) => {
-          if (s.id !== p.session_id) return s;
+
+    const applyBatchToSessions = (prev: AgentSession[], batch: AgentStreamEvent[]) => {
+      let nextPrompt: { sid: string; text: string; attachments: string[] } | null = null;
+      const bySession = new Map<string, AgentStreamEvent[]>();
+      for (const ev of batch) {
+        let arr = bySession.get(ev.session_id);
+        if (!arr) {
+          arr = [];
+          bySession.set(ev.session_id, arr);
+        }
+        arr.push(ev);
+      }
+
+      const updated = prev.map((origS) => {
+        const events = bySession.get(origS.id);
+        if (!events || events.length === 0) return origS;
+        let s = origS;
+        let msgs: AgentSession["messages"] | null = null;
+        const ensureMsgs = () => {
+          if (!msgs) msgs = [...s.messages];
+          return msgs;
+        };
+
+        for (const p of events) {
           if (p.kind === "mode") {
-            return {
+            s = {
               ...s,
               runtimeMode: p.runtime_mode ?? (p.content.toLowerCase().includes("acp") ? "acp" : "oneshot"),
               runtimeNote: p.runtime_note ?? undefined,
             };
+            continue;
           }
           if (p.kind === "session" && p.provider_session_id) {
-            return {
+            s = {
               ...s,
               providerSessionId: p.provider_session_id,
               providerSessionIds: {
@@ -952,6 +1075,7 @@ export default function App() {
                 [s.provider]: p.provider_session_id,
               },
             };
+            continue;
           }
           if (p.kind === "meta") {
             try {
@@ -963,7 +1087,7 @@ export default function App() {
             } catch {
               /* ignore */
             }
-            return s;
+            continue;
           }
           if (p.kind === "cancelled") {
             const steered = pendingSteerRef.current[s.id];
@@ -971,8 +1095,8 @@ export default function App() {
               delete pendingSteerRef.current[s.id];
               nextPrompt = { sid: s.id, text: steered.text, attachments: steered.attachments };
             }
-            const msgs = [...s.messages];
-            const last = msgs[msgs.length - 1];
+            const mArr = ensureMsgs();
+            const last = mArr[mArr.length - 1];
             if (last && last.role === "assistant") {
               const finalTools = (last.tools ?? []).map((t) =>
                 t.status === "running" ? { ...t, status: "error" as const } : t
@@ -982,7 +1106,7 @@ export default function App() {
                   ? { ...b, tool: { ...b.tool, status: "error" as const } }
                   : b
               );
-              msgs[msgs.length - 1] = {
+              mArr[mArr.length - 1] = {
                 ...last,
                 cancelled: true,
                 tools: finalTools,
@@ -993,19 +1117,19 @@ export default function App() {
                   (last.startedAt ? Date.now() - last.startedAt : undefined),
               };
             }
-            return {
+            s = {
               ...s,
               status: "idle" as const,
-              messages: msgs,
+              messages: mArr,
               lastDurationMs: p.duration_ms ?? s.lastDurationMs,
             };
+            continue;
           }
           if (p.kind === "done") {
-            const msgs = [...s.messages];
-            const last = msgs[msgs.length - 1];
+            const mArr = ensureMsgs();
+            const last = mArr[mArr.length - 1];
             const hadError = Boolean(last?.error || last?.authError || last?.quotaError);
             const nextQueue = [...s.queue];
-            // Pause queue automatically on error/auth/quota so remaining prompts aren't burned
             if (!hadError && nextQueue.length > 0) {
               const head = nextQueue.shift()!;
               nextPrompt = { sid: s.id, text: head.text, attachments: head.attachments };
@@ -1020,7 +1144,7 @@ export default function App() {
                   ? { ...b, tool: { ...b.tool, status: settle } }
                   : b
               );
-              msgs[msgs.length - 1] = {
+              mArr[mArr.length - 1] = {
                 ...last,
                 tools: finalTools,
                 blocks: finalBlocks,
@@ -1063,13 +1187,14 @@ export default function App() {
                 }
               }
             }
-            return {
+            s = {
               ...s,
               status: hadError ? ("error" as const) : ("idle" as const),
-              messages: msgs,
+              messages: mArr,
               queue: nextQueue,
               lastDurationMs: p.duration_ms ?? s.lastDurationMs,
             };
+            continue;
           }
           if (p.kind === "usage") {
             const rawIn = p.input_tokens ?? 0;
@@ -1078,7 +1203,6 @@ export default function App() {
             const rawThink = p.thinking_tokens ?? 0;
             const isCum = Boolean(p.usage_is_cumulative);
 
-            // Cumulative providers (e.g. Codex) report thread totals: compute per-turn delta for the message
             const msgIn = isCum ? Math.max(0, rawIn - s.inputTokens) : rawIn;
             const msgOut = isCum ? Math.max(0, rawOut - s.outputTokens) : rawOut;
             const msgCached = isCum
@@ -1088,10 +1212,10 @@ export default function App() {
               ? Math.max(0, rawThink - (s.thinkingTokens ?? 0))
               : rawThink;
 
-            const msgs = [...s.messages];
-            const last = msgs[msgs.length - 1];
+            const mArr = ensureMsgs();
+            const last = mArr[mArr.length - 1];
             if (last && last.role === "assistant") {
-              msgs[msgs.length - 1] = {
+              mArr[mArr.length - 1] = {
                 ...last,
                 inputTokens: (last.inputTokens ?? 0) + msgIn,
                 outputTokens: (last.outputTokens ?? 0) + msgOut,
@@ -1099,18 +1223,20 @@ export default function App() {
                 thinkingTokens: (last.thinkingTokens ?? 0) + msgThink,
               };
             }
-            return {
+            s = {
               ...s,
-              messages: msgs,
+              messages: mArr,
               inputTokens: isCum ? rawIn : s.inputTokens + rawIn,
               outputTokens: isCum ? rawOut : s.outputTokens + rawOut,
               cachedTokens: isCum ? rawCached : (s.cachedTokens ?? 0) + rawCached,
               thinkingTokens: isCum ? rawThink : (s.thinkingTokens ?? 0) + rawThink,
             };
+            continue;
           }
-          const msgs = [...s.messages];
-          const last = msgs[msgs.length - 1];
-          if (!last || last.role !== "assistant") return s;
+
+          const mArr = ensureMsgs();
+          const last = mArr[mArr.length - 1];
+          if (!last || last.role !== "assistant") continue;
           if (p.kind === "text") {
             const blocks = [...(last.blocks ?? [])];
             const tail = blocks[blocks.length - 1];
@@ -1119,7 +1245,7 @@ export default function App() {
             } else {
               blocks.push({ type: "text", text: p.content });
             }
-            msgs[msgs.length - 1] = { ...last, text: last.text + p.content, blocks };
+            mArr[mArr.length - 1] = { ...last, text: last.text + p.content, blocks };
           } else if (p.kind === "thought") {
             const blocks = [...(last.blocks ?? [])];
             const tail = blocks[blocks.length - 1];
@@ -1128,7 +1254,7 @@ export default function App() {
             } else {
               blocks.push({ type: "thought", text: p.content });
             }
-            msgs[msgs.length - 1] = {
+            mArr[mArr.length - 1] = {
               ...last,
               thoughts: [...(last.thoughts ?? []), p.content],
               blocks,
@@ -1143,7 +1269,7 @@ export default function App() {
               subagentRole: p.subagent_role ?? undefined,
             };
             const blocks = [...(last.blocks ?? []), { type: "tool" as const, tool: newTool }];
-            msgs[msgs.length - 1] = {
+            mArr[mArr.length - 1] = {
               ...last,
               tools: [...(last.tools ?? []), newTool],
               blocks,
@@ -1186,111 +1312,167 @@ export default function App() {
                   blocks[bIdx] = { type: "tool", tool: updatedTool };
                 }
               }
-              msgs[msgs.length - 1] = { ...last, tools, blocks };
+              mArr[mArr.length - 1] = { ...last, tools, blocks };
             }
           } else if (p.kind === "auth_error") {
             const clean = formatReadableError(p.content);
-            if (clean && last.text.includes(clean)) return s;
-            msgs[msgs.length - 1] = {
-              ...last,
-              text: last.text ? `${last.text}\n\n${clean}` : clean,
-              error: true,
-              authError: true,
-            };
+            if (clean && !last.text.includes(clean)) {
+              mArr[mArr.length - 1] = {
+                ...last,
+                text: last.text ? `${last.text}\n\n${clean}` : clean,
+                error: true,
+                authError: true,
+              };
+            }
           } else if (p.kind === "quota_error") {
             const clean = formatReadableError(p.content);
-            if (clean && last.text.includes(clean)) return s;
-            msgs[msgs.length - 1] = {
-              ...last,
-              text: last.text ? `${last.text}\n\n${clean}` : clean,
-              error: true,
-              quotaError: true,
-            };
+            if (clean && !last.text.includes(clean)) {
+              mArr[mArr.length - 1] = {
+                ...last,
+                text: last.text ? `${last.text}\n\n${clean}` : clean,
+                error: true,
+                quotaError: true,
+              };
+            }
           } else if (p.kind === "error") {
             const clean = formatReadableError(p.content);
-            if (clean && last.text.includes(clean)) return s;
-            msgs[msgs.length - 1] = {
-              ...last,
-              text: last.text ? `${last.text}\n${clean}` : clean,
-              error: true,
-            };
+            if (clean && !last.text.includes(clean)) {
+              mArr[mArr.length - 1] = {
+                ...last,
+                text: last.text ? `${last.text}\n${clean}` : clean,
+                error: true,
+              };
+            }
           }
-          return { ...s, messages: msgs };
-        });
-        if (nextPrompt) {
-          const np: { sid: string; text: string; attachments: string[] } = nextPrompt;
-          window.setTimeout(() => dispatchRef.current(np.sid, np.text, np.attachments), 80);
+          s = { ...s, messages: mArr };
         }
-        return updated;
+        return s;
       });
+
+      if (nextPrompt) {
+        const np: { sid: string; text: string; attachments: string[] } = nextPrompt;
+        window.setTimeout(() => dispatchRef.current(np.sid, np.text, np.attachments), 80);
+      }
+      return updated;
+    };
+
+    const flushPending = () => {
+      streamRafRef.current = null;
+      const batch = pendingStreamEventsRef.current;
+      if (batch.length === 0) return;
+      pendingStreamEventsRef.current = [];
+      setSessions((prev) => applyBatchToSessions(prev, batch));
+    };
+
+    listen<AgentStreamEvent>("handoff-event", (ev) => {
+      const p = ev.payload;
+      const isStreamChunk =
+        p.kind === "text" ||
+        p.kind === "thought" ||
+        p.kind === "tool" ||
+        p.kind === "tool_update";
+      if (isStreamChunk) {
+        pendingStreamEventsRef.current.push(p);
+        if (streamRafRef.current === null) {
+          streamRafRef.current = window.requestAnimationFrame(flushPending);
+        }
+      } else {
+        // Flush queued chunks synchronously first to guarantee strict event ordering
+        if (streamRafRef.current !== null) {
+          window.cancelAnimationFrame(streamRafRef.current);
+          streamRafRef.current = null;
+        }
+        const batch = pendingStreamEventsRef.current;
+        pendingStreamEventsRef.current = [];
+        batch.push(p);
+        setSessions((prev) => applyBatchToSessions(prev, batch));
+      }
     }).then((fn) => {
       unlisten = fn;
     });
+
     return () => {
+      if (streamRafRef.current !== null) {
+        window.cancelAnimationFrame(streamRafRef.current);
+        streamRafRef.current = null;
+      }
       if (unlisten) unlisten();
     };
   }, []);
 
   useEffect(() => {
-    invoke<{ id: string; label: string; default_model: string }[]>("load_byok_providers")
-      .then((list) => setByokProviders(Array.isArray(list) ? list : []))
-      .catch(() => {});
+    const delay = bootDoneRef.current ? 0 : 450;
+    const t = window.setTimeout(() => {
+      invoke<{ id: string; label: string; default_model: string }[]>("load_byok_providers")
+        .then((list) => setByokProviders(Array.isArray(list) ? list : []))
+        .catch(() => {});
+    }, delay);
+    return () => window.clearTimeout(t);
   }, [overlay]);
 
   useEffect(() => {
-    invoke<{
-      mcp_servers?: { name?: string; id?: string; source?: string }[];
-      plugins?: { name?: string; id?: string; source?: string }[];
-      skills?: { name: string; description: string }[];
-    }>("scan_extensions", {
-      workspaceCwd: activeSession?.cwd ?? cfg.workspaces[0] ?? null,
-    })
-      .then((snap) => {
-        const uniqSkills: { name: string; description: string }[] = [];
-        const seenSkill = new Set<string>();
-        if (Array.isArray(snap?.skills)) {
-          for (const sk of snap.skills) {
-            const key = (sk.name || "").trim().toLowerCase();
-            if (!key || seenSkill.has(key)) continue;
-            seenSkill.add(key);
-            uniqSkills.push({ name: sk.name, description: sk.description });
-          }
-        }
-        setDiscoveredSkills(uniqSkills);
-
-        const uniqMcp: { name: string; source?: string }[] = [];
-        const seenMcp = new Set<string>();
-        if (Array.isArray(snap?.mcp_servers)) {
-          for (const m of snap.mcp_servers) {
-            const name = (m.name || m.id || "server").trim();
-            const key = name.toLowerCase();
-            if (seenMcp.has(key)) continue;
-            seenMcp.add(key);
-            uniqMcp.push({ name, source: m.source });
-          }
-        }
-        setExtMcp(uniqMcp);
-
-        const uniqPlug: { name: string; source?: string }[] = [];
-        const seenPlug = new Set<string>();
-        if (Array.isArray(snap?.plugins)) {
-          for (const p of snap.plugins) {
-            const name = (p.name || p.id || "plugin").trim();
-            const key = name.toLowerCase();
-            if (seenPlug.has(key)) continue;
-            seenPlug.add(key);
-            uniqPlug.push({ name, source: p.source });
-          }
-        }
-        setExtPlugins(uniqPlug);
-
-        setExtCounts({
-          mcp: uniqMcp.length,
-          plugins: uniqPlug.length,
-          skills: uniqSkills.length,
-        });
+    const wsCwd = activeSession?.cwd ?? cfg.workspaces[0] ?? null;
+    if (!wsCwd && !bootDoneRef.current) return;
+    const norm = (wsCwd ?? "").trim().toLowerCase();
+    if (lastScannedExtCwdRef.current === norm) return;
+    const delay = bootDoneRef.current ? 150 : 850;
+    const t = window.setTimeout(() => {
+      lastScannedExtCwdRef.current = norm;
+      invoke<{
+        mcp_servers?: { name?: string; id?: string; source?: string }[];
+        plugins?: { name?: string; id?: string; source?: string }[];
+        skills?: { name: string; description: string }[];
+      }>("scan_extensions", {
+        workspaceCwd: wsCwd,
       })
-      .catch(() => {});
+        .then((snap) => {
+          const uniqSkills: { name: string; description: string }[] = [];
+          const seenSkill = new Set<string>();
+          if (Array.isArray(snap?.skills)) {
+            for (const sk of snap.skills) {
+              const key = (sk.name || "").trim().toLowerCase();
+              if (!key || seenSkill.has(key)) continue;
+              seenSkill.add(key);
+              uniqSkills.push({ name: sk.name, description: sk.description });
+            }
+          }
+          setDiscoveredSkills(uniqSkills);
+
+          const uniqMcp: { name: string; source?: string }[] = [];
+          const seenMcp = new Set<string>();
+          if (Array.isArray(snap?.mcp_servers)) {
+            for (const m of snap.mcp_servers) {
+              const name = (m.name || m.id || "server").trim();
+              const key = name.toLowerCase();
+              if (seenMcp.has(key)) continue;
+              seenMcp.add(key);
+              uniqMcp.push({ name, source: m.source });
+            }
+          }
+          setExtMcp(uniqMcp);
+
+          const uniqPlug: { name: string; source?: string }[] = [];
+          const seenPlug = new Set<string>();
+          if (Array.isArray(snap?.plugins)) {
+            for (const p of snap.plugins) {
+              const name = (p.name || p.id || "plugin").trim();
+              const key = name.toLowerCase();
+              if (seenPlug.has(key)) continue;
+              seenPlug.add(key);
+              uniqPlug.push({ name, source: p.source });
+            }
+          }
+          setExtPlugins(uniqPlug);
+
+          setExtCounts({
+            mcp: uniqMcp.length,
+            plugins: uniqPlug.length,
+            skills: uniqSkills.length,
+          });
+        })
+        .catch(() => {});
+    }, delay);
+    return () => window.clearTimeout(t);
   }, [activeSession?.cwd, cfg.workspaces]);
 
   useEffect(() => {
@@ -1299,6 +1481,24 @@ export default function App() {
     el.style.height = "auto";
     el.style.height = `${Math.min(el.scrollHeight, 240)}px`;
   }, [draft, activeId]);
+
+  useEffect(() => {
+    if (!tabCtxMenu) return;
+    const onDown = (e: MouseEvent) => {
+      if (tabCtxMenuRef.current && !tabCtxMenuRef.current.contains(e.target as Node)) {
+        setTabCtxMenu(null);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setTabCtxMenu(null);
+    };
+    window.addEventListener("mousedown", onDown);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("mousedown", onDown);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [tabCtxMenu]);
 
   useEffect(() => {
     if (!quotaPopoverOpen) return;
@@ -1359,6 +1559,7 @@ export default function App() {
   const lastMsgThoughtCount = lastMsg?.thoughts?.length ?? 0;
 
   useEffect(() => {
+    setVisibleMsgLimit(60);
     isNearBottomRef.current = true;
     setIsNearBottom(true);
     window.requestAnimationFrame(() => {
@@ -1436,7 +1637,7 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    const t = window.setTimeout(refreshAgyQuota, 800);
+    const t = window.setTimeout(refreshAgyQuota, 1500);
     return () => window.clearTimeout(t);
   }, [refreshAgyQuota]);
 
@@ -1559,6 +1760,9 @@ export default function App() {
             return next;
           });
         }
+      } else if ((e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && e.key.toLowerCase() === "d") {
+        e.preventDefault();
+        setAppPrefs((p) => ({ ...p, wrapDiffs: !p.wrapDiffs }));
       } else if ((e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && e.key.toLowerCase() === "e") {
         e.preventDefault();
         setInspectorOpen((v) => !v);
@@ -1827,9 +2031,10 @@ export default function App() {
     <div
       className="relative flex h-full w-full flex-row overflow-hidden bg-zinc-950 text-zinc-100"
       onDragOver={(e) => {
-        if (Array.from(e.dataTransfer?.types ?? []).includes("Files")) {
+        const types = Array.from(e.dataTransfer?.types ?? []);
+        if (types.includes("Files") || types.includes("application/x-handoff-file")) {
           e.preventDefault();
-          if (!draggingFiles) setDraggingFiles(true);
+          if (types.includes("Files") && !draggingFiles) setDraggingFiles(true);
         }
       }}
       onDragLeave={(e) => {
@@ -1974,7 +2179,9 @@ export default function App() {
             return (
               <div
                 key={tid}
+                data-tab-id={tid}
                 role="tab"
+                title={`${tabSession.title}\n${getProviderMeta(tabSession.provider).label} · ${folderName}`}
                 draggable
                 onDragStart={() => setDragTabId(tid)}
                 onDragOver={(e) => {
@@ -1998,6 +2205,18 @@ export default function App() {
                   setDragTabId(null);
                 }}
                 onDragEnd={() => setDragTabId(null)}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  const z = getCurrentZoom() || 1;
+                  const vw = window.innerWidth / z;
+                  const vh = window.innerHeight / z;
+                  setTabCtxMenu({
+                    tid,
+                    x: Math.min(e.clientX / z, vw - 190),
+                    y: Math.min(e.clientY / z, vh - 170),
+                  });
+                }}
                 onAuxClick={(e) => {
                   if (e.button === 1) {
                     e.preventDefault();
@@ -2032,7 +2251,9 @@ export default function App() {
                 </span>
                 <span className="min-w-0 flex-1 truncate">{tabSession.title}</span>
                 {tabSession.status === "running" && (
-                  <Loader2 size={10} className="shrink-0 animate-spin text-accent-400" />
+                  <span className="inline-flex shrink-0 items-center gap-1 font-mono text-[9.5px] text-accent-400">
+                    <Loader2 size={9} className="animate-spin" />
+                  </span>
                 )}
                 {tabSession.status === "error" && (
                   <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-rose-400" />
@@ -2519,7 +2740,7 @@ export default function App() {
                       const body = activeSession.messages
                         .map((m) => `## ${m.role === "user" ? "User" : "Assistant"}\n\n${m.text}\n`)
                         .join("\n");
-                      navigator.clipboard.writeText(header + body).catch(() => {});
+                      copyText(header + body);
                       setMenuOpen(false);
                     }}
                     className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-zinc-200 hover:bg-zinc-800"
@@ -2528,7 +2749,7 @@ export default function App() {
                   </button>
                   <button
                     onClick={() => {
-                      navigator.clipboard.writeText(activeSession.cwd).catch(() => {});
+                      copyText(activeSession.cwd);
                       setMenuOpen(false);
                     }}
                     className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-zinc-200 hover:bg-zinc-800"
@@ -2647,7 +2868,18 @@ export default function App() {
                         : "max-w-[780px]"
                 }`}
               >
-                {activeSession.messages.map((m) =>
+                {activeSession.messages.length > visibleMsgLimit && (
+                  <div className="flex justify-center pb-2">
+                    <button
+                      type="button"
+                      onClick={() => setVisibleMsgLimit((n) => n + 60)}
+                      className="rounded-lg border border-zinc-800 bg-zinc-900/70 px-3 py-1.5 text-[11px] font-medium text-zinc-300 transition hover:bg-zinc-800 hover:text-zinc-100"
+                    >
+                      Load earlier messages ({activeSession.messages.length - visibleMsgLimit} hidden)
+                    </button>
+                  </div>
+                )}
+                {activeSession.messages.slice(-visibleMsgLimit).map((m) =>
                   m.role === "user" ? (
                     <div key={m.id} id={`msg-${m.id}`} className="group flex scroll-mt-6 flex-col items-end gap-1.5">
                       {m.attachments && m.attachments.length > 0 && (
@@ -2664,7 +2896,7 @@ export default function App() {
                         <button
                           type="button"
                           onClick={() => {
-                            navigator.clipboard.writeText(m.text).catch(() => {});
+                            copyText(m.text);
                             setCopiedUserMsgId(m.id);
                             window.setTimeout(
                               () => setCopiedUserMsgId((cur) => (cur === m.id ? null : cur)),
@@ -2718,6 +2950,9 @@ export default function App() {
                                   <summary className="inline-flex cursor-pointer list-none items-center gap-1 hover:text-zinc-300">
                                     <ChevronRight size={12} className="transition group-open:rotate-90" />
                                     <span>Thought</span>
+                                    <span className="font-mono text-[10px] text-zinc-600">
+                                      · {b.text.split("\n").length} lines
+                                    </span>
                                   </summary>
                                   <pre className="mt-1.5 whitespace-pre-wrap border-l border-zinc-800 pl-3 font-mono text-[11px] leading-5 text-zinc-400">
                                     {b.text}
@@ -2996,11 +3231,11 @@ export default function App() {
                         </div>
                       )}
                       {m.text && (
-                        <div className="flex items-center gap-1 pt-0.5">
+                        <div className="flex items-center gap-2 pt-0.5">
                           <button
                             type="button"
                             onClick={() => {
-                              navigator.clipboard.writeText(m.text);
+                              copyText(m.text);
                               setCopiedMsgId(m.id);
                               window.setTimeout(() => setCopiedMsgId((cur) => (cur === m.id ? null : cur)), 1400);
                             }}
@@ -3019,6 +3254,12 @@ export default function App() {
                               </>
                             )}
                           </button>
+                          <span className="font-mono text-[10px] text-zinc-600">
+                            {new Date(m.ts).toLocaleTimeString([], {
+                              hour: "2-digit",
+                              minute: "2-digit",
+                            })}
+                          </span>
                         </div>
                       )}
                     </div>
@@ -3225,7 +3466,17 @@ export default function App() {
                               setDismissedChangesKey(key);
                               setChangesExpanded(false);
                             }}
-                            className="whitespace-nowrap rounded-md bg-accent-600 px-2.5 py-0.5 text-[11px] font-semibold text-white hover:bg-accent-500"
+                            className="whitespace-nowrap rounded-md px-2 py-0.5 text-[11px] font-medium text-zinc-400 hover:bg-zinc-800 hover:text-rose-300"
+                          >
+                            Dismiss
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setDismissedChangesKey(key);
+                              setChangesExpanded(false);
+                            }}
+                            className="whitespace-nowrap rounded-md bg-zinc-100 px-2.5 py-0.5 text-[11px] font-semibold text-zinc-950 hover:opacity-90"
                           >
                             Accept all
                           </button>
@@ -3777,67 +4028,72 @@ export default function App() {
 
       {/* Toggleable Embedded PTY Terminal Drawer (Ctrl+`) */}
       {terminalOpen && activeSession && (
-        <TerminalPanel
-          cwd={activeSession.cwd}
-          fontFamily={appPrefs.codeFont}
-          pendingCommand={pendingTermCmd}
-          onPendingConsumed={() => setPendingTermCmd(null)}
-          onOpenFile={(path) => setEditingFile(path)}
-          onClose={() => setTerminalOpen(false)}
-        />
+        <Suspense fallback={null}>
+          <TerminalPanel
+            cwd={activeSession.cwd}
+            fontFamily={appPrefs.codeFont}
+            pendingCommand={pendingTermCmd}
+            onPendingConsumed={() => setPendingTermCmd(null)}
+            onOpenFile={(path) => setEditingFile(path)}
+            onClose={() => setTerminalOpen(false)}
+          />
+        </Suspense>
       )}
 
       {/* Unified Full-Height Settings Hub (all pages stay inside Settings shell) */}
       {overlay === "settings" && (
-        <SettingsView
-          cfg={cfg}
-          onSaveConfig={persistConfig}
-          theme={theme}
-          onThemeChange={setTheme}
-          accent={accent}
-          onAccentChange={setAccent}
-          zoom={zoom}
-          sendKey={sendKey}
-          onSendKeyChange={setSendKey}
-          queueBehavior={queueBehavior}
-          onQueueBehaviorChange={setQueueBehavior}
-          sidebarMode={sidebarMode}
-          onSidebarModeChange={setSidebarMode}
-          prefs={appPrefs}
-          onPrefsChange={setAppPrefs}
-          sessions={sessions}
-          agents={agents}
-          agyQuota={agyQuota}
-          onRefreshQuota={refreshAgyQuota}
-          onRedetect={redetect}
-          workspaceCwd={activeSession?.cwd ?? cfg.workspaces[0] ?? "E:\\Projects"}
-          onOpenFile={(path) => setEditingFile(path)}
-          onUsePrompt={(t) => {
-            setDraft(t);
-            setOverlay("none");
-          }}
-          initialTab={settingsInitialTab}
-          onClearSessions={() => {
-            invoke("db_clear_sessions").catch(() => {});
-            try {
-              localStorage.removeItem(SESSIONS_KEY);
-            } catch {
-              /* ignore */
-            }
-            const fresh = makeSession(
-              (cfg.default_provider as ProviderId) || "agy",
-              cfg.workspaces[0] ?? "E:\\Projects",
-              agents,
-              cfg.accounts.find((a) => a.provider === cfg.default_provider)?.id ?? null,
-              (cfg.default_effort as EffortLevel) || "medium",
-              (cfg.default_permission as PermissionMode) || "ask"
-            );
-            setSessions([fresh]);
-            setActiveId(fresh.id);
-          }}
-          onClose={() => setOverlay("none")}
-          notify={notify}
-        />
+        <Suspense fallback={<div className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/95 text-xs text-zinc-400">Loading settings…</div>}>
+          <SettingsView
+            cfg={cfg}
+            onSaveConfig={persistConfig}
+            theme={theme}
+            onThemeChange={setTheme}
+            accent={accent}
+            onAccentChange={setAccent}
+            zoom={zoom}
+            sendKey={sendKey}
+            onSendKeyChange={setSendKey}
+            queueBehavior={queueBehavior}
+            onQueueBehaviorChange={setQueueBehavior}
+            sidebarMode={sidebarMode}
+            onSidebarModeChange={setSidebarMode}
+            prefs={appPrefs}
+            onPrefsChange={setAppPrefs}
+            sessions={sessions}
+            agents={agents}
+            agyQuota={agyQuota}
+            onRefreshQuota={refreshAgyQuota}
+            onRedetect={redetect}
+            workspaceCwd={activeSession?.cwd ?? cfg.workspaces[0] ?? "E:\\Projects"}
+            onOpenFile={(path) => setEditingFile(path)}
+            onUsePrompt={(t) => {
+              setDraft(t);
+              setOverlay("none");
+            }}
+            initialTab={settingsInitialTab}
+            onClearSessions={() => {
+              invoke("db_clear_sessions").catch(() => {});
+              lastSavedSessionsRef.current.clear();
+              try {
+                localStorage.removeItem(SESSIONS_KEY);
+              } catch {
+                /* ignore */
+              }
+              const fresh = makeSession(
+                (cfg.default_provider as ProviderId) || "agy",
+                cfg.workspaces[0] ?? "E:\\Projects",
+                agents,
+                cfg.accounts.find((a) => a.provider === cfg.default_provider)?.id ?? null,
+                (cfg.default_effort as EffortLevel) || "medium",
+                (cfg.default_permission as PermissionMode) || "ask"
+              );
+              setSessions([fresh]);
+              setActiveId(fresh.id);
+            }}
+            onClose={() => setOverlay("none")}
+            notify={notify}
+          />
+        </Suspense>
       )}
 
       {/* Slim Bottom StatusBar */}
@@ -3854,7 +4110,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => {
-                  navigator.clipboard.writeText(activeSession.cwd).catch(() => {});
+                  copyText(activeSession.cwd);
                   setCopiedCwd(true);
                   window.setTimeout(() => setCopiedCwd(false), 1400);
                 }}
@@ -3919,65 +4175,169 @@ export default function App() {
       </footer>
 
       {paletteOpen && (
-        <CommandPalette
-          sessions={sessions}
-          onSelectSession={(id) => {
-            setActiveId(id);
-            setOverlay("none");
-          }}
-          onAction={(action) => {
-            if (action === "new-session") {
-              spawnSession(activeSession?.provider ?? "claude");
-            } else if (action === "terminal") {
-              setTerminalOpen((v) => !v);
-            } else if (action === "extensions") {
-              setSettingsInitialTab("extensions");
-              setOverlay("settings");
-            } else if (action === "accounts") {
-              setSettingsInitialTab("providers");
-              setOverlay("settings");
-            } else if (action === "settings") {
-              setSettingsInitialTab("general");
-              setOverlay("settings");
-            } else if (action === "worktree") {
-              isolateInWorktree();
-            }
-          }}
-          onClose={() => setPaletteOpen(false)}
-        />
+        <Suspense fallback={null}>
+          <CommandPalette
+            sessions={sessions}
+            onSelectSession={(id) => {
+              setActiveId(id);
+              setOverlay("none");
+            }}
+            onAction={(action) => {
+              if (action === "new-session") {
+                spawnSession(activeSession?.provider ?? "claude");
+              } else if (action === "terminal") {
+                setTerminalOpen((v) => !v);
+              } else if (action === "extensions") {
+                setSettingsInitialTab("extensions");
+                setOverlay("settings");
+              } else if (action === "accounts") {
+                setSettingsInitialTab("providers");
+                setOverlay("settings");
+              } else if (action === "settings") {
+                setSettingsInitialTab("general");
+                setOverlay("settings");
+              } else if (action === "worktree") {
+                isolateInWorktree();
+              }
+            }}
+            onClose={() => setPaletteOpen(false)}
+          />
+        </Suspense>
       )}
 
       {manageModelsOpen && (
-        <ManageModelsModal
-          agents={agents}
-          hiddenModels={hiddenModels}
-          hiddenProviders={hiddenProviders}
-          onToggleModel={(k) =>
-            setHiddenModels((prev) =>
-              prev.includes(k) ? prev.filter((x) => x !== k) : [...prev, k]
-            )
-          }
-          onToggleProvider={(g) =>
-            setHiddenProviders((prev) =>
-              prev.includes(g) ? prev.filter((x) => x !== g) : [...prev, g]
-            )
-          }
-          onReset={() => {
-            setHiddenModels([]);
-            setHiddenProviders([]);
-            notify("All models visible");
-          }}
-          onClose={() => setManageModelsOpen(false)}
-        />
+        <Suspense fallback={null}>
+          <ManageModelsModal
+            agents={agents}
+            hiddenModels={hiddenModels}
+            hiddenProviders={hiddenProviders}
+            onToggleModel={(k) =>
+              setHiddenModels((prev) =>
+                prev.includes(k) ? prev.filter((x) => x !== k) : [...prev, k]
+              )
+            }
+            onToggleProvider={(g) =>
+              setHiddenProviders((prev) =>
+                prev.includes(g) ? prev.filter((x) => x !== g) : [...prev, g]
+              )
+            }
+            onReset={() => {
+              setHiddenModels([]);
+              setHiddenProviders([]);
+              notify("All models visible");
+            }}
+            onClose={() => setManageModelsOpen(false)}
+          />
+        </Suspense>
       )}
 
       {editingFile && (
-        <FileEditorModal
-          filePath={editingFile}
-          onClose={() => setEditingFile(null)}
-          notify={notify}
-        />
+        <Suspense fallback={null}>
+          <FileEditorModal
+            filePath={editingFile}
+            onClose={() => setEditingFile(null)}
+            notify={notify}
+          />
+        </Suspense>
       )}
+
+      {tabCtxMenu && (() => {
+        const target = sessions.find((s) => s.id === tabCtxMenu.tid);
+        if (!target) return null;
+        return (
+          <div
+            ref={tabCtxMenuRef}
+            style={{ left: tabCtxMenu.x, top: tabCtxMenu.y }}
+            className="fixed z-[120] w-48 rounded-xl border border-zinc-700 bg-zinc-900 p-1 text-[11.5px] shadow-2xl"
+          >
+            <button
+              type="button"
+              onClick={() => {
+                const tid = tabCtxMenu.tid;
+                setTabCtxMenu(null);
+                setOpenTabIds((prev) => {
+                  const idx = prev.indexOf(tid);
+                  const next = prev.filter((id) => id !== tid);
+                  try {
+                    localStorage.setItem("ho_open_tabs_v1", JSON.stringify(next));
+                  } catch {
+                    /* ignore */
+                  }
+                  if (tid === activeId && next.length > 0) {
+                    setActiveId(next[Math.min(idx, next.length - 1)]);
+                  }
+                  return next;
+                });
+              }}
+              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-zinc-200 hover:bg-zinc-800"
+            >
+              Close tab
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const tid = tabCtxMenu.tid;
+                setTabCtxMenu(null);
+                setOpenTabIds([tid]);
+                setActiveId(tid);
+                try {
+                  localStorage.setItem("ho_open_tabs_v1", JSON.stringify([tid]));
+                } catch {
+                  /* ignore */
+                }
+              }}
+              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-zinc-200 hover:bg-zinc-800"
+            >
+              Close other tabs
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const tid = tabCtxMenu.tid;
+                setTabCtxMenu(null);
+                setOpenTabIds((prev) => {
+                  const idx = prev.indexOf(tid);
+                  const next = idx >= 0 ? prev.slice(0, idx + 1) : prev;
+                  try {
+                    localStorage.setItem("ho_open_tabs_v1", JSON.stringify(next));
+                  } catch {
+                    /* ignore */
+                  }
+                  if (activeId && !next.includes(activeId)) setActiveId(tid);
+                  return next;
+                });
+              }}
+              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-zinc-200 hover:bg-zinc-800"
+            >
+              Close tabs to the right
+            </button>
+            <div className="my-1 border-t border-zinc-800" />
+            <button
+              type="button"
+              onClick={() => {
+                const tid = tabCtxMenu.tid;
+                setTabCtxMenu(null);
+                setSessions((prev) =>
+                  prev.map((x) => (x.id === tid ? { ...x, pinned: !x.pinned } : x))
+                );
+              }}
+              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-zinc-200 hover:bg-zinc-800"
+            >
+              {target.pinned ? "Unpin session" : "Pin session"}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setTabCtxMenu(null);
+                copyText(target.title);
+              }}
+              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-zinc-200 hover:bg-zinc-800"
+            >
+              Copy title
+            </button>
+          </div>
+        );
+      })()}
 
       <TooltipHost />
       </div>

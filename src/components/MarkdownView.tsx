@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from "react";
 import { Check, Copy } from "lucide-react";
+import { copyText } from "../clipboard";
 
 interface Props {
   text: string;
@@ -139,7 +140,7 @@ function highlightLine(line: string, lineIdx: number, lang: string): React.React
 const CodeBlock: React.FC<{ lang: string; code: string }> = ({ lang, code }) => {
   const [copied, setCopied] = useState(false);
   const handleCopy = () => {
-    navigator.clipboard.writeText(code);
+    copyText(code);
     setCopied(true);
     window.setTimeout(() => setCopied(false), 1400);
   };
@@ -209,7 +210,7 @@ function isListItem(line: string): boolean {
   return /^\s*(?:[-*]|\d+\.)\s+/.test(line);
 }
 
-export const MarkdownView: React.FC<Props> = ({ text }) => {
+export const MarkdownView: React.FC<Props> = React.memo(({ text }) => {
   const blocks = useMemo(() => {
     const out: React.ReactNode[] = [];
     const lines = text.replace(/\r\n/g, "\n").split("\n");
@@ -455,4 +456,4 @@ export const MarkdownView: React.FC<Props> = ({ text }) => {
   }, [text]);
 
   return <div className="space-y-0.5 break-words">{blocks}</div>;
-};
+});

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { Suspense, lazy, useEffect, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import {
   ArrowLeft,
@@ -24,9 +24,21 @@ import {
   X,
 } from "lucide-react";
 import { CustomSelect } from "./CustomSelect";
-import { AccountsView } from "./AccountsView";
-import { ExtensionsView } from "./ExtensionsView";
-import { UsageView, type AgyQuotaItem } from "./UsageView";
+import type { AgyQuotaItem } from "./UsageView";
+
+const AccountsView = lazy(() =>
+  import("./AccountsView").then((m) => ({ default: m.AccountsView }))
+);
+const ExtensionsView = lazy(() =>
+  import("./ExtensionsView").then((m) => ({ default: m.ExtensionsView }))
+);
+const UsageView = lazy(() =>
+  import("./UsageView").then((m) => ({ default: m.UsageView }))
+);
+
+const TabFallback = () => (
+  <div className="flex h-40 items-center justify-center text-xs text-zinc-500">Loading…</div>
+);
 import logoUrl from "../assets/logo.png";
 import { applyZoom } from "../zoom";
 import { getShortcuts } from "../shortcuts";
@@ -257,33 +269,39 @@ export const SettingsView: React.FC<Props> = ({
       <div className="min-w-0 flex-1 overflow-y-auto p-6 sm:p-8">
         <div className="mx-auto w-full max-w-4xl space-y-6">
           {tab === "providers" && (
-            <AccountsView
-              embedded
-              agents={agents}
-              cfg={cfg}
-              onSaveConfig={onSaveConfig}
-              onRedetect={onRedetect}
-              onClose={onClose}
-              notify={notify}
-            />
+            <Suspense fallback={<TabFallback />}>
+              <AccountsView
+                embedded
+                agents={agents}
+                cfg={cfg}
+                onSaveConfig={onSaveConfig}
+                onRedetect={onRedetect}
+                onClose={onClose}
+                notify={notify}
+              />
+            </Suspense>
           )}
 
           {tab === "extensions" && (
-            <ExtensionsView
-              embedded
-              workspaceCwd={workspaceCwd}
-              onOpenFile={onOpenFile}
-              onClose={onClose}
-              notify={notify}
-            />
+            <Suspense fallback={<TabFallback />}>
+              <ExtensionsView
+                embedded
+                workspaceCwd={workspaceCwd}
+                onOpenFile={onOpenFile}
+                onClose={onClose}
+                notify={notify}
+              />
+            </Suspense>
           )}
 
           {tab === "usage" && (
-            <UsageView
-              sessions={sessions}
-              agyQuota={agyQuota}
-              onRefreshQuota={onRefreshQuota}
-            />
+            <Suspense fallback={<TabFallback />}>
+              <UsageView
+                sessions={sessions}
+                agyQuota={agyQuota}
+                onRefreshQuota={onRefreshQuota}
+              />
+            </Suspense>
           )}
 
           {tab === "general" && (

@@ -6,6 +6,7 @@ import { FitAddon } from "@xterm/addon-fit";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import "@xterm/xterm/css/xterm.css";
 import { Eraser, Plus, Terminal as TerminalIcon, X } from "lucide-react";
+import { copyText } from "../clipboard";
 
 interface TabItem {
   id: string;
@@ -71,7 +72,14 @@ export const TerminalPanel: React.FC<Props> = ({
 }) => {
   const [tabs, setTabs] = useState<TabItem[]>([]);
   const [activeTabId, setActiveTabId] = useState<string | null>(null);
-  const [panelHeight, setPanelHeight] = useState(240);
+  const [panelHeight, setPanelHeight] = useState<number>(() => {
+    try {
+      const n = parseInt(localStorage.getItem("ho_terminal_h_v1") || "240", 10);
+      return Number.isFinite(n) ? Math.min(520, Math.max(140, n)) : 240;
+    } catch {
+      return 240;
+    }
+  });
   const hostRef = useRef<HTMLDivElement | null>(null);
   const termsRef = useRef<
     Map<string, { term: Terminal; fit: FitAddon; el: HTMLDivElement }>
@@ -111,7 +119,7 @@ export const TerminalPanel: React.FC<Props> = ({
       term.attachCustomKeyEventHandler((ev) => {
         if (ev.type !== "keydown") return true;
         if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "c" && term.hasSelection()) {
-          navigator.clipboard.writeText(term.getSelection()).catch(() => {});
+          copyText(term.getSelection());
           return false;
         }
         if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "v") {
@@ -334,11 +342,17 @@ export const TerminalPanel: React.FC<Props> = ({
     e.preventDefault();
     const startY = e.clientY;
     const startH = panelHeight;
+    let latest = startH;
     const onMove = (ev: MouseEvent) => {
-      const next = Math.min(520, Math.max(140, startH + (startY - ev.clientY)));
-      setPanelHeight(next);
+      latest = Math.min(520, Math.max(140, startH + (startY - ev.clientY)));
+      setPanelHeight(latest);
     };
     const onUp = () => {
+      try {
+        localStorage.setItem("ho_terminal_h_v1", String(latest));
+      } catch {
+        /* ignore */
+      }
       window.removeEventListener("mousemove", onMove);
       window.removeEventListener("mouseup", onUp);
     };

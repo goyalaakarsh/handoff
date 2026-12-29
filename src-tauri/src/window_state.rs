@@ -59,7 +59,8 @@ pub fn restore_and_track(app: &AppHandle) {
         return;
     };
 
-    let initial = load_state(app).unwrap_or_else(|| {
+    let saved = load_state(app);
+    let initial = saved.clone().unwrap_or_else(|| {
         let sz = win
             .outer_size()
             .unwrap_or(PhysicalSize::new(1240, 740));
@@ -75,7 +76,7 @@ pub fn restore_and_track(app: &AppHandle) {
         }
     });
 
-    if let Some(saved) = load_state(app) {
+    if let Some(saved) = saved {
         if saved.width >= 960 && saved.height >= 580 {
             let _ = win.set_size(PhysicalSize::new(saved.width, saved.height));
         }

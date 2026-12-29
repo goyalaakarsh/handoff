@@ -1,19 +1,58 @@
 use super::{read_file_text, silent_cmd};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::Path;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+const GIT_CACHE_TTL: Duration = Duration::from_millis(1200);
+
+static NUMSTAT_CACHE: OnceLock<Mutex<HashMap<String, (Instant, Vec<FileDiffStat>)>>> =
+    OnceLock::new();
+static STATUS_CACHE: OnceLock<Mutex<HashMap<String, (Instant, Vec<String>)>>> = OnceLock::new();
+
+fn invalidate_git_cache(cwd: &str) {
+    let key = cwd.trim().to_lowercase();
+    if let Some(m) = NUMSTAT_CACHE.get() {
+        if let Ok(mut g) = m.lock() {
+            g.remove(&key);
+        }
+    }
+    if let Some(m) = STATUS_CACHE.get() {
+        if let Ok(mut g) = m.lock() {
+            g.remove(&key);
+        }
+    }
+}
+
 pub fn git_changed_files(cwd: &str) -> Vec<String> {
+    let key = cwd.trim().to_lowercase();
+    if let Some(m) = STATUS_CACHE.get() {
+        if let Ok(g) = m.lock() {
+            if let Some((ts, cached)) = g.get(&key) {
+                if ts.elapsed() < GIT_CACHE_TTL {
+                    return cached.clone();
+                }
+            }
+        }
+    }
     let out = silent_cmd("git")
         .args(["status", "--porcelain"])
         .current_dir(cwd)
         .output();
-    match out {
+    let res = match out {
         Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout)
             .lines()
             .filter(|l| !l.trim().is_empty())
             .map(String::from)
             .collect(),
         _ => Vec::new(),
+    };
+    let map = STATUS_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(mut g) = map.lock() {
+        g.insert(key, (Instant::now(), res.clone()));
     }
+    res
 }
 
 pub fn git_diff_summary(cwd: &str) -> String {
@@ -43,6 +82,16 @@ pub struct FileDiffStat {
 
 pub fn git_file_numstat(cwd: &str) -> Vec<FileDiffStat> {
     use std::collections::BTreeMap;
+    let key = cwd.trim().to_lowercase();
+    if let Some(m) = NUMSTAT_CACHE.get() {
+        if let Ok(g) = m.lock() {
+            if let Some((ts, cached)) = g.get(&key) {
+                if ts.elapsed() < GIT_CACHE_TTL {
+                    return cached.clone();
+                }
+            }
+        }
+    }
     let mut map: BTreeMap<String, (u64, u64, String)> = BTreeMap::new();
 
     for line in git_changed_files(cwd) {
@@ -85,14 +134,20 @@ pub fn git_file_numstat(cwd: &str) -> Vec<FileDiffStat> {
         }
     }
 
-    map.into_iter()
+    let out: Vec<FileDiffStat> = map
+        .into_iter()
         .map(|(path, (added, deleted, status))| FileDiffStat {
             path,
             added,
             deleted,
             status,
         })
-        .collect()
+        .collect();
+    let cache = NUMSTAT_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(mut g) = cache.lock() {
+        g.insert(key, (Instant::now(), out.clone()));
+    }
+    out
 }
 
 pub fn git_numstat(cwd: &str) -> DiffNumStat {
@@ -174,6 +229,7 @@ pub fn git_full_diff(cwd: &str) -> String {
 }
 
 pub fn git_stage_file(cwd: &str, file_path: &str) -> Result<(), String> {
+    invalidate_git_cache(cwd);
     let out = silent_cmd("git")
         .args(["add", "--", file_path.trim()])
         .current_dir(cwd)
@@ -187,6 +243,7 @@ pub fn git_stage_file(cwd: &str, file_path: &str) -> Result<(), String> {
 }
 
 pub fn git_unstage_file(cwd: &str, file_path: &str) -> Result<(), String> {
+    invalidate_git_cache(cwd);
     let out = silent_cmd("git")
         .args(["reset", "HEAD", "--", file_path.trim()])
         .current_dir(cwd)
@@ -200,6 +257,7 @@ pub fn git_unstage_file(cwd: &str, file_path: &str) -> Result<(), String> {
 }
 
 pub fn git_discard_file(cwd: &str, file_path: &str) -> Result<(), String> {
+    invalidate_git_cache(cwd);
     let clean = file_path.trim();
     let full = Path::new(cwd).join(clean);
     let out = silent_cmd("git")
@@ -221,6 +279,7 @@ pub fn git_discard_file(cwd: &str, file_path: &str) -> Result<(), String> {
 }
 
 pub fn git_commit(cwd: &str, message: &str) -> Result<String, String> {
+    invalidate_git_cache(cwd);
     let msg = message.trim();
     if msg.is_empty() {
         return Err("Commit message cannot be empty.".into());

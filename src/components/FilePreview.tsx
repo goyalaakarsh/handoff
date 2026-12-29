@@ -12,6 +12,7 @@ import {
   Pencil,
   Save,
 } from "lucide-react";
+import { copyText } from "../clipboard";
 import { MarkdownView } from "./MarkdownView";
 
 export type FileKind = "image" | "font" | "pdf" | "audio" | "video" | "markdown" | "office" | "binary" | "code";
@@ -100,7 +101,26 @@ export const FilePreview: React.FC<Props> = ({ filePath, onSaved, onDirtyChange 
   const [copied, setCopied] = useState(false);
   const [fontFamily, setFontFamily] = useState<string | null>(null);
   const [fontSample, setFontSample] = useState("The quick brown fox jumps over the lazy dog 0123456789");
+  const [showAllLines, setShowAllLines] = useState(false);
   const gutterRef = useRef<HTMLDivElement>(null);
+
+  const lines = useMemo(() => text.split("\n"), [text]);
+  const PREVIEW_LINE_CAP = 400;
+  const visibleLines = useMemo(
+    () => (showAllLines || lines.length <= PREVIEW_LINE_CAP ? lines : lines.slice(0, PREVIEW_LINE_CAP)),
+    [lines, showAllLines]
+  );
+  const highlightedLines = useMemo(() => {
+    if (kind !== "code" || mode !== "preview") return null;
+    return visibleLines.map((ln, idx) => (
+      <div key={idx} className="flex hover:bg-zinc-900/45">
+        <span className="mr-4 w-9 shrink-0 select-none text-right text-zinc-600">
+          {idx + 1}
+        </span>
+        <span className="min-w-0 flex-1 whitespace-pre">{highlightCodeLine(ln, lang, idx)}</span>
+      </div>
+    ));
+  }, [visibleLines, kind, mode, lang]);
 
   const dirty = (kind === "code" || kind === "markdown") && text !== savedText;
 
@@ -117,6 +137,7 @@ export const FilePreview: React.FC<Props> = ({ filePath, onSaved, onDirtyChange 
     setSavedText("");
     setFontFamily(null);
     setMode("preview");
+    setShowAllLines(false);
 
     if (kind === "office" || kind === "binary") {
       setLoading(false);
@@ -364,7 +385,6 @@ export const FilePreview: React.FC<Props> = ({ filePath, onSaved, onDirtyChange 
   }
 
   // Code & Markdown views
-  const lines = text.split("\n");
   return (
     <div className="flex h-full flex-col">
       <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-zinc-800 bg-zinc-900/45 px-3 py-1.5 text-[11px]">
@@ -395,7 +415,7 @@ export const FilePreview: React.FC<Props> = ({ filePath, onSaved, onDirtyChange 
           <button
             type="button"
             onClick={() => {
-              navigator.clipboard.writeText(text);
+              copyText(text);
               setCopied(true);
               window.setTimeout(() => setCopied(false), 1200);
             }}
@@ -446,18 +466,25 @@ export const FilePreview: React.FC<Props> = ({ filePath, onSaved, onDirtyChange 
             <MarkdownView text={text} />
           </div>
         ) : (
-          <pre className="p-3 font-mono text-[11.5px] leading-[1.65] text-zinc-200">
-            <code>
-              {lines.map((ln, idx) => (
-                <div key={idx} className="flex hover:bg-zinc-900/45">
-                  <span className="mr-4 w-9 shrink-0 select-none text-right text-zinc-600">
-                    {idx + 1}
-                  </span>
-                  <span className="min-w-0 flex-1 whitespace-pre">{highlightCodeLine(ln, lang, idx)}</span>
-                </div>
-              ))}
-            </code>
-          </pre>
+          <>
+            <pre className="p-3 font-mono text-[11.5px] leading-[1.65] text-zinc-200">
+              <code>{highlightedLines}</code>
+            </pre>
+            {!showAllLines && lines.length > PREVIEW_LINE_CAP && (
+              <div className="flex items-center justify-between border-t border-zinc-800/80 bg-zinc-900/70 px-3 py-2 text-[11px] text-zinc-400">
+                <span>
+                  Showing first {PREVIEW_LINE_CAP.toLocaleString()} of {lines.length.toLocaleString()} lines
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setShowAllLines(true)}
+                  className="rounded-md bg-zinc-800 px-2.5 py-1 font-medium text-zinc-200 transition hover:bg-zinc-700"
+                >
+                  Show all lines
+                </button>
+              </div>
+            )}
+          </>
         )}
       </div>
     </div>

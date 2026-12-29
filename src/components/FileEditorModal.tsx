@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { Check, Copy, FolderOpen, X } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
+import { copyText } from "../clipboard";
 import { FilePreview } from "./FilePreview";
 
 interface Props {
@@ -11,11 +12,13 @@ interface Props {
 
 export const FileEditorModal: React.FC<Props> = ({ filePath, onClose }) => {
   const [dirty, setDirty] = useState(false);
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
   const [copied, setCopied] = useState(false);
   const fileName = filePath.split(/[\\/]/).pop() || filePath;
 
   const requestClose = () => {
-    if (dirty && !window.confirm(`Discard unsaved changes to ${fileName}?`)) {
+    if (dirty && !confirmDiscard) {
+      setConfirmDiscard(true);
       return;
     }
     onClose();
@@ -23,11 +26,14 @@ export const FileEditorModal: React.FC<Props> = ({ filePath, onClose }) => {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") requestClose();
+      if (e.key === "Escape") {
+        if (confirmDiscard) setConfirmDiscard(false);
+        else requestClose();
+      }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [dirty, fileName]);
+  }, [dirty, confirmDiscard, fileName]);
 
   return (
     <div
@@ -52,38 +58,60 @@ export const FileEditorModal: React.FC<Props> = ({ filePath, onClose }) => {
             </span>
           </div>
           <div className="flex shrink-0 items-center gap-1">
-            <button
-              type="button"
-              onClick={() => {
-                navigator.clipboard.writeText(filePath).catch(() => {});
-                setCopied(true);
-                window.setTimeout(() => setCopied(false), 1400);
-              }}
-              className="rounded-md p-1.5 text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-100"
-              aria-label="Copy path"
-              title={copied ? "Copied!" : "Copy path"}
-            >
-              {copied ? <Check size={13} className="text-emerald-400" /> : <Copy size={13} />}
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                const dir = filePath.replace(/[\\/][^\\/]+$/, "");
-                invoke("open_target", { target: dir, kind: "explorer" }).catch(() => {});
-              }}
-              className="rounded-md p-1.5 text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-100"
-              aria-label="Reveal in Explorer"
-            >
-              <FolderOpen size={13} />
-            </button>
-            <button
-              type="button"
-              onClick={requestClose}
-              className="rounded-md p-1.5 text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-100"
-              aria-label="Close"
-            >
-              <X size={14} />
-            </button>
+            {confirmDiscard ? (
+              <div className="flex items-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/10 px-2 py-1 text-[11px]">
+                <span className="text-amber-200">Discard changes?</span>
+                <button
+                  type="button"
+                  onClick={() => setConfirmDiscard(false)}
+                  className="rounded px-1.5 py-0.5 text-zinc-300 hover:bg-zinc-800"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="rounded bg-rose-600 px-2 py-0.5 font-medium text-white hover:bg-rose-500"
+                >
+                  Discard
+                </button>
+              </div>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    copyText(filePath);
+                    setCopied(true);
+                    window.setTimeout(() => setCopied(false), 1400);
+                  }}
+                  className="rounded-md p-1.5 text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-100"
+                  aria-label="Copy path"
+                  title={copied ? "Copied!" : "Copy path"}
+                >
+                  {copied ? <Check size={13} className="text-emerald-400" /> : <Copy size={13} />}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const dir = filePath.replace(/[\\/][^\\/]+$/, "");
+                    invoke("open_target", { target: dir, kind: "explorer" }).catch(() => {});
+                  }}
+                  className="rounded-md p-1.5 text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-100"
+                  aria-label="Reveal in Explorer"
+                >
+                  <FolderOpen size={13} />
+                </button>
+                <button
+                  type="button"
+                  onClick={requestClose}
+                  className="rounded-md p-1.5 text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-100"
+                  aria-label="Close"
+                >
+                  <X size={14} />
+                </button>
+              </>
+            )}
           </div>
         </div>
         <div className="min-h-0 flex-1 overflow-hidden">

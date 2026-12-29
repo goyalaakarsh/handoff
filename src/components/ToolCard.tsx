@@ -190,7 +190,7 @@ function pickIcon(name: string, shell: boolean, isSubagent?: boolean) {
   return Wrench;
 }
 
-export const ToolCard: React.FC<Props> = ({
+export const ToolCard: React.FC<Props> = React.memo(({
   name,
   input,
   output,
@@ -527,4 +527,4 @@ export const ToolCard: React.FC<Props> = ({
       )}
     </div>
   );
-};
+});

@@ -5,6 +5,9 @@ use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::PathBuf;
+use std::sync::{Mutex, OnceLock};
+
+static DB_CONN: OnceLock<Mutex<Connection>> = OnceLock::new();
 
 pub fn db_path() -> PathBuf {
     let base = std::env::var("APPDATA")
@@ -46,8 +49,15 @@ fn open_conn_at(path: &PathBuf) -> Result<Connection, String> {
     Ok(conn)
 }
 
-fn open_conn() -> Result<Connection, String> {
-    open_conn_at(&db_path())
+fn with_conn<T>(f: impl FnOnce(&Connection) -> Result<T, String>) -> Result<T, String> {
+    if let Some(m) = DB_CONN.get() {
+        let guard = m.lock().map_err(|_| "SQLite mutex poisoned".to_string())?;
+        return f(&guard);
+    }
+    let conn = open_conn_at(&db_path())?;
+    let m = DB_CONN.get_or_init(|| Mutex::new(conn));
+    let guard = m.lock().map_err(|_| "SQLite mutex poisoned".to_string())?;
+    f(&guard)
 }
 
 fn extract_search_text(session: &Value) -> String {
@@ -70,8 +80,7 @@ fn extract_search_text(session: &Value) -> String {
 }
 
 pub fn upsert_session(session: &Value) -> Result<(), String> {
-    let conn = open_conn()?;
-    upsert_session_conn(&conn, session)
+    with_conn(|conn| upsert_session_conn(conn, session))
 }
 
 fn upsert_session_conn(conn: &Connection, session: &Value) -> Result<(), String> {
@@ -132,8 +141,7 @@ fn upsert_session_conn(conn: &Connection, session: &Value) -> Result<(), String>
 }
 
 pub fn list_sessions(limit: usize) -> Result<Vec<Value>, String> {
-    let conn = open_conn()?;
-    list_sessions_conn(&conn, limit)
+    with_conn(|conn| list_sessions_conn(conn, limit))
 }
 
 fn list_sessions_conn(conn: &Connection, limit: usize) -> Result<Vec<Value>, String> {
@@ -157,8 +165,7 @@ fn list_sessions_conn(conn: &Connection, limit: usize) -> Result<Vec<Value>, Str
 }
 
 pub fn delete_session(id: &str) -> Result<(), String> {
-    let conn = open_conn()?;
-    delete_session_conn(&conn, id)
+    with_conn(|conn| delete_session_conn(conn, id))
 }
 
 fn delete_session_conn(conn: &Connection, id: &str) -> Result<(), String> {
@@ -169,11 +176,12 @@ fn delete_session_conn(conn: &Connection, id: &str) -> Result<(), String> {
 }
 
 pub fn clear_sessions() -> Result<(), String> {
-    let conn = open_conn()?;
-    conn.execute("DELETE FROM sessions", [])
-        .map_err(|e| e.to_string())?;
-    let _ = conn.execute("DELETE FROM sessions_fts", []);
-    Ok(())
+    with_conn(|conn| {
+        conn.execute("DELETE FROM sessions", [])
+            .map_err(|e| e.to_string())?;
+        let _ = conn.execute("DELETE FROM sessions_fts", []);
+        Ok(())
+    })
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -204,8 +212,7 @@ fn sanitize_fts_query(raw: &str) -> Option<String> {
 }
 
 pub fn search_sessions(query: &str, limit: usize) -> Result<Vec<SearchHit>, String> {
-    let conn = open_conn()?;
-    search_sessions_conn(&conn, query, limit)
+    with_conn(|conn| search_sessions_conn(conn, query, limit))
 }
 
 fn search_sessions_conn(conn: &Connection, query: &str, limit: usize) -> Result<Vec<SearchHit>, String> {

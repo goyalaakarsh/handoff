@@ -1,6 +1,14 @@
 use super::{app_data_dir, config_path, HandoffConfig};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+use std::time::SystemTime;
+
+type CachedDataUrl = (u64, Option<SystemTime>, String);
+static DATA_URL_CACHE: OnceLock<Mutex<HashMap<String, CachedDataUrl>>> = OnceLock::new();
+const MAX_DATA_URL_ENTRIES: usize = 8;
+const MAX_DATA_URL_CACHE_BYTES: usize = 24 * 1024 * 1024;
 pub fn is_path_within_allowed(target: &str, allowed_roots: &[PathBuf]) -> bool {
     let Ok(canon_target) = std::fs::canonicalize(target) else {
         // Fallback for non-existent paths: normalize parent
@@ -179,8 +187,19 @@ pub(crate) fn encode_base64(input: &[u8]) -> String {
 pub fn read_file_data_url(path: &str) -> Result<String, String> {
     let p = Path::new(path);
     let meta = std::fs::metadata(p).map_err(|e| e.to_string())?;
-    if meta.len() > 25 * 1024 * 1024 {
+    let len = meta.len();
+    if len > 25 * 1024 * 1024 {
         return Err("File too large for inline preview (>25 MB). Open externally.".into());
+    }
+    let mtime = meta.modified().ok();
+    let key = path.to_string();
+    let cache = DATA_URL_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(g) = cache.lock() {
+        if let Some((clen, cmtime, url)) = g.get(&key) {
+            if *clen == len && *cmtime == mtime {
+                return Ok(url.clone());
+            }
+        }
     }
     let bytes = std::fs::read(p).map_err(|e| e.to_string())?;
     let ext = p
@@ -209,7 +228,17 @@ pub fn read_file_data_url(path: &str) -> Result<String, String> {
         "webm" => "video/webm",
         _ => return Err("Unsupported binary format for inline preview.".into()),
     };
-    Ok(format!("data:{mime};base64,{}", encode_base64(&bytes)))
+    let encoded = format!("data:{mime};base64,{}", encode_base64(&bytes));
+    if encoded.len() <= 10 * 1024 * 1024 {
+        if let Ok(mut g) = cache.lock() {
+            let total_bytes: usize = g.values().map(|v| v.2.len()).sum();
+            if g.len() >= MAX_DATA_URL_ENTRIES || total_bytes + encoded.len() > MAX_DATA_URL_CACHE_BYTES {
+                g.clear();
+            }
+            g.insert(key, (len, mtime, encoded.clone()));
+        }
+    }
+    Ok(encoded)
 }
 
 pub fn save_pasted_image(bytes: Vec<u8>, ext: &str) -> Result<String, String> {

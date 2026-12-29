@@ -79,7 +79,7 @@ function buildSplitRows(lines: ParsedLine[]): SplitRow[] {
   return rows;
 }
 
-export const DiffView: React.FC<Props> = ({ diff, maxLines = 300, wrap = false }) => {
+export const DiffView: React.FC<Props> = React.memo(({ diff, maxLines = 300, wrap = false }) => {
   const [mode, setMode] = useState<"unified" | "split">("unified");
 
   const [showAll, setShowAll] = useState(false);
@@ -225,4 +225,4 @@ export const DiffView: React.FC<Props> = ({ diff, maxLines = 300, wrap = false }
       )}
     </div>
   );
-};
+});

@@ -15,6 +15,7 @@ import {
   XCircle,
 } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
+import { copyText } from "../clipboard";
 import { CustomSelect } from "./CustomSelect";
 import type {
   AccountAuthStatus,
@@ -434,7 +435,7 @@ export const AccountsView: React.FC<Props> = ({
                     </code>
                     <button
                       onClick={() => {
-                        navigator.clipboard.writeText(a.install_hint);
+                        copyText(a.install_hint);
                         notify("Copied install command");
                       }}
                       className="shrink-0 text-zinc-400 hover:text-zinc-100"

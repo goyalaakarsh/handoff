@@ -24,6 +24,7 @@ import {
   Trash2,
   Wrench,
 } from "lucide-react";
+import { copyText } from "../clipboard";
 import { estimateCostUsd, formatUsd } from "../cost";
 import { DiffView } from "./DiffView";
 import { FilePreview } from "./FilePreview";
@@ -73,7 +74,7 @@ function parsePorcelainPath(line: string): string {
   return raw;
 }
 
-export const Inspector: React.FC<Props> = ({
+export const Inspector: React.FC<Props> = React.memo(({
   session,
   inspectorTab,
   onTabChange,
@@ -91,7 +92,14 @@ export const Inspector: React.FC<Props> = ({
   notify,
 }) => {
   const [filesMode, setFilesMode] = useState<"changes" | "tree">("changes");
-  const [panelWidth, setPanelWidth] = useState(380);
+  const [panelWidth, setPanelWidth] = useState<number>(() => {
+    try {
+      const n = parseInt(localStorage.getItem("ho_inspector_w_v1") || "380", 10);
+      return Number.isFinite(n) ? Math.min(680, Math.max(320, n)) : 380;
+    } catch {
+      return 380;
+    }
+  });
   const [previewUrl, setPreviewUrl] = useState("http://localhost:5173");
   const [previewFrameKey, setPreviewFrameKey] = useState(0);
   const [selectedFile, setSelectedFile] = useState<string | null>(null);
@@ -210,6 +218,13 @@ export const Inspector: React.FC<Props> = ({
         <div key={entry.path}>
           <button
             type="button"
+            draggable={!entry.is_dir}
+            onDragStart={(e) => {
+              if (!entry.is_dir) {
+                e.dataTransfer.setData("application/x-handoff-file", entry.path);
+                e.dataTransfer.effectAllowed = "copy";
+              }
+            }}
             onClick={() => (entry.is_dir ? toggleDir(entry.path) : openInlinePreview(entry.path))}
             style={{ paddingLeft: `${depth * 12 + 6}px` }}
             className="flex w-full items-center gap-1.5 rounded-md py-1 pr-2 text-left font-mono text-[10.5px] text-zinc-300 transition hover:bg-zinc-900 hover:text-zinc-100"
@@ -262,11 +277,17 @@ export const Inspector: React.FC<Props> = ({
     e.preventDefault();
     const startX = e.clientX;
     const startW = panelWidth;
+    let latest = startW;
     const onMove = (ev: MouseEvent) => {
-      const next = Math.min(680, Math.max(320, startW + (startX - ev.clientX)));
-      setPanelWidth(next);
+      latest = Math.min(680, Math.max(320, startW + (startX - ev.clientX)));
+      setPanelWidth(latest);
     };
     const onUp = () => {
+      try {
+        localStorage.setItem("ho_inspector_w_v1", String(latest));
+      } catch {
+        /* ignore */
+      }
       window.removeEventListener("mousemove", onMove);
       window.removeEventListener("mouseup", onUp);
     };
@@ -317,7 +338,7 @@ export const Inspector: React.FC<Props> = ({
             <button
               type="button"
               onClick={() => {
-                navigator.clipboard.writeText(previewPath).catch(() => {});
+                copyText(previewPath);
                 setCopiedPreviewPath(true);
                 window.setTimeout(() => setCopiedPreviewPath(false), 1400);
               }}
@@ -752,7 +773,7 @@ export const Inspector: React.FC<Props> = ({
                     <button
                       type="button"
                       onClick={() => {
-                        navigator.clipboard.writeText(art.text);
+                        copyText(art.text);
                         notify("Copied artifact markdown");
                       }}
                       className="inline-flex shrink-0 items-center gap-1 rounded bg-zinc-800 px-1.5 py-0.5 text-[10px] text-zinc-300 hover:bg-zinc-700"
@@ -829,9 +850,9 @@ export const Inspector: React.FC<Props> = ({
                 <iframe
                   key={`${previewFrameKey}-${normalizedUrl}`}
                   src={normalizedUrl}
-                  title="Web preview"
+                  aria-label="Web preview"
                   sandbox="allow-scripts allow-same-origin allow-forms allow-popups"
-                  className="h-full w-full bg-white"
+                  className="h-full w-full bg-zinc-950"
                 />
               </div>
               <div className="rounded-lg border border-zinc-800/80 bg-zinc-900/50 px-3 py-2 text-[10.5px] leading-relaxed text-zinc-400">
@@ -1031,4 +1052,4 @@ export const Inspector: React.FC<Props> = ({
       )}
     </aside>
   );
-};
+});

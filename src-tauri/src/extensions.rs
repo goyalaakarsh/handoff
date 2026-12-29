@@ -7,7 +7,22 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+const EXT_CACHE_TTL: Duration = Duration::from_secs(15);
+static EXT_CACHE: OnceLock<Mutex<HashMap<String, (Instant, ExtensionsSnapshot)>>> =
+    OnceLock::new();
+
+fn invalidate_extensions_cache() {
+    if let Some(m) = EXT_CACHE.get() {
+        if let Ok(mut g) = m.lock() {
+            g.clear();
+        }
+    }
+}
 
 fn home_dir() -> PathBuf {
     std::env::var("USERPROFILE")
@@ -293,6 +308,15 @@ fn scan_claude_plugins(home: &Path) -> Vec<PluginEntry> {
 }
 
 pub fn scan_extensions(workspace_cwd: Option<&str>) -> ExtensionsSnapshot {
+    let cache_key = workspace_cwd.unwrap_or("").trim().to_lowercase();
+    let cache = EXT_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(g) = cache.lock() {
+        if let Some((ts, snap)) = g.get(&cache_key) {
+            if ts.elapsed() < EXT_CACHE_TTL {
+                return snap.clone();
+            }
+        }
+    }
     let home = home_dir();
     let mut mcp_servers = Vec::new();
 
@@ -345,12 +369,19 @@ pub fn scan_extensions(workspace_cwd: Option<&str>) -> ExtensionsSnapshot {
         }
     }
 
-    ExtensionsSnapshot {
+    let snap = ExtensionsSnapshot {
         mcp_servers,
         skills,
         plugins,
         rule_files,
+    };
+    if let Ok(mut g) = cache.lock() {
+        if g.len() > 8 {
+            g.clear();
+        }
+        g.insert(cache_key, (Instant::now(), snap.clone()));
     }
+    snap
 }
 
 fn codex_upsert_mcp_toml(
@@ -412,6 +443,7 @@ pub fn upsert_mcp_server(
     target: &str,
     args: Vec<String>,
 ) -> Result<(), String> {
+    invalidate_extensions_cache();
     let clean_name = name.trim();
     if clean_name.is_empty() {
         return Err("MCP server name cannot be empty.".into());
@@ -469,6 +501,7 @@ pub fn upsert_mcp_server(
 }
 
 pub fn remove_mcp_server(source: &str, config_path: &str, name: &str) -> Result<(), String> {
+    invalidate_extensions_cache();
     let path = Path::new(config_path);
     if !path.exists() {
         return Err("Config file not found.".into());
@@ -507,6 +540,7 @@ pub fn toggle_mcp_server(
     name: &str,
     enabled: bool,
 ) -> Result<(), String> {
+    invalidate_extensions_cache();
     let path = Path::new(config_path);
     if !path.exists() {
         return Err("Config file not found.".into());
@@ -623,6 +657,7 @@ pub fn ping_mcp_server(transport: &str, target: &str) -> McpPingResult {
 }
 
 pub fn sync_rules_files(workspace_cwd: &str, source_name: &str) -> Result<Vec<String>, String> {
+    invalidate_extensions_cache();
     let root = Path::new(workspace_cwd);
     let src = root.join(source_name);
     if !src.is_file() {

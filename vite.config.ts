@@ -9,4 +9,20 @@ export default defineConfig({
     port: 1426,
     strictPort: true,
   },
+  build: {
+    target: "esnext",
+    minify: "esbuild",
+    cssMinify: true,
+    sourcemap: false,
+    reportCompressedSize: false,
+    rollupOptions: {
+      output: {
+        manualChunks: {
+          "react-vendor": ["react", "react-dom"],
+          "xterm-vendor": ["@xterm/xterm", "@xterm/addon-fit", "@xterm/addon-web-links"],
+          icons: ["lucide-react"],
+        },
+      },
+    },
+  },
 });
