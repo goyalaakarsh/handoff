@@ -720,15 +720,7 @@ export default function App() {
       const acc = cfg.accounts.find((a) => a.id === target.accountId);
       const userMsgId = `u-${Date.now()}`;
       const botMsgId = `a-${Date.now() + 1}`;
-      const knownResumeId =
-        target.providerSessionIds?.[target.provider] ??
-        (target.provider === "opencode"
-          ? target.providerSessionId?.startsWith("ses")
-            ? target.providerSessionId
-            : null
-          : target.providerSessionId?.startsWith("ses_")
-            ? null
-            : target.providerSessionId || null);
+      const knownResumeId = target.providerSessionIds?.[target.provider] ?? null;
       const lastSeenCount = target.providerLastMsgCount?.[target.provider] ?? 0;
       const carryover = buildContextCarryover(
         target.provider,
@@ -1251,7 +1243,14 @@ export default function App() {
     const clearingResume =
       patch.accountId !== undefined && patch.accountId !== activeSession.accountId;
     const effectivePatch = clearingResume
-      ? { ...patch, providerSessionId: null }
+      ? {
+          ...patch,
+          providerSessionId: null,
+          providerSessionIds: {
+            ...(activeSession.providerSessionIds ?? {}),
+            [activeSession.provider]: undefined,
+          },
+        }
       : patch;
     setSessions((prev) =>
       prev.map((s) => (s.id === activeSession.id ? { ...s, ...effectivePatch } : s))
