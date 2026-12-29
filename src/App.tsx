@@ -264,6 +264,8 @@ export default function App() {
   const [agents, setAgents] = useState<AgentStatus[]>([]);
   const [sessions, setSessions] = useState<AgentSession[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
+  const activeIdRef = useRef<string | null>(activeId);
+  activeIdRef.current = activeId;
   const [overlay, setOverlay] = useState<OverlayView>("none");
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [inspectorOpen, setInspectorOpen] = useState(false);
@@ -277,28 +279,24 @@ export default function App() {
   >([]);
   const draft = activeId ? (draftMap[activeId] ?? "") : "";
   const attachments = activeId ? (attachMap[activeId] ?? []) : [];
-  const setDraft = useCallback(
-    (val: string | ((prev: string) => string)) => {
-      if (!activeId) return;
-      setDraftMap((prev) => {
-        const cur = prev[activeId] ?? "";
-        const next = typeof val === "function" ? val(cur) : val;
-        return { ...prev, [activeId]: next };
-      });
-    },
-    [activeId]
-  );
-  const setAttachments = useCallback(
-    (val: string[] | ((prev: string[]) => string[])) => {
-      if (!activeId) return;
-      setAttachMap((prev) => {
-        const cur = prev[activeId] ?? [];
-        const next = typeof val === "function" ? val(cur) : val;
-        return { ...prev, [activeId]: next };
-      });
-    },
-    [activeId]
-  );
+  const setDraft = useCallback((val: string | ((prev: string) => string)) => {
+    const id = activeIdRef.current;
+    if (!id) return;
+    setDraftMap((prev) => {
+      const cur = prev[id] ?? "";
+      const next = typeof val === "function" ? val(cur) : val;
+      return { ...prev, [id]: next };
+    });
+  }, []);
+  const setAttachments = useCallback((val: string[] | ((prev: string[]) => string[])) => {
+    const id = activeIdRef.current;
+    if (!id) return;
+    setAttachMap((prev) => {
+      const cur = prev[id] ?? [];
+      const next = typeof val === "function" ? val(cur) : val;
+      return { ...prev, [id]: next };
+    });
+  }, []);
   const [changedFiles, setChangedFiles] = useState<string[]>([]);
   const [diffStat, setDiffStat] = useState("");
   const [numStat, setNumStat] = useState<{ added: number; deleted: number }>({ added: 0, deleted: 0 });
@@ -400,8 +398,6 @@ export default function App() {
   const [findQuery, setFindQuery] = useState("");
   const sessionsRef = useRef<AgentSession[]>([]);
   sessionsRef.current = sessions;
-  const activeIdRef = useRef<string | null>(activeId);
-  activeIdRef.current = activeId;
   const toastTimer = useRef<number | null>(null);
 
   const notify = useCallback((msg: string) => {
