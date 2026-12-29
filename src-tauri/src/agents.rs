@@ -1038,7 +1038,8 @@ pub async fn run_agent_prompt(
         }
         "opencode" => {
             args.extend(["run".into(), "--format".into(), "json".into(), "--thinking".into()]);
-            if let Some(rid) = resume_id {
+            // OpenCode strictly requires sessionID to start with "ses"
+            if let Some(rid) = resume_id.filter(|r| r.starts_with("ses")) {
                 args.extend(["--session".into(), rid.into()]);
             }
             if let Some(m) = req.model.as_deref().filter(|s| !s.is_empty() && *s != "default") {
@@ -1063,10 +1064,19 @@ pub async fn run_agent_prompt(
                 args.extend(["--conversation".into(), rid.into()]);
             }
             if let Some(m) = req.model.as_deref().filter(|s| !s.is_empty() && *s != "default") {
-                args.extend(["--model".into(), m.to_string()]);
-            }
-            if let Some(ef) = req.effort.as_deref().filter(|s| !s.is_empty()) {
-                args.extend(["--effort".into(), ef.to_string()]);
+                // `agy` encodes effort in the model name (`Gemini Helium (Medium)`), NOT via `--effort`
+                let model_arg = if m.contains('(') || !m.starts_with("Gemini ") {
+                    m.to_string()
+                } else {
+                    let eff_label = match req.effort.as_deref().unwrap_or("medium") {
+                        "low" => "Low",
+                        "high" => "High",
+                        "xhigh" | "max" => "XHigh",
+                        _ => "Medium",
+                    };
+                    format!("{m} ({eff_label})")
+                };
+                args.extend(["--model".into(), model_arg]);
             }
             match req.permission.as_deref() {
                 Some("full-auto") => args.push("--dangerously-skip-permissions".into()),

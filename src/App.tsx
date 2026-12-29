@@ -804,6 +804,8 @@ export default function App() {
               tools: [...(last.tools ?? []), { name: p.tool_name || "tool", input: p.content }],
             };
           } else if (p.kind === "auth_error") {
+            const trimmed = p.content.trim();
+            if (trimmed && last.text.includes(trimmed)) return s;
             msgs[msgs.length - 1] = {
               ...last,
               text: last.text ? `${last.text}\n\n${p.content}` : p.content,
@@ -811,6 +813,8 @@ export default function App() {
               authError: true,
             };
           } else if (p.kind === "quota_error") {
+            const trimmed = p.content.trim();
+            if (trimmed && last.text.includes(trimmed)) return s;
             msgs[msgs.length - 1] = {
               ...last,
               text: last.text ? `${last.text}\n\n${p.content}` : p.content,
@@ -818,6 +822,8 @@ export default function App() {
               quotaError: true,
             };
           } else if (p.kind === "error") {
+            const trimmed = p.content.trim();
+            if (trimmed && last.text.includes(trimmed)) return s;
             msgs[msgs.length - 1] = {
               ...last,
               text: last.text ? `${last.text}\n${p.content}` : p.content,
