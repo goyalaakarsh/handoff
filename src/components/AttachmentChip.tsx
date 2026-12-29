@@ -34,6 +34,18 @@ export const AttachmentChip: React.FC<Props> = ({ path, onRemove, compact = fals
   const [lightbox, setLightbox] = useState(false);
 
   useEffect(() => {
+    if (!lightbox) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        setLightbox(false);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [lightbox]);
+
+  useEffect(() => {
     if (!isImg || src) return;
     let cancelled = false;
     invoke<string>("read_image_data_url", { path })
@@ -82,19 +94,31 @@ export const AttachmentChip: React.FC<Props> = ({ path, onRemove, compact = fals
                 e.stopPropagation();
                 onRemove();
               }}
-              className="absolute right-0.5 top-0.5 flex h-3.5 w-3.5 items-center justify-center rounded-full bg-black/80 text-zinc-200 ring-1 ring-white/15 transition hover:bg-rose-500 hover:text-white"
+              className="absolute right-0.5 top-0.5 flex h-5 w-5 items-center justify-center rounded-full bg-black/80 text-zinc-200 ring-1 ring-white/15 transition hover:bg-rose-500 hover:text-white"
+              aria-label="Remove attachment"
               title="Remove attachment"
             >
-              <X size={8} />
+              <X size={10} />
             </button>
           )}
         </div>
 
         {lightbox && src && (
           <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={`Preview ${name}`}
             className="fixed inset-0 z-[100] flex items-center justify-center bg-black/80 p-6 backdrop-blur-sm"
             onClick={() => setLightbox(false)}
           >
+            <button
+              type="button"
+              onClick={() => setLightbox(false)}
+              aria-label="Close preview"
+              className="fixed right-5 top-5 flex h-9 w-9 items-center justify-center rounded-full bg-zinc-900/90 text-zinc-100 ring-1 ring-white/15 transition hover:bg-zinc-800"
+            >
+              <X size={16} />
+            </button>
             <img
               src={src}
               alt={name}

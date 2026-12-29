@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { ConfirmButton } from "./ui";
 import {
   ArrowLeft,
   Brain,
@@ -15,18 +16,17 @@ import {
   FolderOpen,
   GitBranch,
   Globe,
-  Loader2,
   Minus,
   Plus,
   RefreshCw,
   RotateCcw,
-  Save,
   Terminal,
   Trash2,
   Wrench,
 } from "lucide-react";
 import { estimateCostUsd, formatUsd } from "../cost";
 import { DiffView } from "./DiffView";
+import { FilePreview } from "./FilePreview";
 import { MarkdownView } from "./MarkdownView";
 import { ToolCard } from "./ToolCard";
 import type { AgentSession, FileEntry, ToolCallItem } from "../types";
@@ -53,6 +53,7 @@ interface Props {
   changedFiles: string[];
   toolEditedFiles?: string[];
   diffStat: string;
+  externalDiffFile?: { id: number; path: string } | null;
   allThoughts: string[];
   allTools: ToolCallItem[];
   totalTokens: number;
@@ -79,17 +80,18 @@ export const Inspector: React.FC<Props> = ({
   changedFiles,
   toolEditedFiles = [],
   diffStat,
+  externalDiffFile,
   allThoughts,
   allTools,
   totalTokens,
   wrapDiffs = false,
   onIsolateWorktree,
-  onOpenFile,
   onRefreshGit,
   onRunInTerminal,
   notify,
 }) => {
   const [filesMode, setFilesMode] = useState<"changes" | "tree">("changes");
+  const [panelWidth, setPanelWidth] = useState(380);
   const [previewUrl, setPreviewUrl] = useState("http://localhost:5173");
   const [previewFrameKey, setPreviewFrameKey] = useState(0);
   const [selectedFile, setSelectedFile] = useState<string | null>(null);
@@ -100,39 +102,13 @@ export const Inspector: React.FC<Props> = ({
   const [rawLog, setRawLog] = useState("");
   const [worktrees, setWorktrees] = useState<WorktreeEntry[]>([]);
   const [previewPath, setPreviewPath] = useState<string | null>(null);
-  const [previewText, setPreviewText] = useState("");
-  const [previewSaved, setPreviewSaved] = useState("");
-  const [previewImg, setPreviewImg] = useState<string | null>(null);
-  const [previewLoading, setPreviewLoading] = useState(false);
-  const [previewError, setPreviewError] = useState<string | null>(null);
+  const [previewDirty, setPreviewDirty] = useState(false);
+  const [copiedPreviewPath, setCopiedPreviewPath] = useState(false);
 
-  const openInlinePreview = useCallback(
-    (fullPath: string) => {
-      setPreviewPath(fullPath);
-      setPreviewLoading(true);
-      setPreviewError(null);
-      setPreviewImg(null);
-      setPreviewText("");
-      setPreviewSaved("");
-      const isImg = /\.(png|jpe?g|webp|gif|svg|bmp)$/i.test(fullPath);
-      if (isImg) {
-        invoke<string>("read_image_data_url", { path: fullPath })
-          .then((url) => setPreviewImg(url))
-          .catch((e) => setPreviewError(String(e)))
-          .finally(() => setPreviewLoading(false));
-      } else {
-        invoke<string>("read_file_text", { path: fullPath })
-          .then((txt) => {
-            setPreviewText(txt);
-            setPreviewSaved(txt);
-          })
-          .catch((e) => setPreviewError(String(e)))
-          .finally(() => setPreviewLoading(false));
-      }
-      onOpenFile(fullPath);
-    },
-    [onOpenFile]
-  );
+  const openInlinePreview = useCallback((fullPath: string) => {
+    setPreviewDirty(false);
+    setPreviewPath(fullPath);
+  }, []);
 
   useEffect(() => {
     if (inspectorTab === "logs") {
@@ -166,6 +142,19 @@ export const Inspector: React.FC<Props> = ({
     setTreeCache({});
     setExpanded({});
   }, [session.id, session.cwd]);
+
+  useEffect(() => {
+    if (!externalDiffFile) return;
+    setPreviewPath(null);
+    setFilesMode("changes");
+    const rel = externalDiffFile.path.replace(/\\/g, "/");
+    setSelectedFile(rel);
+    setLoadingDiff(true);
+    invoke<string>("git_diff_file", { cwd: session.cwd, filePath: rel })
+      .then((txt) => setFileDiff(txt))
+      .catch(() => setFileDiff(""))
+      .finally(() => setLoadingDiff(false));
+  }, [externalDiffFile?.id, session.cwd]);
 
   useEffect(() => {
     if (inspectorTab === "files" && filesMode === "tree" && !treeCache[session.cwd]) {
@@ -246,81 +235,94 @@ export const Inspector: React.FC<Props> = ({
     }
   };
 
+  const totalTools = session.messages.reduce((acc, m) => acc + (m.tools?.length ?? 0), 0);
+
+  const startResize = (e: React.MouseEvent) => {
+    e.preventDefault();
+    const startX = e.clientX;
+    const startW = panelWidth;
+    const onMove = (ev: MouseEvent) => {
+      const next = Math.min(680, Math.max(320, startW + (startX - ev.clientX)));
+      setPanelWidth(next);
+    };
+    const onUp = () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  };
+
   return (
-    <aside className="flex w-[380px] shrink-0 flex-col border-l border-zinc-800/70 bg-zinc-900/35 text-xs">
+    <aside
+      style={{ width: panelWidth }}
+      className="relative flex shrink-0 flex-col border-l border-zinc-800/70 bg-zinc-900/35 text-xs"
+    >
+      <div
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Resize inspector panel"
+        onMouseDown={startResize}
+        className="group/resizer absolute inset-y-0 -left-1 z-20 flex w-2 cursor-col-resize items-center justify-center"
+      >
+        <span className="h-full w-[1px] bg-transparent transition-colors group-hover/resizer:w-[2px] group-hover/resizer:bg-zinc-500/70" />
+      </div>
       {previewPath && (
         <div className="flex min-h-0 flex-1 flex-col bg-zinc-950">
           <div className="flex h-[44px] shrink-0 items-center justify-between gap-2 border-b border-zinc-800 bg-zinc-900/60 px-3">
-            <button
-              type="button"
-              onClick={() => setPreviewPath(null)}
-              className="inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-1 text-[11px] font-medium text-zinc-300 hover:bg-zinc-800 hover:text-zinc-100"
-            >
-              <ArrowLeft size={12} /> Back
-            </button>
-            <span className="min-w-0 flex-1 truncate font-mono text-[11px] font-semibold text-zinc-100" title={previewPath}>
-              {previewPath.split(/[\\/]/).pop()}
-            </span>
-            <div className="flex shrink-0 items-center gap-1">
+            {previewDirty ? (
+              <ConfirmButton
+                confirmLabel="Discard"
+                onConfirm={() => setPreviewPath(null)}
+                className="inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-1 text-[11px] font-medium text-zinc-300 hover:bg-zinc-800 hover:text-zinc-100"
+              >
+                <ArrowLeft size={12} /> Back
+              </ConfirmButton>
+            ) : (
               <button
                 type="button"
-                onClick={() => {
-                  navigator.clipboard.writeText(previewPath);
-                  notify("Copied path");
-                }}
-                className="rounded p-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
-                title="Copy path"
+                onClick={() => setPreviewPath(null)}
+                className="inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-1 text-[11px] font-medium text-zinc-300 hover:bg-zinc-800 hover:text-zinc-100"
               >
-                <Copy size={12} />
+                <ArrowLeft size={12} /> Back
               </button>
-              {!previewImg && !previewError && previewText !== previewSaved && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    invoke("write_file_text", { path: previewPath, content: previewText })
-                      .then(() => {
-                        setPreviewSaved(previewText);
-                        onRefreshGit();
-                        notify("Saved file");
-                      })
-                      .catch((e) => notify(String(e)));
-                  }}
-                  className="inline-flex items-center gap-1 rounded bg-accent-600 px-2 py-1 text-[10.5px] font-medium text-white hover:bg-accent-500"
-                >
-                  <Save size={11} /> Save
-                </button>
-              )}
-            </div>
-          </div>
-          <div className="min-h-0 flex-1 overflow-auto">
-            {previewLoading ? (
-              <div className="flex h-full items-center justify-center gap-2 text-zinc-400">
-                <Loader2 size={13} className="animate-spin text-accent-400" /> Loading…
-              </div>
-            ) : previewError ? (
-              <div className="p-4 text-[11px] text-rose-300">{previewError}</div>
-            ) : previewImg ? (
-              <div className="flex h-full items-center justify-center p-4">
-                <img
-                  src={previewImg}
-                  alt={previewPath}
-                  className="max-h-full max-w-full rounded-lg border border-zinc-800 object-contain"
-                />
-              </div>
-            ) : (
-              <textarea
-                value={previewText}
-                onChange={(e) => setPreviewText(e.target.value)}
-                spellCheck={false}
-                className="h-full min-h-[400px] w-full resize-none bg-zinc-950 p-3 font-mono text-[11px] leading-[1.6] text-zinc-200 outline-none"
-              />
             )}
+            <span className="flex min-w-0 flex-1 items-center gap-1.5 font-mono text-[11px] font-semibold text-zinc-100" title={previewPath}>
+              <span className="truncate">{previewPath.split(/[\\/]/).pop()}</span>
+              {previewDirty && (
+                <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-400" />
+              )}
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                navigator.clipboard.writeText(previewPath).catch(() => {});
+                setCopiedPreviewPath(true);
+                window.setTimeout(() => setCopiedPreviewPath(false), 1400);
+              }}
+              className="shrink-0 rounded p-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
+              title={copiedPreviewPath ? "Copied!" : "Copy path"}
+              aria-label="Copy path"
+            >
+              {copiedPreviewPath ? <Check size={12} className="text-emerald-400" /> : <Copy size={12} />}
+            </button>
+          </div>
+          <div className="min-h-0 flex-1 overflow-hidden">
+            <FilePreview
+              filePath={previewPath}
+              onSaved={() => onRefreshGit()}
+              onDirtyChange={setPreviewDirty}
+            />
           </div>
         </div>
       )}
       {!previewPath && (
       <>
-      <div className="flex shrink-0 overflow-x-auto border-b border-zinc-800/80 px-1 text-[10px]">
+      <div
+        role="tablist"
+        aria-label="Inspector tabs"
+        className="flex h-[34px] shrink-0 items-center gap-0.5 overflow-x-auto border-b border-zinc-800/80 bg-zinc-950/90 px-2 text-[11px]"
+      >
         {(
           [
             ["files", "Files", FolderGit2],
@@ -334,39 +336,45 @@ export const Inspector: React.FC<Props> = ({
         ).map(([id, lbl, Icon]) => (
           <button
             key={id}
+            type="button"
+            role="tab"
+            aria-selected={inspectorTab === id}
             onClick={() => onTabChange(id)}
-            className={`flex min-w-0 flex-1 items-center justify-center gap-1 whitespace-nowrap border-b-2 px-1.5 py-2 font-medium transition ${
+            className={`inline-flex h-[25px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-2 font-medium transition-colors ${
               inspectorTab === id
-                ? "border-accent-500 text-zinc-100"
-                : "border-transparent text-zinc-500 hover:text-zinc-200"
+                ? "bg-zinc-800/90 text-zinc-100"
+                : "text-zinc-400 hover:bg-zinc-900 hover:text-zinc-200"
             }`}
           >
-            <Icon size={10} className="shrink-0" /> <span>{lbl}</span>
+            <Icon size={11} className="shrink-0" />
+            <span>{lbl}</span>
           </button>
         ))}
       </div>
 
-      <div className="min-h-0 flex-1 overflow-y-auto p-3">
+      <div className="min-h-0 flex-1 overflow-y-auto p-3.5">
         {inspectorTab === "files" && (
-          <div className="space-y-3">
+          <div className="space-y-3.5">
             {/* Sub-toggle: Changes | File Tree */}
-            <div className="flex items-center gap-1 rounded-lg bg-zinc-950 p-0.5 text-[10.5px]">
+            <div className="flex items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-950/80 p-0.5 text-[11px]">
               <button
+                type="button"
                 onClick={() => setFilesMode("changes")}
-                className={`flex-1 rounded-md py-1 font-medium transition ${
+                className={`flex-1 rounded-md py-1.5 font-medium transition ${
                   filesMode === "changes"
-                    ? "bg-zinc-800 text-zinc-100"
-                    : "text-zinc-500 hover:text-zinc-300"
+                    ? "bg-zinc-700/90 text-zinc-100 shadow-sm ring-1 ring-zinc-600/50"
+                    : "text-zinc-400 hover:text-zinc-200"
                 }`}
               >
                 Changes ({changedFiles.length > 0 ? changedFiles.length : toolEditedFiles.length})
               </button>
               <button
+                type="button"
                 onClick={() => setFilesMode("tree")}
-                className={`flex-1 rounded-md py-1 font-medium transition ${
+                className={`flex-1 rounded-md py-1.5 font-medium transition ${
                   filesMode === "tree"
-                    ? "bg-zinc-800 text-zinc-100"
-                    : "text-zinc-500 hover:text-zinc-300"
+                    ? "bg-zinc-700/90 text-zinc-100 shadow-sm ring-1 ring-zinc-600/50"
+                    : "text-zinc-400 hover:text-zinc-200"
                 }`}
               >
                 Explore
@@ -400,11 +408,11 @@ export const Inspector: React.FC<Props> = ({
               </div>
             ) : (
               <>
-                <div className="space-y-1.5">
+                <div className="grid grid-cols-3 gap-1.5">
                   {[
                     {
-                      label: "Review in PushPull",
-                      keys: "CTRL ALT R",
+                      label: "PushPull",
+                      title: "Review in PushPull (Ctrl+Alt+R)",
                       icon: FolderGit2,
                       run: () =>
                         invoke("open_target", { target: session.cwd, kind: "pushpull" }).catch(
@@ -413,7 +421,7 @@ export const Inspector: React.FC<Props> = ({
                     },
                     {
                       label: "Terminal",
-                      keys: "CTRL ALT T",
+                      title: "Open Terminal (Ctrl+Alt+T)",
                       icon: Terminal,
                       run: () =>
                         invoke("open_target", { target: session.cwd, kind: "terminal" }).catch(
@@ -421,8 +429,8 @@ export const Inspector: React.FC<Props> = ({
                         ),
                     },
                     {
-                      label: "New Worktree",
-                      keys: "CTRL ALT W",
+                      label: "Worktree",
+                      title: "New Worktree (Ctrl+Alt+W)",
                       icon: GitBranch,
                       run: onIsolateWorktree,
                     },
@@ -431,16 +439,13 @@ export const Inspector: React.FC<Props> = ({
                     return (
                       <button
                         key={a.label}
+                        type="button"
                         onClick={a.run}
-                        className="flex w-full items-center justify-between rounded-lg border border-zinc-800 bg-zinc-950/80 px-2.5 py-2 text-[11px] text-zinc-300 transition hover:border-zinc-700 hover:bg-zinc-900 hover:text-zinc-100"
+                        title={a.title}
+                        className="flex items-center justify-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-950/80 px-2 py-1.5 text-[11px] font-medium text-zinc-300 transition hover:border-zinc-700 hover:bg-zinc-900 hover:text-zinc-100"
                       >
-                        <span className="flex items-center gap-2">
-                          <Icon size={12} className="text-zinc-500" />
-                          {a.label}
-                        </span>
-                        <kbd className="rounded bg-zinc-900 px-1.5 py-0.5 font-mono text-[9px] text-zinc-500">
-                          {a.keys}
-                        </kbd>
+                        <Icon size={12} className="shrink-0 text-zinc-400" />
+                        <span className="truncate">{a.label}</span>
                       </button>
                     );
                   })}
@@ -555,16 +560,9 @@ export const Inspector: React.FC<Props> = ({
                             </button>
                           )}
                           {!isUntracked && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                if (
-                                  !window.confirm(
-                                    `Discard all uncommitted changes to "${rel}"? This cannot be undone.`
-                                  )
-                                ) {
-                                  return;
-                                }
+                            <ConfirmButton
+                              confirmLabel="Discard"
+                              onConfirm={() => {
                                 invoke("git_discard_file", { cwd: session.cwd, filePath: rel })
                                   .then(() => {
                                     onRefreshGit();
@@ -576,11 +574,12 @@ export const Inspector: React.FC<Props> = ({
                                   })
                                   .catch((e) => notify(String(e)));
                               }}
-                              className="hidden shrink-0 rounded p-1 text-zinc-500 hover:bg-zinc-800 hover:text-rose-400 group-hover:inline-flex"
+                              className="hidden shrink-0 rounded p-1 text-zinc-500 hover:bg-zinc-800 hover:text-rose-400 group-hover:inline-flex group-focus-within:inline-flex"
                               title="Discard changes"
+                              ariaLabel={`Discard changes to ${rel}`}
                             >
                               <RotateCcw size={10} />
-                            </button>
+                            </ConfirmButton>
                           )}
                           <button
                             type="button"
@@ -743,106 +742,173 @@ export const Inspector: React.FC<Props> = ({
           );
         })()}
 
-        {inspectorTab === "preview" && (
-          <div className="flex h-full min-h-[420px] flex-col gap-2">
-            <div className="flex items-center gap-1.5">
-              <input
-                value={previewUrl}
-                onChange={(e) => setPreviewUrl(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") setPreviewFrameKey((k) => k + 1);
-                }}
-                placeholder="http://localhost:5173"
-                className="min-w-0 flex-1 rounded-md border border-zinc-800 bg-zinc-950 px-2 py-1 font-mono text-[10.5px] text-zinc-200 outline-none focus:border-accent-500"
-              />
-              <button
-                type="button"
-                onClick={() => setPreviewFrameKey((k) => k + 1)}
-                className="rounded-md border border-zinc-800 bg-zinc-900 p-1 text-zinc-400 hover:text-zinc-100"
-                title="Reload preview"
-              >
-                <RefreshCw size={11} />
-              </button>
-              <button
-                type="button"
-                onClick={() =>
-                  invoke("open_target", { target: previewUrl, kind: "browser" }).catch((e) =>
-                    notify(String(e))
-                  )
-                }
-                className="rounded-md border border-zinc-800 bg-zinc-900 p-1 text-zinc-400 hover:text-zinc-100"
-                title="Open in default browser"
-              >
-                <ExternalLink size={11} />
-              </button>
-            </div>
-            <iframe
-              key={previewFrameKey}
-              src={previewUrl}
-              title="Localhost preview"
-              className="min-h-[360px] w-full flex-1 rounded-lg border border-zinc-800 bg-white"
-            />
-            <div className="text-[10px] text-zinc-500">
-              Sites that send X-Frame-Options can be opened via the browser button above.
-            </div>
-          </div>
-        )}
-
-        {inspectorTab === "tokens" && (
-          <div className="space-y-1.5">
-            {[
-              [
-                "Est. Cost",
-                formatUsd(
-                  estimateCostUsd(
-                    session.model,
-                    session.inputTokens,
-                    session.outputTokens,
-                    session.cachedTokens ?? 0
-                  )
-                ),
-              ],
-              ["Input", session.inputTokens.toLocaleString()],
-              [
-                "Cached",
-                (session.cachedTokens ?? 0) > 0
-                  ? `${(session.cachedTokens ?? 0).toLocaleString()} (${Math.min(
-                      100,
-                      Math.round(
-                        ((session.cachedTokens ?? 0) / Math.max(1, session.inputTokens)) * 100
-                      )
-                    )}%)`
-                  : "—",
-              ],
-              ["Output", session.outputTokens.toLocaleString()],
-              [
-                "Thinking",
-                (session.thinkingTokens ?? 0) > 0
-                  ? (session.thinkingTokens ?? 0).toLocaleString()
-                  : "—",
-              ],
-              ["Session Total", totalTokens.toLocaleString()],
-              [
-                "Last turn",
-                session.lastDurationMs > 0
-                  ? `${(session.lastDurationMs / 1000).toFixed(1)}s`
-                  : "—",
-              ],
-              [
-                "CLI Session",
-                session.providerSessionId ? `${session.providerSessionId.slice(0, 12)}…` : "New",
-              ],
-            ].map(([k, v]) => (
-              <div
-                key={k}
-                className="flex items-center justify-between rounded-lg bg-zinc-950 px-3 py-2"
-              >
-                <span className="text-zinc-400">{k}</span>
-                <span className="font-mono font-semibold text-zinc-100">{v}</span>
+        {inspectorTab === "preview" && (() => {
+          const normalizedUrl = /^https?:\/\//i.test(previewUrl.trim())
+            ? previewUrl.trim()
+            : `http://${previewUrl.trim() || "localhost:5173"}`;
+          return (
+            <div className="flex h-full min-h-[420px] flex-col gap-2.5">
+              <div className="flex items-center gap-1.5">
+                <input
+                  value={previewUrl}
+                  onChange={(e) => setPreviewUrl(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") setPreviewFrameKey((k) => k + 1);
+                  }}
+                  placeholder="http://localhost:5173"
+                  className="min-w-0 flex-1 rounded-lg border border-zinc-700/80 bg-zinc-950 px-2.5 py-1.5 font-mono text-[11px] text-zinc-200 focus:border-zinc-500"
+                />
+                <button
+                  type="button"
+                  onClick={() => setPreviewFrameKey((k) => k + 1)}
+                  className="rounded-lg border border-zinc-700/80 bg-zinc-900 p-1.5 text-zinc-300 hover:bg-zinc-800 hover:text-zinc-100"
+                  title="Reload"
+                >
+                  <RefreshCw size={12} />
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    invoke("open_target", { target: normalizedUrl, kind: "browser" }).catch((e) =>
+                      notify(String(e))
+                    )
+                  }
+                  className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-accent-600 px-2.5 py-1.5 text-[11px] font-medium text-white hover:bg-accent-500"
+                  title="Open in default browser"
+                >
+                  <ExternalLink size={11} /> Open
+                </button>
               </div>
-            ))}
-          </div>
-        )}
+              <div className="flex flex-wrap items-center gap-1">
+                {["localhost:5173", "localhost:3000", "localhost:1420", "localhost:8080"].map((u) => (
+                  <button
+                    key={u}
+                    type="button"
+                    onClick={() => {
+                      setPreviewUrl(`http://${u}`);
+                      setPreviewFrameKey((k) => k + 1);
+                    }}
+                    className={`rounded-md border px-2 py-0.5 font-mono text-[10px] transition ${
+                      normalizedUrl === `http://${u}`
+                        ? "border-accent-500/50 bg-accent-500/15 text-accent-300"
+                        : "border-zinc-800 bg-zinc-950 text-zinc-400 hover:text-zinc-200"
+                    }`}
+                  >
+                    :{u.split(":")[1]}
+                  </button>
+                ))}
+              </div>
+              <div className="relative min-h-[340px] flex-1 overflow-hidden rounded-xl border border-zinc-800 bg-zinc-950">
+                <iframe
+                  key={`${previewFrameKey}-${normalizedUrl}`}
+                  src={normalizedUrl}
+                  title="Web preview"
+                  sandbox="allow-scripts allow-same-origin allow-forms allow-popups"
+                  className="h-full w-full bg-white"
+                />
+              </div>
+              <div className="rounded-lg border border-zinc-800/80 bg-zinc-900/50 px-3 py-2 text-[10.5px] leading-relaxed text-zinc-400">
+                Blank or blocked icon? Either no dev server is running on{" "}
+                <span className="font-mono text-zinc-300">{normalizedUrl}</span>, or the site sends{" "}
+                <span className="font-mono text-zinc-300">X-Frame-Options</span>. Click{" "}
+                <strong className="text-zinc-200">Open</strong> to launch it directly in your browser.
+              </div>
+            </div>
+          );
+        })()}
+
+        {inspectorTab === "tokens" && (() => {
+          const inp = session.inputTokens || 0;
+          const out = session.outputTokens || 0;
+          const cached = session.cachedTokens ?? 0;
+          const think = session.thinkingTokens ?? 0;
+          const sum = Math.max(1, inp + out + think);
+          const uncachedIn = Math.max(0, inp - cached);
+          const cacheHitPct = inp > 0 ? Math.min(100, Math.round((cached / inp) * 100)) : 0;
+          const estUsd = formatUsd(estimateCostUsd(session.model, inp, out, cached));
+          const cap = 512_000;
+          const capPct = Math.min(100, Math.round((totalTokens / cap) * 100));
+          const rows = [
+            { label: "Input (uncached)", value: uncachedIn, pct: Math.round((uncachedIn / sum) * 100), color: "bg-sky-400" },
+            { label: "Cached input", value: cached, pct: Math.round((cached / sum) * 100), color: "bg-emerald-400" },
+            { label: "Output", value: out, pct: Math.round((out / sum) * 100), color: "bg-indigo-400" },
+            { label: "Thinking", value: think, pct: Math.round((think / sum) * 100), color: "bg-amber-400" },
+          ];
+          return (
+            <div className="space-y-4">
+              <div className="rounded-xl border border-zinc-800 bg-zinc-950/70 p-3.5">
+                <div className="flex items-baseline justify-between">
+                  <span className="text-lg font-semibold text-zinc-100">{capPct}%</span>
+                  <span className="font-mono text-[10.5px] text-zinc-400">
+                    {(totalTokens / 1000).toFixed(1)}k tok · Cache {cacheHitPct}%
+                  </span>
+                </div>
+                <div className="mt-2.5 flex h-2 w-full overflow-hidden rounded-full bg-zinc-800">
+                  {rows.map((r) =>
+                    r.value > 0 ? (
+                      <div
+                        key={r.label}
+                        className={`h-full ${r.color}`}
+                        style={{ width: `${Math.max(2, r.pct)}%` }}
+                      />
+                    ) : null
+                  )}
+                </div>
+                <div className="mt-3 flex items-center justify-between text-[10.5px] text-zinc-400">
+                  <span>Est. Session Cost</span>
+                  <span className="font-mono font-semibold text-zinc-100">{estUsd}</span>
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <div className="text-[10.5px] font-semibold uppercase tracking-wider text-zinc-500">
+                  Breakdown
+                </div>
+                <div className="divide-y divide-zinc-800/60 overflow-hidden rounded-xl border border-zinc-800 bg-zinc-950/70">
+                  {rows.map((r) => (
+                    <div key={r.label} className="space-y-1 px-3 py-2">
+                      <div className="flex items-center justify-between text-[11px]">
+                        <span className="text-zinc-300">{r.label}</span>
+                        <span className="font-mono text-zinc-200">
+                          {r.value.toLocaleString()}{" "}
+                          <span className="text-zinc-500">({r.pct}%)</span>
+                        </span>
+                      </div>
+                      <div className="h-1 w-full overflow-hidden rounded-full bg-zinc-800/80">
+                        {r.value > 0 && (
+                          <div className={`h-full rounded-full ${r.color}`} style={{ width: `${Math.max(2, r.pct)}%` }} />
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2 text-[10.5px]">
+                <div className="rounded-lg border border-zinc-800 bg-zinc-950/70 px-3 py-2">
+                  <div className="text-zinc-500">Tool calls</div>
+                  <div className="mt-0.5 font-mono font-semibold text-zinc-100">{totalTools}</div>
+                </div>
+                <div className="rounded-lg border border-zinc-800 bg-zinc-950/70 px-3 py-2">
+                  <div className="text-zinc-500">Messages</div>
+                  <div className="mt-0.5 font-mono font-semibold text-zinc-100">{session.messages.length}</div>
+                </div>
+                <div className="rounded-lg border border-zinc-800 bg-zinc-950/70 px-3 py-2">
+                  <div className="text-zinc-500">Last turn</div>
+                  <div className="mt-0.5 font-mono font-semibold text-zinc-100">
+                    {session.lastDurationMs > 0 ? `${(session.lastDurationMs / 1000).toFixed(1)}s` : "—"}
+                  </div>
+                </div>
+                <div className="rounded-lg border border-zinc-800 bg-zinc-950/70 px-3 py-2">
+                  <div className="text-zinc-500">CLI session</div>
+                  <div className="mt-0.5 truncate font-mono font-semibold text-zinc-100">
+                    {session.providerSessionId ? `${session.providerSessionId.slice(0, 8)}…` : "New"}
+                  </div>
+                </div>
+              </div>
+            </div>
+          );
+        })()}
 
         {inspectorTab === "logs" && (
           <div className="space-y-2">
@@ -886,10 +952,10 @@ export const Inspector: React.FC<Props> = ({
                     {wt.path.toLowerCase() !== session.cwd.toLowerCase() && (
                       <div className="flex shrink-0 items-center gap-1">
                         {wt.branch && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              if (!window.confirm(`Merge branch "${wt.branch}" into the current workspace?`)) return;
+                          <ConfirmButton
+                            confirmLabel="Merge"
+                            confirmClassName="rounded bg-accent-600 px-1.5 py-0.5 text-[9.5px] font-medium text-white hover:bg-accent-500"
+                            onConfirm={() => {
                               invoke("git_merge_branch", {
                                 repoPath: session.cwd,
                                 branchName: wt.branch,
@@ -904,12 +970,11 @@ export const Inspector: React.FC<Props> = ({
                             title="Merge branch into current workspace"
                           >
                             Merge
-                          </button>
+                          </ConfirmButton>
                         )}
-                        <button
-                          type="button"
-                          onClick={() => {
-                            if (!window.confirm(`Remove worktree "${wt.branch || wt.path}"?`)) return;
+                        <ConfirmButton
+                          confirmLabel="Remove"
+                          onConfirm={() => {
                             invoke("git_remove_worktree", {
                               repoPath: session.cwd,
                               wtPath: wt.path,
@@ -922,9 +987,10 @@ export const Inspector: React.FC<Props> = ({
                           }}
                           className="rounded p-1 text-zinc-500 hover:bg-zinc-800 hover:text-rose-400"
                           title="Remove worktree"
+                          ariaLabel={`Remove worktree ${wt.branch || wt.path}`}
                         >
                           <Trash2 size={11} />
-                        </button>
+                        </ConfirmButton>
                       </div>
                     )}
                   </div>

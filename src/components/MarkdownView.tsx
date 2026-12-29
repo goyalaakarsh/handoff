@@ -22,7 +22,7 @@ function renderInline(line: string, keyPrefix: string): React.ReactNode[] {
       nodes.push(
         <code
           key={`${keyPrefix}-c-${idx++}`}
-          className="rounded bg-zinc-900 px-1 py-0.5 font-mono text-[11.5px] text-accent-300 ring-1 ring-zinc-800/80"
+          className="rounded bg-zinc-900 px-1 py-0.5 font-mono text-[0.9em] text-accent-300 ring-1 ring-zinc-800/70"
         >
           {tok.slice(1, -1)}
         </code>
@@ -147,14 +147,15 @@ const CodeBlock: React.FC<{ lang: string; code: string }> = ({ lang, code }) => 
 
   return (
     <div className="my-2.5 overflow-hidden rounded-xl border border-zinc-800/90 bg-zinc-900/70">
-      <div className="flex items-center justify-between border-b border-zinc-800/80 bg-zinc-900 px-3 py-1.5 text-[10.5px]">
-        <span className="font-mono uppercase tracking-wider text-zinc-500">
+      <div className="flex items-center justify-between border-b border-zinc-800/80 bg-zinc-900 px-3 py-1.5 text-[11px]">
+        <span className="font-mono uppercase tracking-wider text-zinc-400">
           {lang || "code"}
         </span>
         <button
           type="button"
           onClick={handleCopy}
-          className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-100"
+          aria-label={copied ? "Copied code" : "Copy code"}
+          className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-100"
         >
           {copied ? (
             <>
@@ -293,21 +294,22 @@ export const MarkdownView: React.FC<Props> = ({ text }) => {
         continue;
       }
 
-      // Headings
+      // Headings (semantic h1-h4)
       const hMatch = line.match(/^(#{1,4})\s+(.*)$/);
       if (hMatch) {
         const level = hMatch[1].length;
         const content = renderInline(hMatch[2], `h-${bKey}`);
         const cls =
           level === 1
-            ? "mt-4 mb-2 text-[17px] font-semibold tracking-tight text-zinc-100"
+            ? "mt-5 mb-2.5 text-[18px] font-semibold tracking-tight text-zinc-100"
             : level === 2
-              ? "mt-3.5 mb-1.5 text-[15px] font-semibold tracking-tight text-zinc-100"
-              : "mt-3 mb-1 text-[13.5px] font-semibold text-zinc-100";
+              ? "mt-4 mb-2 text-[15.5px] font-semibold tracking-tight text-zinc-100"
+              : "mt-3.5 mb-1.5 text-[14px] font-semibold text-zinc-100";
+        const Tag = (`h${level}` as "h1" | "h2" | "h3" | "h4");
         out.push(
-          <div key={`h-${bKey++}`} className={cls}>
+          <Tag key={`h-${bKey++}`} className={cls}>
             {content}
-          </div>
+          </Tag>
         );
         i++;
         continue;
@@ -377,10 +379,12 @@ export const MarkdownView: React.FC<Props> = ({ text }) => {
           i++;
         }
         const lk = bKey++;
+        const isAllOrdered = items.length > 0 && items.every((it) => it.orderedNum !== null);
+        const ListTag = isAllOrdered ? "ol" : "ul";
         out.push(
-          <div key={`lst-${lk}`} className="my-1.5 space-y-1 text-[13px] leading-6 text-zinc-200">
+          <ListTag key={`lst-${lk}`} className="my-2 list-none space-y-1.5 p-0 text-[13.5px] leading-[1.7] text-zinc-200">
             {items.map((it, idx) => (
-              <div
+              <li
                 key={idx}
                 style={{ paddingLeft: `${it.indent * 18}px` }}
                 className="flex items-start gap-2"
@@ -405,9 +409,9 @@ export const MarkdownView: React.FC<Props> = ({ text }) => {
                 <div className={it.checked ? "min-w-0 flex-1 text-zinc-400 line-through" : "min-w-0 flex-1"}>
                   {renderInline(it.body, `li-${lk}-${idx}`)}
                 </div>
-              </div>
+              </li>
             ))}
-          </div>
+          </ListTag>
         );
         continue;
       }
@@ -436,7 +440,7 @@ export const MarkdownView: React.FC<Props> = ({ text }) => {
       }
       const pk = bKey++;
       out.push(
-        <p key={`p-${pk}`} className="my-1.5 text-[13px] leading-[1.65] text-zinc-200">
+        <p key={`p-${pk}`} className="my-2.5 text-[13.5px] leading-[1.72] text-zinc-200">
           {pLines.map((pl, idx) => (
             <React.Fragment key={idx}>
               {idx > 0 && <br />}

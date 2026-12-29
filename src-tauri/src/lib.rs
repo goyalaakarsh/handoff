@@ -513,6 +513,13 @@ async fn git_numstat(cwd: String) -> DiffNumStat {
 }
 
 #[tauri::command]
+async fn git_file_numstat(cwd: String) -> Vec<agents::FileDiffStat> {
+    tauri::async_runtime::spawn_blocking(move || agents::git_file_numstat(&cwd))
+        .await
+        .unwrap_or_default()
+}
+
+#[tauri::command]
 async fn export_db_backup() -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(|| {
         let src = store::db_path();
@@ -625,6 +632,13 @@ async fn save_pasted_file(name: String, bytes: Vec<u8>) -> Result<String, String
 #[tauri::command]
 async fn read_image_data_url(path: String) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || agents::read_image_data_url(&path))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn read_file_data_url(path: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || agents::read_file_data_url(&path))
         .await
         .map_err(|e| e.to_string())?
 }
@@ -800,6 +814,7 @@ pub fn run() {
             git_diff_summary,
             git_diff_file,
             git_numstat,
+            git_file_numstat,
             export_db_backup,
             git_full_diff,
             git_stage_file,
@@ -812,6 +827,7 @@ pub fn run() {
             save_pasted_image,
             save_pasted_file,
             read_image_data_url,
+            read_file_data_url,
             create_worktree,
             git_list_worktrees,
             git_remove_worktree,

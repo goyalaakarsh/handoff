@@ -22,6 +22,44 @@ interface Props {
   onClose: () => void;
 }
 
+function getTermTheme() {
+  const isLight = document.documentElement.getAttribute("data-theme") === "light";
+  if (isLight) {
+    return {
+      background: "#f7f7f8",
+      foreground: "#111114",
+      cursor: "#111114",
+      cursorAccent: "#f7f7f8",
+      selectionBackground: "rgba(59, 130, 246, 0.25)",
+      selectionInactiveBackground: "rgba(59, 130, 246, 0.14)",
+      black: "#dcdce0",
+      green: "#047857",
+      brightGreen: "#059669",
+      blue: "#1d4ed8",
+      cyan: "#0e7490",
+      yellow: "#b45309",
+      red: "#be123c",
+      magenta: "#7e22ce",
+    };
+  }
+  return {
+    background: "#141416",
+    foreground: "#e3e3e8",
+    cursor: "#f2f2f5",
+    cursorAccent: "#141416",
+    selectionBackground: "rgba(161, 161, 170, 0.35)",
+    selectionInactiveBackground: "rgba(161, 161, 170, 0.18)",
+    black: "#28282e",
+    green: "#34d399",
+    brightGreen: "#6ee7b7",
+    blue: "#60a5fa",
+    cyan: "#22d3ee",
+    yellow: "#fbbf24",
+    red: "#fb7185",
+    magenta: "#c084fc",
+  };
+}
+
 export const TerminalPanel: React.FC<Props> = ({
   cwd,
   pendingCommand,
@@ -31,6 +69,7 @@ export const TerminalPanel: React.FC<Props> = ({
 }) => {
   const [tabs, setTabs] = useState<TabItem[]>([]);
   const [activeTabId, setActiveTabId] = useState<string | null>(null);
+  const [panelHeight, setPanelHeight] = useState(240);
   const hostRef = useRef<HTMLDivElement | null>(null);
   const termsRef = useRef<
     Map<string, { term: Terminal; fit: FitAddon; el: HTMLDivElement }>
@@ -48,28 +87,37 @@ export const TerminalPanel: React.FC<Props> = ({
 
       const term = new Terminal({
         fontFamily: "'Geist Mono', ui-monospace, SFMono-Regular, monospace",
-        fontSize: 12,
-        lineHeight: 1.35,
+        fontSize: 12.5,
+        lineHeight: 1.4,
         cursorBlink: true,
-        theme: {
-          background: "#0f100f",
-          foreground: "#edf1ed",
-          cursor: "#0fbf75",
-          selectionBackground: "rgba(5, 168, 100, 0.3)",
-          black: "#161816",
-          green: "#0fbf75",
-          brightGreen: "#2cd38c",
-          blue: "#60a5fa",
-          cyan: "#22d3ee",
-          yellow: "#fbbf24",
-          red: "#fb7185",
-          magenta: "#c084fc",
-        },
+        cursorStyle: "bar",
+        cursorWidth: 2,
+        cursorInactiveStyle: "outline",
+        scrollback: 5000,
+        smoothScrollDuration: 60,
+        allowProposedApi: true,
+        theme: getTermTheme(),
       });
       const fit = new FitAddon();
       term.loadAddon(fit);
       term.loadAddon(new WebLinksAddon());
       term.open(el);
+
+      // Standard terminal Ctrl+C (copy if selection) / Ctrl+V (paste)
+      term.attachCustomKeyEventHandler((ev) => {
+        if (ev.type !== "keydown") return true;
+        if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "c" && term.hasSelection()) {
+          navigator.clipboard.writeText(term.getSelection()).catch(() => {});
+          return false;
+        }
+        if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "v") {
+          navigator.clipboard.readText().then((txt) => {
+            if (txt) invoke("pty_write", { tabId, data: txt }).catch(() => {});
+          }).catch(() => {});
+          return false;
+        }
+        return true;
+      });
       try {
         fit.fit();
       } catch {
@@ -222,6 +270,18 @@ export const TerminalPanel: React.FC<Props> = ({
     return () => ro.disconnect();
   }, [activeTabId]);
 
+  // Sync xterm theme when data-theme changes
+  useEffect(() => {
+    const mo = new MutationObserver(() => {
+      const next = getTermTheme();
+      for (const inst of termsRef.current.values()) {
+        inst.term.options.theme = next;
+      }
+    });
+    mo.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+    return () => mo.disconnect();
+  }, []);
+
   // Cleanup all PTY instances on unmount
   useEffect(() => {
     return () => {
@@ -251,10 +311,38 @@ export const TerminalPanel: React.FC<Props> = ({
     });
   };
 
+  const startResize = (e: React.MouseEvent) => {
+    e.preventDefault();
+    const startY = e.clientY;
+    const startH = panelHeight;
+    const onMove = (ev: MouseEvent) => {
+      const next = Math.min(520, Math.max(140, startH + (startY - ev.clientY)));
+      setPanelHeight(next);
+    };
+    const onUp = () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  };
+
   return (
-    <div className="flex h-[240px] shrink-0 flex-col border-t border-zinc-800 bg-[#0f100f]">
+    <div
+      style={{ height: panelHeight }}
+      className="relative flex shrink-0 flex-col border-t border-zinc-800 bg-zinc-950"
+    >
+      <div
+        role="separator"
+        aria-orientation="horizontal"
+        aria-label="Resize terminal"
+        onMouseDown={startResize}
+        className="group/tres absolute inset-x-0 -top-1 z-10 flex h-2 cursor-row-resize items-center justify-center"
+      >
+        <span className="h-[1px] w-full bg-transparent transition-colors group-hover/tres:h-[2px] group-hover/tres:bg-zinc-500/70" />
+      </div>
       <div className="flex h-[32px] shrink-0 items-center justify-between gap-2 border-b border-zinc-800/80 bg-zinc-900/50 px-2">
-        <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
+        <div role="tablist" aria-label="Terminal tabs" className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
           <TerminalIcon size={12} className="ml-1 shrink-0 text-accent-400" />
           {tabs.map((t) => (
             <div
@@ -267,6 +355,8 @@ export const TerminalPanel: React.FC<Props> = ({
             >
               <button
                 type="button"
+                role="tab"
+                aria-selected={t.id === activeTabId}
                 onClick={() => setActiveTabId(t.id)}
                 className="flex items-center gap-1"
               >
@@ -297,8 +387,11 @@ export const TerminalPanel: React.FC<Props> = ({
           </button>
         </div>
 
-        <div className="flex shrink-0 items-center gap-1">
-          <span className="hidden truncate font-mono text-[10px] text-zinc-500 md:inline">
+        <div className="flex shrink-0 items-center gap-1.5">
+          <span className="hidden truncate font-mono text-[11px] text-zinc-500 lg:inline">
+            Ctrl+Click path to open
+          </span>
+          <span className="hidden truncate font-mono text-[11px] text-zinc-500 md:inline">
             {cwd}
           </span>
           <button

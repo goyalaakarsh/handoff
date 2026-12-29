@@ -4,8 +4,21 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Handoff</title>
+    <script>
+      (function () {
+        try {
+          var t = localStorage.getItem("ho_theme");
+          if (t === "light" || t === "dark") {
+            document.documentElement.setAttribute("data-theme", t);
+          }
+          var a = localStorage.getItem("ho_accent");
+          if (a) document.documentElement.setAttribute("data-accent", a);
+        } catch (e) {}
+      })();
+    </script>
     <style>
       html, body, #root { margin: 0; padding: 0; background: #0f100f; color: #edf1ed; height: 100%; width: 100%; overflow: hidden; }
+      html[data-theme="light"], html[data-theme="light"] body, html[data-theme="light"] #root { background: #f8faf8; color: #0f120f; }
     </style>
   </head>
   <body>

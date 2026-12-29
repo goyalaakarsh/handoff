@@ -15,6 +15,7 @@ import {
   X,
 } from "lucide-react";
 import { CustomSelect } from "./CustomSelect";
+import { ConfirmButton, Toggle } from "./ui";
 import type { ExtensionsSnapshot } from "../types";
 
 type ExtTab = "mcp" | "skills" | "plugins" | "rules";
@@ -46,7 +47,7 @@ export const ExtensionsView: React.FC<Props> = ({
 
   // Add MCP form
   const [showAdd, setShowAdd] = useState(false);
-  const [mcpSource, setMcpSource] = useState<"claude" | "opencode" | "workspace">("claude");
+  const [mcpSource, setMcpSource] = useState<"claude" | "opencode" | "codex" | "workspace">("claude");
   const [mcpName, setMcpName] = useState("");
   const [mcpTransport, setMcpTransport] = useState<"stdio" | "remote">("stdio");
   const [mcpTarget, setMcpTarget] = useState("");
@@ -156,7 +157,11 @@ export const ExtensionsView: React.FC<Props> = ({
                 <Blocks size={16} className="text-accent-400" /> MCP, Skills & Plugins
               </h2>
               <p className="mt-0.5 text-[11.5px] text-zinc-400">
-                Unified read/write manager synced directly with your real CLI configs (`.bak` backup on every write).
+                Unified read/write manager synced directly with your real CLI configs (
+                <code className="rounded bg-zinc-800/80 px-1 py-0.5 font-mono text-[10.5px] text-zinc-200">
+                  .bak
+                </code>{" "}
+                backup on every write).
               </p>
             </div>
           </div>
@@ -228,7 +233,9 @@ export const ExtensionsView: React.FC<Props> = ({
               <CustomSelect
                 ariaLabel="Target config"
                 value={mcpSource}
-                onChange={(v) => setMcpSource(v as "claude" | "opencode" | "workspace")}
+                onChange={(v) =>
+                  setMcpSource(v as "claude" | "opencode" | "codex" | "workspace")
+                }
                 className="w-full rounded-md border border-zinc-700 bg-zinc-950"
                 options={[
                   { value: "claude", label: "Claude" },
@@ -358,12 +365,10 @@ export const ExtensionsView: React.FC<Props> = ({
                     >
                       {pingingId === m.id ? "Pinging…" : "Ping"}
                     </button>
-                    <button
-                      type="button"
-                      role="switch"
-                      aria-checked={m.enabled}
-                      title={m.enabled ? "Disable MCP server" : "Enable MCP server"}
-                      onClick={async () => {
+                    <Toggle
+                      checked={m.enabled}
+                      label={`${m.enabled ? "Disable" : "Enable"} MCP server ${m.name}`}
+                      onChange={async () => {
                         try {
                           await invoke("toggle_mcp_server", {
                             source: m.source,
@@ -377,18 +382,7 @@ export const ExtensionsView: React.FC<Props> = ({
                           notify(String(e));
                         }
                       }}
-                      className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition ${
-                        m.enabled
-                          ? "border-accent-500 bg-accent-600"
-                          : "border-zinc-700 bg-zinc-900"
-                      }`}
-                    >
-                      <span
-                        className={`inline-block h-3.5 w-3.5 rounded-full bg-white shadow transition-transform ${
-                          m.enabled ? "translate-x-[18px]" : "translate-x-[2px]"
-                        }`}
-                      />
-                    </button>
+                    />
                     <button
                       onClick={() => onOpenFile(m.config_path)}
                       className="rounded-md border border-zinc-700 bg-zinc-950 px-2.5 py-1 text-[10.5px] text-zinc-300 hover:bg-zinc-800 hover:text-zinc-100"
@@ -428,7 +422,11 @@ export const ExtensionsView: React.FC<Props> = ({
           <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
             {filteredSkills.length === 0 ? (
               <div className="col-span-full rounded-xl border border-zinc-800 bg-zinc-900/30 p-8 text-center text-zinc-500">
-                No `SKILL.md` files found.
+                No{" "}
+                <code className="rounded bg-zinc-800/80 px-1 py-0.5 font-mono text-[11px] text-zinc-300">
+                  SKILL.md
+                </code>{" "}
+                files found.
               </div>
             ) : (
               filteredSkills.map((s) => (
@@ -469,7 +467,11 @@ export const ExtensionsView: React.FC<Props> = ({
           <div className="space-y-2">
             {filteredPlugins.length === 0 ? (
               <div className="rounded-xl border border-zinc-800 bg-zinc-900/30 p-8 text-center text-zinc-500">
-                No installed plugins found in `~/.claude/plugins/installed_plugins.json`.
+                No installed plugins found in{" "}
+                <code className="rounded bg-zinc-800/80 px-1 py-0.5 font-mono text-[11px] text-zinc-300">
+                  ~/.claude/plugins/installed_plugins.json
+                </code>
+                .
               </div>
             ) : (
               filteredPlugins.map((p) => (
@@ -541,15 +543,10 @@ export const ExtensionsView: React.FC<Props> = ({
                 </div>
                 <div className="flex shrink-0 items-center gap-1.5">
                   {r.exists && ["AGENTS.md", "CLAUDE.md", "GEMINI.md"].includes(r.name) && (
-                    <button
-                      onClick={async () => {
-                        if (
-                          !window.confirm(
-                            `Overwrite the other rule files (AGENTS.md / CLAUDE.md / GEMINI.md) with "${r.name}"? (.bak backups will be saved)`
-                          )
-                        ) {
-                          return;
-                        }
+                    <ConfirmButton
+                      confirmLabel="Overwrite all"
+                      confirmClassName="rounded-md bg-accent-600 px-2.5 py-1 text-[10.5px] font-medium text-white hover:bg-accent-500"
+                      onConfirm={async () => {
                         try {
                           const updated = await invoke<string[]>("sync_rules_files", {
                             workspaceCwd,
@@ -564,7 +561,7 @@ export const ExtensionsView: React.FC<Props> = ({
                       className="rounded-md border border-accent-500/40 bg-accent-500/10 px-2.5 py-1 text-[10.5px] font-medium text-accent-300 hover:bg-accent-500/20"
                     >
                       Sync to all
-                    </button>
+                    </ConfirmButton>
                   )}
                   <button
                     onClick={() => onOpenFile(r.path)}

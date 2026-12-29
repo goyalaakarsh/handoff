@@ -1193,7 +1193,7 @@ pub fn open_target(target: &str, kind: &str) -> Result<(), String> {
                 .map_err(|e| e.to_string())?;
             Ok(())
         }
-        "browser" => {
+        "browser" | "default" => {
             silent_cmd("rundll32")
                 .args(["url.dll,FileProtocolHandler", target])
                 .spawn()

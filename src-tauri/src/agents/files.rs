@@ -176,6 +176,42 @@ pub(crate) fn encode_base64(input: &[u8]) -> String {
     out
 }
 
+pub fn read_file_data_url(path: &str) -> Result<String, String> {
+    let p = Path::new(path);
+    let meta = std::fs::metadata(p).map_err(|e| e.to_string())?;
+    if meta.len() > 25 * 1024 * 1024 {
+        return Err("File too large for inline preview (>25 MB). Open externally.".into());
+    }
+    let bytes = std::fs::read(p).map_err(|e| e.to_string())?;
+    let ext = p
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_lowercase();
+    let mime = match ext.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        "gif" => "image/gif",
+        "svg" => "image/svg+xml",
+        "bmp" => "image/bmp",
+        "ico" => "image/x-icon",
+        "ttf" => "font/ttf",
+        "otf" => "font/otf",
+        "woff" => "font/woff",
+        "woff2" => "font/woff2",
+        "pdf" => "application/pdf",
+        "mp3" => "audio/mpeg",
+        "wav" => "audio/wav",
+        "ogg" => "audio/ogg",
+        "m4a" => "audio/mp4",
+        "mp4" => "video/mp4",
+        "webm" => "video/webm",
+        _ => return Err("Unsupported binary format for inline preview.".into()),
+    };
+    Ok(format!("data:{mime};base64,{}", encode_base64(&bytes)))
+}
+
 pub fn save_pasted_image(bytes: Vec<u8>, ext: &str) -> Result<String, String> {
     let clean_ext = match ext.to_lowercase().trim_start_matches('.') {
         "png" | "jpg" | "jpeg" | "webp" | "gif" => {

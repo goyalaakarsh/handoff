@@ -2,14 +2,13 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import {
+  ArrowDown,
   ArrowUp,
   Blocks,
-  Bot,
+  Check,
   ChevronRight,
-  Columns2,
   Copy,
   Download,
-  ExternalLink,
   FolderSearch,
   GitBranch,
   Loader2,
@@ -32,11 +31,14 @@ import {
   Trash2,
   X,
 } from "lucide-react";
+import { AppMenu } from "./components/AppMenu";
 import { AskQuestionCard, type AskQuestionPayload } from "./components/AskQuestionCard";
 import { AttachmentChip } from "./components/AttachmentChip";
 import { CommandPalette } from "./components/CommandPalette";
 import { CustomSelect } from "./components/CustomSelect";
 import { FileEditorModal } from "./components/FileEditorModal";
+import { PromptDotsNav } from "./components/PromptDotsNav";
+import logoUrl from "./assets/logo.png";
 import { estimateCostUsd, formatUsd } from "./cost";
 import { Inspector, type InspectorTab } from "./components/Inspector";
 import {
@@ -45,7 +47,6 @@ import {
   ManageModelsModal,
 } from "./components/ManageModelsModal";
 import { MarkdownView } from "./components/MarkdownView";
-import { ParallelGrid } from "./components/ParallelGrid";
 import { PermissionCard, type PermissionRequestPayload } from "./components/PermissionCard";
 import { QueueBar } from "./components/QueueBar";
 import { SettingsView, type AppPreferences, type SettingsTab } from "./components/SettingsView";
@@ -109,6 +110,21 @@ const DEFAULT_APP_PREFS: AppPreferences = {
   wrapDiffs: true,
   showTelemetry: true,
   reduceMotion: false,
+  conversationWidth: "default",
+  conversationSteps: "default",
+  showQuotaRing: true,
+  notificationsEnabled: true,
+  notifyPermissions: true,
+  notifyQuestions: true,
+  notifyErrors: true,
+  soundEnabled: false,
+  soundVolume: 40,
+  timelineDetail: 2,
+  showThinking: true,
+  showTools: true,
+  showChangedFilesBar: true,
+  uiFont: "Instrument Sans",
+  codeFont: "Geist Mono",
 };
 
 function loadAppPrefs(): AppPreferences {
@@ -281,13 +297,6 @@ function extractEditedFiles(
   return out;
 }
 
-const STARTER_PROMPTS = [
-  "Summarize this repository’s structure and key entry points",
-  "Review the current uncommitted git diff for bugs or regressions",
-  "Find performance bottlenecks or unused dead code in this project",
-  "Write a concise README section explaining how to build and run",
-];
-
 export default function App() {
   const [cfg, setCfg] = useState<HandoffConfig>({
     workspaces: [],
@@ -313,8 +322,15 @@ export default function App() {
     setTerminalOpen(true);
     setPendingTermCmd({ id: Date.now(), command });
   }, []);
-  const [splitMode, setSplitMode] = useState(false);
-  const [secondaryId, setSecondaryId] = useState<string | null>(null);
+  const [openTabIds, setOpenTabIds] = useState<string[]>(() => {
+    try {
+      const r = localStorage.getItem("ho_open_tabs_v1");
+      const parsed = r ? JSON.parse(r) : [];
+      return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === "string") : [];
+    } catch {
+      return [];
+    }
+  });
   const [draftMap, setDraftMap] = useState<Record<string, string>>({});
   const [attachMap, setAttachMap] = useState<Record<string, string[]>>({});
   const [agyQuota, setAgyQuota] = useState<
@@ -341,10 +357,15 @@ export default function App() {
     });
   }, []);
   const [changedFiles, setChangedFiles] = useState<string[]>([]);
+  const [fileNumStats, setFileNumStats] = useState<
+    { path: string; added: number; deleted: number; status: string }[]
+  >([]);
+  const [externalDiffFile, setExternalDiffFile] = useState<{ id: number; path: string } | null>(null);
+  const [quotaPopoverOpen, setQuotaPopoverOpen] = useState(false);
+  const quotaPopoverRef = useRef<HTMLDivElement | null>(null);
   const [diffStat, setDiffStat] = useState("");
   const [numStat, setNumStat] = useState<{ added: number; deleted: number }>({ added: 0, deleted: 0 });
   const [cwdFiles, setCwdFiles] = useState<{ name: string; path: string; is_dir: boolean }[]>([]);
-  const [toast, setToast] = useState<string | null>(null);
   const [zoom, setZoom] = useState<number>(() => getCurrentZoom());
   const [theme, setTheme] = useState<"dark" | "light">(() => {
     try {
@@ -387,11 +408,15 @@ export default function App() {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [changesExpanded, setChangesExpanded] = useState(false);
   const [dismissedChangesKey, setDismissedChangesKey] = useState("");
-  const [secondaryDraft, setSecondaryDraft] = useState("");
   const [byokProviders, setByokProviders] = useState<
     { id: string; label: string; default_model: string }[]
   >([]);
   const [discoveredSkills, setDiscoveredSkills] = useState<{ name: string; description: string }[]>([]);
+  const [extMcp, setExtMcp] = useState<{ name: string; source?: string }[]>([]);
+  const [extPlugins, setExtPlugins] = useState<{ name: string; source?: string }[]>([]);
+  const [extSubmenu, setExtSubmenu] = useState<"mcp" | "plugins" | "skills" | null>(null);
+  const [headerRenaming, setHeaderRenaming] = useState(false);
+  const [headerRenameDraft, setHeaderRenameDraft] = useState("");
   const [slashMapBySession, setSlashMapBySession] = useState<Record<string, string[]>>({});
   const [pendingPerm, setPendingPerm] = useState<PermissionRequestPayload | null>(null);
   const [pendingQuestion, setPendingQuestion] = useState<AskQuestionPayload | null>(null);
@@ -425,6 +450,8 @@ export default function App() {
   const [lastDetectMsg, setLastDetectMsg] = useState<string | null>(null);
   const [providerPrefs, setProviderPrefs] = useState<ProviderPrefsMap>(() => loadProviderPrefs());
   const [appPrefs, setAppPrefs] = useState<AppPreferences>(() => loadAppPrefs());
+  const appPrefsRef = useRef<AppPreferences>(appPrefs);
+  appPrefsRef.current = appPrefs;
   const [draggingFiles, setDraggingFiles] = useState(false);
 
   const menuRef = useRef<HTMLDivElement | null>(null);
@@ -434,16 +461,18 @@ export default function App() {
   const chatScrollRef = useRef<HTMLDivElement | null>(null);
   const closedStackRef = useRef<AgentSession[]>([]);
   const [isNearBottom, setIsNearBottom] = useState(true);
+  const isNearBottomRef = useRef(true);
+  const [activePromptIdx, setActivePromptIdx] = useState(0);
+  const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
+  const [copiedUserMsgId, setCopiedUserMsgId] = useState<string | null>(null);
+  const [copiedCwd, setCopiedCwd] = useState(false);
   const [findOpen, setFindOpen] = useState(false);
   const [findQuery, setFindQuery] = useState("");
   const sessionsRef = useRef<AgentSession[]>([]);
   sessionsRef.current = sessions;
-  const toastTimer = useRef<number | null>(null);
 
-  const notify = useCallback((msg: string) => {
-    setToast(msg);
-    if (toastTimer.current) window.clearTimeout(toastTimer.current);
-    toastTimer.current = window.setTimeout(() => setToast(null), 3200);
+  const notify = useCallback((_msg: string) => {
+    // Pill alert popups disabled per user preference
   }, []);
 
   useEffect(() => {
@@ -469,6 +498,17 @@ export default function App() {
       "data-reduce-motion",
       appPrefs.reduceMotion ? "true" : "false"
     );
+    const ui = (appPrefs.uiFont || "Instrument Sans").trim();
+    const code = (appPrefs.codeFont || "Geist Mono").trim();
+    document.documentElement.style.setProperty(
+      "--font-sans",
+      `"${ui}", "Instrument Sans", "Segoe UI", system-ui, sans-serif`
+    );
+    document.documentElement.style.setProperty(
+      "--font-mono",
+      `"${code}", "Geist Mono", ui-monospace, SFMono-Regular, monospace`
+    );
+    document.body.style.fontFamily = `"${ui}", "Instrument Sans", "Segoe UI", system-ui, sans-serif`;
     try {
       localStorage.setItem(APP_PREFS_KEY, JSON.stringify(appPrefs));
     } catch {
@@ -650,14 +690,33 @@ export default function App() {
     [sessions, activeId]
   );
 
-  const secondarySession = useMemo(() => {
-    if (!splitMode) return null;
-    if (secondaryId && secondaryId !== activeId) {
-      const found = sessions.find((s) => s.id === secondaryId);
-      if (found) return found;
-    }
-    return sessions.find((s) => s.id !== activeId) ?? null;
-  }, [splitMode, secondaryId, activeId, sessions]);
+  useEffect(() => {
+    if (!activeId) return;
+    setOpenTabIds((prev) => {
+      const next = prev.includes(activeId) ? prev : [...prev, activeId];
+      try {
+        localStorage.setItem("ho_open_tabs_v1", JSON.stringify(next));
+      } catch {
+        /* ignore */
+      }
+      return next;
+    });
+  }, [activeId]);
+
+  useEffect(() => {
+    if (sessions.length === 0) return;
+    const valid = new Set(sessions.map((s) => s.id));
+    setOpenTabIds((prev) => {
+      const filtered = prev.filter((id) => valid.has(id));
+      if (filtered.length === prev.length) return prev;
+      try {
+        localStorage.setItem("ho_open_tabs_v1", JSON.stringify(filtered));
+      } catch {
+        /* ignore */
+      }
+      return filtered;
+    });
+  }, [sessions]);
 
   const handleComposerPaste = useCallback(
     async (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
@@ -739,6 +798,9 @@ export default function App() {
     invoke<{ added: number; deleted: number }>("git_numstat", { cwd })
       .then((ns) => setNumStat(ns ?? { added: 0, deleted: 0 }))
       .catch(() => setNumStat({ added: 0, deleted: 0 }));
+    invoke<{ path: string; added: number; deleted: number; status: string }[]>("git_file_numstat", { cwd })
+      .then((list) => setFileNumStats(Array.isArray(list) ? list : []))
+      .catch(() => setFileNumStats([]));
     invoke<{ name: string; path: string; is_dir: boolean }[]>("list_dir", { path: cwd })
       .then((list) => setCwdFiles(Array.isArray(list) ? list : []))
       .catch(() => setCwdFiles([]));
@@ -971,9 +1033,29 @@ export default function App() {
                 ? `${getProviderMeta(s.provider).label} hit an error in "${s.title}"`
                 : `${getProviderMeta(s.provider).label} finished "${s.title}"`;
               notify(msg);
-              if (typeof Notification !== "undefined" && Notification.permission === "granted") {
+              if (
+                appPrefsRef.current.notificationsEnabled &&
+                typeof Notification !== "undefined" &&
+                Notification.permission === "granted"
+              ) {
                 try {
                   new Notification("Handoff", { body: msg });
+                } catch {
+                  /* ignore */
+                }
+              }
+              if (appPrefsRef.current.soundEnabled && appPrefsRef.current.soundVolume > 0) {
+                try {
+                  const ctx = new AudioContext();
+                  const osc = ctx.createOscillator();
+                  const gain = ctx.createGain();
+                  osc.type = "sine";
+                  osc.frequency.value = hadError ? 330 : 660;
+                  gain.gain.value = (appPrefsRef.current.soundVolume / 100) * 0.12;
+                  osc.connect(gain);
+                  gain.connect(ctx.destination);
+                  osc.start();
+                  osc.stop(ctx.currentTime + 0.16);
                 } catch {
                   /* ignore */
                 }
@@ -1155,20 +1237,55 @@ export default function App() {
 
   useEffect(() => {
     invoke<{
-      mcp_servers?: unknown[];
-      plugins?: unknown[];
+      mcp_servers?: { name?: string; id?: string; source?: string }[];
+      plugins?: { name?: string; id?: string; source?: string }[];
       skills?: { name: string; description: string }[];
     }>("scan_extensions", {
       workspaceCwd: activeSession?.cwd ?? cfg.workspaces[0] ?? null,
     })
       .then((snap) => {
+        const uniqSkills: { name: string; description: string }[] = [];
+        const seenSkill = new Set<string>();
         if (Array.isArray(snap?.skills)) {
-          setDiscoveredSkills(snap.skills.map((sk) => ({ name: sk.name, description: sk.description })));
+          for (const sk of snap.skills) {
+            const key = (sk.name || "").trim().toLowerCase();
+            if (!key || seenSkill.has(key)) continue;
+            seenSkill.add(key);
+            uniqSkills.push({ name: sk.name, description: sk.description });
+          }
         }
+        setDiscoveredSkills(uniqSkills);
+
+        const uniqMcp: { name: string; source?: string }[] = [];
+        const seenMcp = new Set<string>();
+        if (Array.isArray(snap?.mcp_servers)) {
+          for (const m of snap.mcp_servers) {
+            const name = (m.name || m.id || "server").trim();
+            const key = name.toLowerCase();
+            if (seenMcp.has(key)) continue;
+            seenMcp.add(key);
+            uniqMcp.push({ name, source: m.source });
+          }
+        }
+        setExtMcp(uniqMcp);
+
+        const uniqPlug: { name: string; source?: string }[] = [];
+        const seenPlug = new Set<string>();
+        if (Array.isArray(snap?.plugins)) {
+          for (const p of snap.plugins) {
+            const name = (p.name || p.id || "plugin").trim();
+            const key = name.toLowerCase();
+            if (seenPlug.has(key)) continue;
+            seenPlug.add(key);
+            uniqPlug.push({ name, source: p.source });
+          }
+        }
+        setExtPlugins(uniqPlug);
+
         setExtCounts({
-          mcp: Array.isArray(snap?.mcp_servers) ? snap.mcp_servers.length : 0,
-          plugins: Array.isArray(snap?.plugins) ? snap.plugins.length : 0,
-          skills: Array.isArray(snap?.skills) ? snap.skills.length : 0,
+          mcp: uniqMcp.length,
+          plugins: uniqPlug.length,
+          skills: uniqSkills.length,
         });
       })
       .catch(() => {});
@@ -1180,6 +1297,17 @@ export default function App() {
     el.style.height = "auto";
     el.style.height = `${Math.min(el.scrollHeight, 240)}px`;
   }, [draft, activeId]);
+
+  useEffect(() => {
+    if (!quotaPopoverOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (quotaPopoverRef.current && !quotaPopoverRef.current.contains(e.target as Node)) {
+        setQuotaPopoverOpen(false);
+      }
+    };
+    window.addEventListener("mousedown", onDown);
+    return () => window.removeEventListener("mousedown", onDown);
+  }, [quotaPopoverOpen]);
 
   useEffect(() => {
     if (!extOpen) return;
@@ -1224,14 +1352,34 @@ export default function App() {
     };
   }, []);
 
+  const lastMsg = activeSession?.messages[activeSession.messages.length - 1];
+  const lastMsgToolCount = lastMsg?.tools?.length ?? 0;
+  const lastMsgThoughtCount = lastMsg?.thoughts?.length ?? 0;
+
   useEffect(() => {
-    if (isNearBottom) {
-      scrollEndRef.current?.scrollIntoView({ behavior: "auto" });
-    }
+    isNearBottomRef.current = true;
+    setIsNearBottom(true);
+    window.requestAnimationFrame(() => {
+      const el = chatScrollRef.current;
+      if (el) el.scrollTop = el.scrollHeight;
+    });
+  }, [activeId]);
+
+  useEffect(() => {
+    if (!isNearBottomRef.current) return;
+    const el = chatScrollRef.current;
+    if (!el) return;
+    window.requestAnimationFrame(() => {
+      if (isNearBottomRef.current && chatScrollRef.current) {
+        chatScrollRef.current.scrollTop = chatScrollRef.current.scrollHeight;
+      }
+    });
   }, [
     activeSession?.messages.length,
-    activeSession?.messages[activeSession.messages.length - 1]?.text,
-    isNearBottom,
+    lastMsg?.text,
+    lastMsgToolCount,
+    lastMsgThoughtCount,
+    activeSession?.status,
   ]);
 
   const isolateInWorktree = useCallback(async () => {
@@ -1269,11 +1417,15 @@ export default function App() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
+        // Yield to higher-priority modals/popovers so they close one layer at a time
+        if (editingFile || manageModelsOpen || paletteOpen) {
+          if (paletteOpen) setPaletteOpen(false);
+          return;
+        }
         setOverlay("none");
         setMenuOpen(false);
         setExtOpen(false);
         setRenamingId(null);
-        setPaletteOpen(false);
         setFindOpen(false);
       } else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "f") {
         e.preventDefault();
@@ -1324,13 +1476,58 @@ export default function App() {
         setActiveId(s.id);
         setOverlay("none");
         window.setTimeout(() => composerRef.current?.focus(), 0);
+      } else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key === ",") {
+        e.preventDefault();
+        setSettingsInitialTab("general");
+        setOverlay((o) => (o === "settings" ? "none" : "settings"));
+      } else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key === "/") {
+        e.preventDefault();
+        setSettingsInitialTab("shortcuts");
+        setOverlay("settings");
+      } else if ((e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && e.key.toLowerCase() === "b") {
+        e.preventDefault();
+        setSidebarOpen((v) => !v);
+      } else if ((e.ctrlKey || e.metaKey) && e.key === "Tab") {
+        if (openTabIds.length > 1) {
+          e.preventDefault();
+          const curIdx = activeId ? openTabIds.indexOf(activeId) : 0;
+          const step = e.shiftKey ? -1 : 1;
+          const nextIdx = (curIdx + step + openTabIds.length) % openTabIds.length;
+          setActiveId(openTabIds[nextIdx]);
+          setOverlay("none");
+        }
+      } else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "w") {
+        if (activeId && openTabIds.length > 0) {
+          e.preventDefault();
+          setOpenTabIds((prev) => {
+            const idx = prev.indexOf(activeId);
+            const next = prev.filter((id) => id !== activeId);
+            try {
+              localStorage.setItem("ho_open_tabs_v1", JSON.stringify(next));
+            } catch {
+              /* ignore */
+            }
+            if (next.length > 0) {
+              setActiveId(next[Math.min(idx, next.length - 1)]);
+            }
+            return next;
+          });
+        }
+      } else if ((e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && e.key.toLowerCase() === "e") {
+        e.preventDefault();
+        setInspectorOpen((v) => !v);
+      } else if (e.ctrlKey && e.altKey && e.key.toLowerCase() === "b") {
+        e.preventDefault();
+        setInspectorTab("preview");
+        setInspectorOpen(true);
+      } else if (e.ctrlKey && e.altKey && e.key.toLowerCase() === "p") {
+        e.preventDefault();
+        setInspectorTab("files");
+        setInspectorOpen(true);
       } else if (e.ctrlKey && e.altKey && e.key.toLowerCase() === "r") {
         e.preventDefault();
-        if (activeSession) {
-          invoke("open_target", { target: activeSession.cwd, kind: "pushpull" }).catch((err) =>
-            notify(String(err))
-          );
-        }
+        setInspectorTab("files");
+        setInspectorOpen(true);
       } else if ((e.ctrlKey || e.metaKey) && e.key === "`") {
         e.preventDefault();
         setTerminalOpen((v) => !v);
@@ -1348,7 +1545,7 @@ export default function App() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [activeSession, cfg, agents, isolateInWorktree, notify]);
+  }, [activeSession, cfg, agents, isolateInWorktree, notify, editingFile, manageModelsOpen, paletteOpen, sessions]);
 
   const spawnSession = (provider: ProviderId, cwdOverride?: string) => {
     const cwd = cwdOverride ?? activeSession?.cwd ?? cfg.workspaces[0] ?? "E:\\Projects";
@@ -1425,6 +1622,8 @@ export default function App() {
     const attach = [...attachments];
     setDraft("");
     setAttachments([]);
+    isNearBottomRef.current = true;
+    setIsNearBottom(true);
     if (activeSession.status === "running") {
       if (queueBehavior === "immediate") {
         pendingSteerRef.current[activeSession.id] = { text, attachments: attach };
@@ -1572,17 +1771,6 @@ export default function App() {
     () => (activeSession?.messages ?? []).flatMap((m) => m.tools ?? []),
     [activeSession?.messages]
   );
-  const onOpenChangedFile = useCallback(
-    (path: string) => {
-      if (changedFiles.length > 0) {
-        setInspectorTab("files");
-        setInspectorOpen(true);
-      } else {
-        setEditingFile(path);
-      }
-    },
-    [changedFiles.length]
-  );
 
   const totalTokens = activeSession
     ? activeSession.inputTokens + activeSession.outputTokens
@@ -1660,6 +1848,12 @@ export default function App() {
             });
             notify("Closed chat — Ctrl+Shift+T to restore");
           }}
+          onTogglePin={(id) => {
+            setSessions((prev) =>
+              prev.map((x) => (x.id === id ? { ...x, pinned: !x.pinned } : x))
+            );
+          }}
+          onForkSession={(src) => forkSession(src)}
           onSelectWorkspace={(path) => {
             if (activeSession && activeSession.messages.length === 0) {
               updateActiveSession({ cwd: path });
@@ -1678,8 +1872,16 @@ export default function App() {
                 persistConfig({ ...cfg, workspaces: [picked, ...cfg.workspaces] });
               }
               spawnSession(activeSession?.provider ?? "agy", picked);
-              notify(`Added project: ${folderLabel(picked)}`);
             }
+          }}
+          onReorderWorkspaces={(next) => {
+            persistConfig({ ...cfg, workspaces: next });
+          }}
+          onRemoveWorkspace={(path) => {
+            persistConfig({
+              ...cfg,
+              workspaces: cfg.workspaces.filter((w) => w !== path),
+            });
           }}
           onIsolateWorktree={isolateInWorktree}
           onToggleOverlay={(view) => {
@@ -1689,9 +1891,6 @@ export default function App() {
             } else if (view === "extensions") {
               setSettingsInitialTab("extensions");
               setOverlay("settings");
-            } else if (view === "guide") {
-              setSettingsInitialTab("guide");
-              setOverlay("settings");
             } else {
               setSettingsInitialTab("general");
               setOverlay((o) => (o === "settings" ? "none" : "settings"));
@@ -1700,14 +1899,225 @@ export default function App() {
         />
       )}
 
-      {/* Right Column: TopBar + Main Workspace + Slim StatusBar */}
+      {/* Right Column: Session Tabs Bar + TopBar + Main Workspace + Slim StatusBar */}
       <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+      {/* Session Tabs Bar (above topbar, uniform width, starts right of sidebar) */}
+      {openTabIds.length > 0 && (
+        <div
+          role="tablist"
+          aria-label="Open sessions"
+          className="flex h-[34px] shrink-0 items-center gap-1 overflow-x-auto border-b border-zinc-800/80 bg-zinc-950 px-2 select-none"
+        >
+          {openTabIds.map((tid) => {
+            const tabSession = sessions.find((s) => s.id === tid);
+            if (!tabSession) return null;
+            const isTabActive = tid === activeId;
+            const folderName = folderLabel(tabSession.cwd);
+            const initial = (folderName[0] || "C").toUpperCase();
+            return (
+              <div
+                key={tid}
+                role="tab"
+                aria-selected={isTabActive}
+                onClick={() => {
+                  setActiveId(tid);
+                  setOverlay("none");
+                }}
+                className={`group/tab relative flex h-[25px] w-[176px] shrink-0 cursor-pointer items-center gap-1.5 rounded-md px-2 text-[11px] transition-colors ${
+                  isTabActive
+                    ? "bg-zinc-800/95 text-zinc-100"
+                    : "text-zinc-400 hover:bg-zinc-900 hover:text-zinc-200"
+                }`}
+              >
+                <span className="flex h-4 w-4 shrink-0 items-center justify-center rounded bg-zinc-800/90 text-[9px] font-semibold text-zinc-300 ring-1 ring-zinc-700/60">
+                  {initial}
+                </span>
+                <span className="min-w-0 flex-1 truncate">{tabSession.title}</span>
+                {tabSession.status === "running" && (
+                  <Loader2 size={10} className="shrink-0 animate-spin text-accent-400" />
+                )}
+                {tabSession.status === "error" && (
+                  <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-rose-400" />
+                )}
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setOpenTabIds((prev) => {
+                      const idx = prev.indexOf(tid);
+                      const next = prev.filter((id) => id !== tid);
+                      try {
+                        localStorage.setItem("ho_open_tabs_v1", JSON.stringify(next));
+                      } catch {
+                        /* ignore */
+                      }
+                      if (tid === activeId && next.length > 0) {
+                        setActiveId(next[Math.min(idx, next.length - 1)]);
+                      }
+                      return next;
+                    });
+                  }}
+                  aria-label={`Close tab ${tabSession.title}`}
+                  className={`flex h-4 w-4 shrink-0 items-center justify-center rounded text-zinc-500 transition-colors hover:bg-zinc-700 hover:text-zinc-100 ${
+                    isTabActive ? "opacity-100" : "opacity-0 group-hover/tab:opacity-100"
+                  }`}
+                >
+                  <X size={10} />
+                </button>
+              </div>
+            );
+          })}
+          <button
+            type="button"
+            onClick={() => spawnSession(activeSession?.provider ?? "agy")}
+            aria-label="New session tab"
+            title="New tab (Ctrl+Shift+N)"
+            className="ml-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-zinc-500 transition-colors hover:bg-zinc-800 hover:text-zinc-200"
+          >
+            <Plus size={13} />
+          </button>
+        </div>
+      )}
+
       {/* Calm Minimal TopBar */}
-      <header className="relative z-30 flex h-[48px] shrink-0 items-center justify-between gap-2 border-b border-zinc-800/80 bg-zinc-950 px-3 select-none">
+      <header className="relative z-30 flex h-[44px] shrink-0 items-center justify-between gap-2 border-b border-zinc-800/80 bg-zinc-950 px-3 select-none">
         {activeSession?.status === "running" && (
           <div className="ho-progress-track pointer-events-none absolute inset-x-0 bottom-0 h-[2px]" />
         )}
         <div className="flex min-w-0 items-center gap-2">
+          <AppMenu
+            groups={[
+              {
+                label: "File",
+                items: [
+                  {
+                    label: "New Session",
+                    shortcut: "Ctrl+Shift+N",
+                    onClick: () => spawnSession(activeSession?.provider ?? "agy"),
+                  },
+                  {
+                    label: "Add Project…",
+                    onClick: async () => {
+                      const picked = await invoke<string | null>("pick_folder", {
+                        title: "Add Project / Workspace Folder",
+                      });
+                      if (picked && !cfg.workspaces.includes(picked)) {
+                        persistConfig({ ...cfg, workspaces: [picked, ...cfg.workspaces] });
+                      }
+                      if (picked) spawnSession(activeSession?.provider ?? "agy", picked);
+                    },
+                  },
+                  {
+                    label: "Settings",
+                    shortcut: "Ctrl+,",
+                    dividerBefore: true,
+                    onClick: () => {
+                      setSettingsInitialTab("general");
+                      setOverlay("settings");
+                    },
+                  },
+                ],
+              },
+              {
+                label: "View",
+                items: [
+                  {
+                    label: sidebarOpen ? "Hide Sidebar" : "Show Sidebar",
+                    shortcut: "Ctrl+Shift+B",
+                    onClick: () => setSidebarOpen((v) => !v),
+                  },
+                  {
+                    label: inspectorOpen ? "Hide Right Panel" : "Show Right Panel",
+                    shortcut: "Ctrl+Shift+E",
+                    onClick: () => setInspectorOpen((v) => !v),
+                  },
+                  {
+                    label: "Browser (Web tab)",
+                    shortcut: "Ctrl+Alt+B",
+                    onClick: () => {
+                      setInspectorTab("preview");
+                      setInspectorOpen(true);
+                    },
+                  },
+                  {
+                    label: "Files & Diff",
+                    shortcut: "Ctrl+Alt+P",
+                    onClick: () => {
+                      setInspectorTab("files");
+                      setInspectorOpen(true);
+                    },
+                  },
+                  {
+                    label: terminalOpen ? "Hide Terminal" : "Toggle Terminal",
+                    shortcut: "Ctrl+`",
+                    onClick: () => setTerminalOpen((v) => !v),
+                  },
+                  {
+                    label: "Toggle Dark / Light",
+                    dividerBefore: true,
+                    onClick: () => setTheme((t) => (t === "dark" ? "light" : "dark")),
+                  },
+                  {
+                    label: "Reset Zoom",
+                    shortcut: "Ctrl+0",
+                    onClick: () => resetZoom(),
+                  },
+                ],
+              },
+              {
+                label: "Go",
+                items: [
+                  {
+                    label: "Command Palette",
+                    shortcut: "Ctrl+K",
+                    onClick: () => setPaletteOpen(true),
+                  },
+                  {
+                    label: "Providers & Auth",
+                    dividerBefore: true,
+                    onClick: () => {
+                      setSettingsInitialTab("providers");
+                      setOverlay("settings");
+                    },
+                  },
+                  {
+                    label: "MCP & Skills",
+                    onClick: () => {
+                      setSettingsInitialTab("extensions");
+                      setOverlay("settings");
+                    },
+                  },
+                  {
+                    label: "Usage & Quotas",
+                    onClick: () => {
+                      setSettingsInitialTab("usage");
+                      setOverlay("settings");
+                    },
+                  },
+                ],
+              },
+              {
+                label: "Help",
+                items: [
+                  {
+                    label: "Keyboard Shortcuts",
+                    onClick: () => {
+                      setSettingsInitialTab("shortcuts");
+                      setOverlay("settings");
+                    },
+                  },
+                  {
+                    label: "About Handoff",
+                    dividerBefore: true,
+                    onClick: () => {
+                      setSettingsInitialTab("about");
+                      setOverlay("settings");
+                    },
+                  },
+                ],
+              },
+            ]}
+          />
           {!sidebarOpen && (
             <>
               <button
@@ -1729,50 +2139,41 @@ export default function App() {
           )}
           {activeSession && (
             <>
-              <span className="truncate text-[12.5px] font-medium text-zinc-200">
-                {activeSession.title}
-              </span>
+              {headerRenaming ? (
+                <input
+                  autoFocus
+                  value={headerRenameDraft}
+                  onChange={(e) => setHeaderRenameDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      updateActiveSession({ title: headerRenameDraft.trim() || activeSession.title });
+                      setHeaderRenaming(false);
+                    } else if (e.key === "Escape") {
+                      setHeaderRenaming(false);
+                    }
+                  }}
+                  onBlur={() => {
+                    updateActiveSession({ title: headerRenameDraft.trim() || activeSession.title });
+                    setHeaderRenaming(false);
+                  }}
+                  className="w-64 rounded-md border border-zinc-600 bg-zinc-900 px-2 py-0.5 text-[12.5px] font-medium text-zinc-100"
+                />
+              ) : (
+                <span
+                  onDoubleClick={() => {
+                    setHeaderRenameDraft(activeSession.title);
+                    setHeaderRenaming(true);
+                  }}
+                  title="Double-click to rename"
+                  className="cursor-text truncate text-[12.5px] font-medium text-zinc-200"
+                >
+                  {activeSession.title}
+                </span>
+              )}
               {activeSession.branch && (
                 <span className="hidden items-center gap-1 rounded-full bg-zinc-900 px-2 py-0.5 font-mono text-[10px] text-accent-300 md:inline-flex">
                   <GitBranch size={10} /> {activeSession.branch}
                 </span>
-              )}
-              {activeSession.providerSessionId && (
-                <span
-                  className="hidden rounded-full bg-zinc-900/80 px-2 py-0.5 font-mono text-[9.5px] text-zinc-500 ring-1 ring-zinc-800 lg:inline-flex"
-                  title={`Multi-turn resume active (${activeSession.providerSessionId})`}
-                >
-                  Resumed
-                </span>
-              )}
-              {activeSession.runtimeMode && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (activeSession.runtimeMode === "acp") {
-                      invoke("restart_acp_session", { sessionId: activeSession.id })
-                        .then(() => notify("Restarted warm ACP process"))
-                        .catch(() => {});
-                    }
-                  }}
-                  className={`hidden items-center gap-1 rounded-full px-2 py-0.5 font-mono text-[9.5px] ring-1 transition lg:inline-flex ${
-                    activeSession.runtimeMode === "acp"
-                      ? "bg-emerald-500/10 text-emerald-300 ring-emerald-500/30 hover:bg-emerald-500/20"
-                      : "bg-zinc-900/80 text-zinc-400 ring-zinc-800"
-                  }`}
-                  title={
-                    activeSession.runtimeMode === "acp"
-                      ? "Warm persistent ACP session active — click to restart process"
-                      : activeSession.runtimeNote || "Running in one-shot CLI fallback mode"
-                  }
-                >
-                  <span
-                    className={`h-1.5 w-1.5 rounded-full ${
-                      activeSession.runtimeMode === "acp" ? "bg-emerald-400" : "bg-zinc-500"
-                    }`}
-                  />
-                  {activeSession.runtimeMode === "acp" ? "Live ACP" : "One-Shot"}
-                </button>
               )}
             </>
           )}
@@ -1805,47 +2206,154 @@ export default function App() {
               <Blocks size={14} />
             </button>
             {extOpen && (
-              <div className="absolute right-0 top-full z-[90] mt-1.5 w-48 overflow-hidden rounded-xl border border-zinc-700/80 bg-zinc-900/98 p-1 text-[11.5px] shadow-2xl backdrop-blur-sm">
+              <div
+                onMouseLeave={() => setExtSubmenu(null)}
+                className="absolute right-0 top-full z-[90] mt-1.5 w-52 rounded-xl border border-zinc-700 bg-zinc-900 p-1 text-[11.5px] shadow-2xl"
+              >
                 <div className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
                   Extensions
                 </div>
                 {(
                   [
-                    ["MCP", extCounts.mcp],
-                    ["Plugins", extCounts.plugins],
-                    ["Skills", extCounts.skills],
-                  ] as const
-                ).map(([label, count]) => (
-                  <button
-                    key={label}
-                    type="button"
-                    onClick={() => {
-                      setExtOpen(false);
-                      setSettingsInitialTab("extensions");
-                      setOverlay("settings");
-                    }}
-                    className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-zinc-200 hover:bg-zinc-800"
+                    { key: "mcp" as const, label: "MCP Servers", count: extCounts.mcp },
+                    { key: "plugins" as const, label: "Plugins", count: extCounts.plugins },
+                    { key: "skills" as const, label: "Skills", count: extCounts.skills },
+                  ]
+                ).map(({ key, label, count }) => (
+                  <div
+                    key={key}
+                    className="relative"
+                    onMouseEnter={() => setExtSubmenu(key)}
                   >
-                    <span>{label}</span>
-                    <span className="flex items-center gap-1 font-mono text-[10px] text-zinc-400">
-                      {count} <ChevronRight size={10} />
-                    </span>
-                  </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setExtOpen(false);
+                        setExtSubmenu(null);
+                        setSettingsInitialTab("extensions");
+                        setOverlay("settings");
+                      }}
+                      className={`flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-zinc-200 transition ${
+                        extSubmenu === key ? "bg-zinc-800" : "hover:bg-zinc-800"
+                      }`}
+                    >
+                      <span>{label}</span>
+                      <span className="flex items-center gap-1 font-mono text-[10px] text-zinc-400">
+                        {count} <ChevronRight size={10} />
+                      </span>
+                    </button>
+                    {extSubmenu === key && (
+                      <div className="absolute right-full top-0 z-[95] mr-1.5 max-h-80 w-60 overflow-y-auto rounded-xl border border-zinc-700 bg-zinc-900 p-1.5 shadow-2xl">
+                        {key === "mcp" &&
+                          (extMcp.length > 0 ? (
+                            extMcp.map((m) => (
+                              <button
+                                key={m.name}
+                                type="button"
+                                onClick={() => {
+                                  setExtOpen(false);
+                                  setExtSubmenu(null);
+                                  setSettingsInitialTab("extensions");
+                                  setOverlay("settings");
+                                }}
+                                className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-[11.5px] text-zinc-200 hover:bg-zinc-800"
+                              >
+                                <span className="truncate font-mono">{m.name}</span>
+                              </button>
+                            ))
+                          ) : (
+                            <div className="px-2.5 py-2 text-[11px] text-zinc-500">No MCP servers</div>
+                          ))}
+                        {key === "plugins" &&
+                          (extPlugins.length > 0 ? (
+                            extPlugins.map((p) => (
+                              <button
+                                key={p.name}
+                                type="button"
+                                onClick={() => {
+                                  setExtOpen(false);
+                                  setExtSubmenu(null);
+                                  setSettingsInitialTab("extensions");
+                                  setOverlay("settings");
+                                }}
+                                className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-[11.5px] text-zinc-200 hover:bg-zinc-800"
+                              >
+                                <span className="truncate font-mono">{p.name}</span>
+                              </button>
+                            ))
+                          ) : (
+                            <div className="px-2.5 py-2 text-[11px] text-zinc-500">No plugins</div>
+                          ))}
+                        {key === "skills" &&
+                          (discoveredSkills.length > 0 ? (
+                            discoveredSkills.map((sk) => (
+                              <button
+                                key={sk.name}
+                                type="button"
+                                onClick={() => {
+                                  setDraft((prev) =>
+                                    prev.trim() ? `${prev.trim()} /${sk.name} ` : `/${sk.name} `
+                                  );
+                                  setExtOpen(false);
+                                  setExtSubmenu(null);
+                                  composerRef.current?.focus();
+                                }}
+                                className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-[11.5px] text-zinc-200 hover:bg-zinc-800"
+                              >
+                                <span className="truncate font-mono">{sk.name}</span>
+                              </button>
+                            ))
+                          ) : (
+                            <div className="px-2.5 py-2 text-[11px] text-zinc-500">No skills</div>
+                          ))}
+                        <div className="my-1 border-t border-zinc-800" />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setExtOpen(false);
+                            setExtSubmenu(null);
+                            setSettingsInitialTab("extensions");
+                            setOverlay("settings");
+                          }}
+                          className="flex w-full items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[11px] font-medium text-accent-400 hover:bg-zinc-800"
+                        >
+                          Manage all extensions…
+                        </button>
+                      </div>
+                    )}
+                  </div>
                 ))}
               </div>
             )}
           </div>
           <button
-            onClick={() =>
-              activeSession &&
-              invoke("open_target", { target: activeSession.cwd, kind: "pushpull" }).catch((e) =>
-                notify(String(e))
-              )
-            }
-            className="flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium text-zinc-400 transition hover:bg-zinc-900 hover:text-zinc-100"
-            title="Open workspace in PushPull"
+            type="button"
+            onClick={() => setInspectorOpen((v) => !v)}
+            className={`rounded-md p-1.5 transition ${
+              inspectorOpen
+                ? "bg-zinc-800 text-zinc-100"
+                : "text-zinc-400 hover:bg-zinc-900 hover:text-zinc-100"
+            }`}
+            title={inspectorOpen ? "Close panel (Ctrl+Shift+E)" : "Open panel (Ctrl+Shift+E)"}
+            aria-label={inspectorOpen ? "Close right panel" : "Open right panel"}
           >
-            <ExternalLink size={11} /> <span className="hidden md:inline">PushPull</span>
+            {inspectorOpen ? <PanelRightClose size={14} /> : <PanelRightOpen size={14} />}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setSettingsInitialTab("general");
+              setOverlay((o) => (o === "settings" ? "none" : "settings"));
+            }}
+            className={`rounded-md p-1.5 transition ${
+              overlay === "settings"
+                ? "bg-zinc-800 text-zinc-100"
+                : "text-zinc-400 hover:bg-zinc-900 hover:text-zinc-100"
+            }`}
+            title="Settings (Ctrl+,)"
+            aria-label="Settings"
+          >
+            <Settings size={14} />
           </button>
           {activeSession && (
             <div ref={menuRef} className="relative">
@@ -1856,12 +2364,13 @@ export default function App() {
                     ? "bg-zinc-800 text-zinc-100"
                     : "text-zinc-400 hover:bg-zinc-900 hover:text-zinc-100"
                 }`}
+                title="Session actions"
                 aria-label="Session actions"
               >
                 <MoreVertical size={14} />
               </button>
               {menuOpen && (
-                <div className="absolute right-0 top-full z-[90] mt-1.5 w-52 overflow-hidden rounded-xl border border-zinc-700/80 bg-zinc-900/98 p-1 text-[11.5px] shadow-2xl backdrop-blur-sm">
+                <div className="absolute right-0 top-full z-[90] mt-1.5 w-52 overflow-hidden rounded-xl border border-zinc-700/80 bg-zinc-900 p-1 text-[11.5px] shadow-2xl">
                   <button
                     onClick={() => {
                       setMenuOpen(false);
@@ -1901,7 +2410,6 @@ export default function App() {
                       const pack = `Continuing work from **${getProviderMeta(activeSession.provider).label}** on workspace \`${activeSession.cwd}\`.\n\n## Context Summary\n${recent}${files}\n\nPlease review the current state and continue cleanly.`;
                       setDraft(pack);
                       setMenuOpen(false);
-                      notify("Handoff pack inserted — switch provider & press Send!");
                     }}
                     className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-accent-300 hover:bg-zinc-800"
                   >
@@ -1913,9 +2421,8 @@ export default function App() {
                       const body = activeSession.messages
                         .map((m) => `## ${m.role === "user" ? "User" : "Assistant"}\n\n${m.text}\n`)
                         .join("\n");
-                      navigator.clipboard.writeText(header + body);
+                      navigator.clipboard.writeText(header + body).catch(() => {});
                       setMenuOpen(false);
-                      notify("Exported session Markdown to clipboard");
                     }}
                     className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-zinc-200 hover:bg-zinc-800"
                   >
@@ -1923,9 +2430,8 @@ export default function App() {
                   </button>
                   <button
                     onClick={() => {
-                      navigator.clipboard.writeText(activeSession.cwd);
+                      navigator.clipboard.writeText(activeSession.cwd).catch(() => {});
                       setMenuOpen(false);
-                      notify("Copied workspace path");
                     }}
                     className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-zinc-200 hover:bg-zinc-800"
                   >
@@ -1944,16 +2450,6 @@ export default function App() {
                   <button
                     onClick={() => {
                       setMenuOpen(false);
-                      setSettingsInitialTab("general");
-                      setOverlay("settings");
-                    }}
-                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-zinc-200 hover:bg-zinc-800"
-                  >
-                    <Settings size={12} className="text-zinc-400" /> Settings
-                  </button>
-                  <button
-                    onClick={() => {
-                      setMenuOpen(false);
                       closedStackRef.current.push(activeSession);
                       invoke("stop_session", { sessionId: activeSession.id }).catch(() => {});
                       invoke("db_delete_session", { id: activeSession.id }).catch(() => {});
@@ -1962,7 +2458,6 @@ export default function App() {
                         if (activeId === activeSession.id) setActiveId(next[0]?.id ?? null);
                         return next;
                       });
-                      notify("Closed chat — Ctrl+Shift+T to restore");
                     }}
                     className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-rose-400 hover:bg-zinc-800"
                   >
@@ -1972,36 +2467,30 @@ export default function App() {
               )}
             </div>
           )}
-          <button
-            onClick={() => setSplitMode((v) => !v)}
-            className={`rounded-md p-1.5 transition ${
-              splitMode
-                ? "bg-zinc-800 text-accent-400"
-                : "text-zinc-400 hover:bg-zinc-900 hover:text-zinc-100"
-            }`}
-            title="Toggle side-by-side Split View"
-          >
-            <Columns2 size={14} />
-          </button>
-          <button
-            onClick={() => setInspectorOpen((v) => !v)}
-            className={`rounded-md p-1.5 transition ${
-              inspectorOpen
-                ? "bg-zinc-800 text-zinc-100"
-                : "text-zinc-400 hover:bg-zinc-900 hover:text-zinc-100"
-            }`}
-            title={inspectorOpen ? "Close right panel" : "Open right panel"}
-          >
-            {inspectorOpen ? <PanelRightClose size={14} /> : <PanelRightOpen size={14} />}
-          </button>
         </div>
       </header>
 
-      {/* Main Chat + Split + Right Inspector */}
+      {/* Main Chat + Right Inspector */}
       <div className="flex min-h-0 flex-1 overflow-hidden">
 
         {/* Center Reading Column & Floating Pill Composer */}
-        <main className="relative flex min-h-0 min-w-0 flex-1 flex-col bg-zinc-950">
+        <main
+          className={`relative flex min-h-0 min-w-0 flex-1 flex-col bg-zinc-950 ${
+            !activeSession || activeSession.messages.length === 0 ? "justify-center" : ""
+          }`}
+        >
+          {activeSession && activeSession.messages.length > 0 && (
+            <PromptDotsNav
+              messages={activeSession.messages}
+              activeIndex={activePromptIdx}
+              onJump={(msgId, idx) => {
+                setActivePromptIdx(idx);
+                isNearBottomRef.current = false;
+                const el = document.getElementById(`msg-${msgId}`);
+                if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
+              }}
+            />
+          )}
           {findOpen && (
             <div className="absolute right-6 top-3 z-30 flex items-center gap-1.5 rounded-xl border border-zinc-700 bg-zinc-900/95 px-2.5 py-1.5 shadow-xl backdrop-blur-sm">
               <input
@@ -2038,42 +2527,31 @@ export default function App() {
             onScroll={(e) => {
               const el = e.currentTarget;
               const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
-              setIsNearBottom(dist < 120);
+              const near = dist < 80;
+              isNearBottomRef.current = near;
+              setIsNearBottom((prev) => (prev === near ? prev : near));
             }}
-            className="min-h-0 flex-1 overflow-y-auto px-6 pt-6 pb-40"
+            className={
+              !activeSession || activeSession.messages.length === 0
+                ? "hidden"
+                : "min-h-0 flex-1 overflow-y-auto px-4 pt-6 pb-8 sm:px-6"
+            }
           >
-            {!activeSession || activeSession.messages.length === 0 ? (
-              <div className="mx-auto flex h-full max-w-2xl flex-col items-center justify-center text-center">
-                <div className="mb-4 flex h-11 w-11 items-center justify-center rounded-2xl bg-zinc-900 text-accent-400 ring-1 ring-zinc-800">
-                  <Bot size={22} />
-                </div>
-                <h1 className="text-2xl font-semibold tracking-tight text-zinc-100">
-                  What should we build?
-                </h1>
-                <p className="mt-2 text-xs text-zinc-500">
-                  {activeAgentMeta?.installed
-                    ? `${activeAgentMeta.name} is ready in ${folderLabel(activeSession?.cwd ?? "E:\\Projects")}`
-                    : `${activeAgentMeta?.name ?? "Agent"} CLI not found — sign in or install from Accounts`}
-                </p>
-                {activeSession && (
-                  <div className="mt-6 grid w-full max-w-xl grid-cols-1 gap-2 sm:grid-cols-2">
-                    {STARTER_PROMPTS.map((sp) => (
-                      <button
-                        key={sp}
-                        onClick={() => dispatchPrompt(activeSession.id, sp, [])}
-                        className="rounded-xl border border-zinc-800/80 bg-zinc-900/40 px-3.5 py-2.5 text-left text-[11.5px] leading-snug text-zinc-300 transition hover:border-zinc-700 hover:bg-zinc-900 hover:text-zinc-100"
-                      >
-                        {sp}
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
-            ) : (
-              <div className="mx-auto max-w-[740px] space-y-6">
+            {!activeSession || activeSession.messages.length === 0 ? null : (
+              <div
+                className={`mx-auto w-full space-y-8 ${
+                  appPrefs.conversationWidth === "narrow"
+                    ? "max-w-[640px]"
+                    : appPrefs.conversationWidth === "wide"
+                      ? "max-w-[980px]"
+                      : appPrefs.conversationWidth === "fill"
+                        ? "max-w-none"
+                        : "max-w-[780px]"
+                }`}
+              >
                 {activeSession.messages.map((m) =>
                   m.role === "user" ? (
-                    <div key={m.id} className="group flex flex-col items-end gap-1.5">
+                    <div key={m.id} id={`msg-${m.id}`} className="group flex scroll-mt-6 flex-col items-end gap-1.5">
                       {m.attachments && m.attachments.length > 0 && (
                         <div className="flex flex-wrap justify-end gap-1.5">
                           {m.attachments.map((a) => (
@@ -2081,20 +2559,30 @@ export default function App() {
                           ))}
                         </div>
                       )}
-                      <div className="max-w-[85%] rounded-2xl bg-zinc-900 px-4 py-2.5 text-[13px] leading-relaxed text-zinc-100 ring-1 ring-zinc-800/80">
+                      <div className="max-w-[88%] rounded-2xl bg-zinc-900 px-4 py-3 text-[13.5px] leading-[1.68] text-zinc-100 ring-1 ring-zinc-800/80 sm:max-w-[82%]">
                         {m.text}
                       </div>
                       <div className="flex items-center gap-1 opacity-0 transition group-hover:opacity-100">
                         <button
                           type="button"
                           onClick={() => {
-                            navigator.clipboard.writeText(m.text);
-                            notify("Copied prompt");
+                            navigator.clipboard.writeText(m.text).catch(() => {});
+                            setCopiedUserMsgId(m.id);
+                            window.setTimeout(
+                              () => setCopiedUserMsgId((cur) => (cur === m.id ? null : cur)),
+                              1400
+                            );
                           }}
-                          className="rounded px-1.5 py-0.5 text-[10px] text-zinc-500 hover:bg-zinc-900 hover:text-zinc-200"
-                          title="Copy prompt"
+                          className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10.5px] text-zinc-500 hover:bg-zinc-900 hover:text-zinc-200"
                         >
-                          Copy
+                          {copiedUserMsgId === m.id ? (
+                            <>
+                              <Check size={10} className="text-emerald-400" />
+                              <span className="text-emerald-400">Copied</span>
+                            </>
+                          ) : (
+                            "Copy"
+                          )}
                         </button>
                         <button
                           type="button"
@@ -2103,52 +2591,57 @@ export default function App() {
                             if (m.attachments && m.attachments.length > 0) {
                               setAttachments(m.attachments);
                             }
-                            notify("Loaded into composer for editing");
                           }}
-                          className="rounded px-1.5 py-0.5 text-[10px] text-zinc-500 hover:bg-zinc-900 hover:text-zinc-200"
-                          title="Edit & resend"
+                          className="rounded px-1.5 py-0.5 text-[10.5px] text-zinc-500 hover:bg-zinc-900 hover:text-zinc-200"
                         >
                           Edit
                         </button>
                         <button
                           type="button"
                           onClick={() => dispatchPrompt(activeSession.id, m.text, m.attachments ?? [])}
-                          className="rounded px-1.5 py-0.5 text-[10px] text-zinc-500 hover:bg-zinc-900 hover:text-accent-300"
-                          title="Retry prompt"
+                          className="rounded px-1.5 py-0.5 text-[10.5px] text-zinc-500 hover:bg-zinc-900 hover:text-accent-300"
                         >
                           Retry
                         </button>
                       </div>
                     </div>
                   ) : (
-                    <div key={m.id} className="space-y-2.5 text-[13px] leading-relaxed text-zinc-200">
+                    <div key={m.id} className="space-y-3.5 text-[13.5px] leading-[1.72] text-zinc-200">
                       {m.blocks && m.blocks.length > 0 ? (
                         <div className="space-y-2">
                           {m.blocks.map((b, bi) =>
                             b.type === "thought" ? (
-                              <details key={`th-${bi}`} className="group text-[11.5px] text-zinc-500">
-                                <summary className="inline-flex cursor-pointer list-none items-center gap-1 hover:text-zinc-300">
-                                  <ChevronRight size={12} className="transition group-open:rotate-90" />
-                                  <span>Thought</span>
-                                </summary>
-                                <pre className="mt-1.5 whitespace-pre-wrap border-l border-zinc-800 pl-3 font-mono text-[11px] leading-5 text-zinc-400">
-                                  {b.text}
-                                </pre>
-                              </details>
+                              appPrefs.showThinking ? (
+                                <details
+                                  key={`th-${bi}`}
+                                  open={appPrefs.conversationSteps === "verbose" ? true : undefined}
+                                  className="group text-[11.5px] text-zinc-500"
+                                >
+                                  <summary className="inline-flex cursor-pointer list-none items-center gap-1 hover:text-zinc-300">
+                                    <ChevronRight size={12} className="transition group-open:rotate-90" />
+                                    <span>Thought</span>
+                                  </summary>
+                                  <pre className="mt-1.5 whitespace-pre-wrap border-l border-zinc-800 pl-3 font-mono text-[11px] leading-5 text-zinc-400">
+                                    {b.text}
+                                  </pre>
+                                </details>
+                              ) : null
                             ) : b.type === "tool" ? (
-                              <ToolCard
-                                key={b.tool.id ?? `tc-${bi}`}
-                                name={b.tool.name}
-                                input={b.tool.input}
-                                output={b.tool.output}
-                                status={b.tool.status}
-                                exitCode={b.tool.exitCode}
-                                durationMs={b.tool.durationMs}
-                                diff={b.tool.diff}
-                                isSubagent={b.tool.isSubagent}
-                                subagentRole={b.tool.subagentRole}
-                                onRunInTerminal={runInTerminal}
-                              />
+                              appPrefs.showTools ? (
+                                <ToolCard
+                                  key={b.tool.id ?? `tc-${bi}`}
+                                  name={b.tool.name}
+                                  input={b.tool.input}
+                                  output={b.tool.output}
+                                  status={b.tool.status}
+                                  exitCode={b.tool.exitCode}
+                                  durationMs={b.tool.durationMs}
+                                  diff={b.tool.diff}
+                                  isSubagent={b.tool.isSubagent}
+                                  subagentRole={b.tool.subagentRole}
+                                  onRunInTerminal={runInTerminal}
+                                />
+                              ) : null
                             ) : !m.authError && !m.quotaError && !m.error && !m.cancelled ? (
                               <MarkdownView key={`tx-${bi}`} text={b.text} />
                             ) : null
@@ -2209,7 +2702,7 @@ export default function App() {
                                 )
                                 .catch((e) => notify(String(e)))
                             }
-                            className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-amber-500 px-3 py-1.5 text-[11.5px] font-semibold text-zinc-950 hover:bg-amber-400"
+                            className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-amber-500 px-3 py-1.5 text-[11.5px] font-semibold text-[#0f100f] hover:bg-amber-400"
                           >
                             <LogIn size={12} /> Sign in
                           </button>
@@ -2286,7 +2779,7 @@ export default function App() {
                           </div>
                           <button
                             onClick={() => setManageModelsOpen(true)}
-                            className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-amber-500 px-3 py-1.5 text-[11.5px] font-semibold text-zinc-950 hover:bg-amber-400"
+                            className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-amber-500 px-3 py-1.5 text-[11.5px] font-semibold text-[#0f100f] hover:bg-amber-400"
                           >
                             Switch model
                           </button>
@@ -2311,79 +2804,124 @@ export default function App() {
                         </div>
                       ) : null}
 
-                      {m.tools && m.tools.length > 0 && (() => {
-                        const edited = extractEditedFiles(m.tools);
-                        if (edited.length === 0) return null;
-                        return (
+                      {appPrefs.showTelemetry && (
+                        <div className="pt-1.5">
+                          <div className="group/tel relative inline-flex max-w-full flex-wrap items-center gap-x-2.5 gap-y-1 rounded-lg border border-zinc-800/80 bg-zinc-900/55 px-2.5 py-1 font-mono text-[10.5px] text-zinc-400">
+                            {m.durationMs != null ? (
+                              <span className="tabular-nums text-zinc-300">
+                                {(m.durationMs / 1000).toFixed(1)}s
+                              </span>
+                            ) : m.startedAt &&
+                              activeSession.status === "running" &&
+                              m.id === activeSession.messages[activeSession.messages.length - 1]?.id ? (
+                              <span className="inline-flex items-center gap-1 tabular-nums text-accent-400">
+                                <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-accent-400" />
+                                {Math.max(0, (tickNow - m.startedAt) / 1000).toFixed(1)}s
+                              </span>
+                            ) : null}
+                            {(m.inputTokens ?? 0) > 0 || (m.outputTokens ?? 0) > 0 ? (
+                              <>
+                                <span className="text-zinc-700">·</span>
+                                <span className="tabular-nums text-zinc-300">
+                                  {((m.inputTokens ?? 0) + (m.outputTokens ?? 0)) >= 1000
+                                    ? `${(((m.inputTokens ?? 0) + (m.outputTokens ?? 0)) / 1000).toFixed(1)}k tok`
+                                    : `${(m.inputTokens ?? 0) + (m.outputTokens ?? 0)} tok`}
+                                </span>
+                              </>
+                            ) : null}
+                            {m.provider && (
+                              <>
+                                <span className="text-zinc-700">·</span>
+                                <span className="text-zinc-400">{getProviderMeta(m.provider).label}</span>
+                              </>
+                            )}
+                            {m.model && (
+                              <>
+                                <span className="text-zinc-700">·</span>
+                                <span className="truncate text-zinc-500">{formatModelName(m.model)}</span>
+                              </>
+                            )}
+                            {/* Clean structured hover popover */}
+                            <div className="pointer-events-none invisible absolute bottom-full left-0 z-30 mb-1.5 w-56 rounded-xl border border-zinc-700/90 bg-zinc-900 p-2.5 text-[10.5px] opacity-0 shadow-xl transition group-hover/tel:visible group-hover/tel:opacity-100">
+                              <div className="space-y-1">
+                                {(m.inputTokens ?? 0) > 0 && (
+                                  <div className="flex justify-between">
+                                    <span className="text-zinc-500">Input</span>
+                                    <span className="font-mono text-zinc-200">{(m.inputTokens ?? 0).toLocaleString()}</span>
+                                  </div>
+                                )}
+                                {(m.outputTokens ?? 0) > 0 && (
+                                  <div className="flex justify-between">
+                                    <span className="text-zinc-500">Output</span>
+                                    <span className="font-mono text-zinc-200">{(m.outputTokens ?? 0).toLocaleString()}</span>
+                                  </div>
+                                )}
+                                {(m.cachedTokens ?? 0) > 0 && (
+                                  <div className="flex justify-between">
+                                    <span className="text-zinc-500">Cached</span>
+                                    <span className="font-mono text-zinc-200">{(m.cachedTokens ?? 0).toLocaleString()}</span>
+                                  </div>
+                                )}
+                                {(m.thinkingTokens ?? 0) > 0 && (
+                                  <div className="flex justify-between">
+                                    <span className="text-zinc-500">Thinking</span>
+                                    <span className="font-mono text-zinc-200">{(m.thinkingTokens ?? 0).toLocaleString()}</span>
+                                  </div>
+                                )}
+                                {m.effort && (
+                                  <div className="flex justify-between">
+                                    <span className="text-zinc-500">Effort</span>
+                                    <span className="capitalize text-zinc-200">{m.effort}</span>
+                                  </div>
+                                )}
+                                {m.tools?.length ? (
+                                  <div className="flex justify-between">
+                                    <span className="text-zinc-500">Tools</span>
+                                    <span className="font-mono text-zinc-200">{m.tools.length}</span>
+                                  </div>
+                                ) : null}
+                                {m.thoughts?.length ? (
+                                  <div className="flex justify-between">
+                                    <span className="text-zinc-500">Thoughts</span>
+                                    <span className="font-mono text-zinc-200">{m.thoughts.length}</span>
+                                  </div>
+                                ) : null}
+                                <div className="flex justify-between border-t border-zinc-800 pt-1">
+                                  <span className="text-zinc-500">Time</span>
+                                  <span className="font-mono text-zinc-300">
+                                    {new Date(m.ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
+                                  </span>
+                                </div>
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+                      )}
+                      {m.text && (
+                        <div className="flex items-center gap-1 pt-0.5">
                           <button
                             type="button"
-                            onClick={() => onOpenChangedFile(edited[0])}
-                            className="flex w-full items-center justify-between gap-2 rounded-xl border border-zinc-800/90 bg-zinc-900/60 px-3 py-2 text-left text-[11.5px] transition hover:border-zinc-700 hover:bg-zinc-900"
-                          >
-                            <span className="flex min-w-0 items-center gap-2">
-                              <span className="font-semibold text-zinc-100">
-                                {edited.length} file{edited.length === 1 ? "" : "s"} changed
-                              </span>
-                              <span className="truncate font-mono text-[10.5px] text-zinc-400">
-                                {edited.map((p) => p.split(/[\\/]/).pop()).join(", ")}
-                              </span>
-                            </span>
-                            <span className="shrink-0 rounded-md border border-zinc-700 bg-zinc-950 px-2 py-0.5 text-[10.5px] font-medium text-zinc-200">
-                              Review
-                            </span>
-                          </button>
-                        );
-                      })()}
-
-                      {appPrefs.showTelemetry && (
-                      <div
-                        className="flex flex-wrap items-center gap-x-2 gap-y-1 pt-1 font-mono text-[10px] text-zinc-500"
-                        title={[
-                          m.cachedTokens ? `${m.cachedTokens.toLocaleString()} cached` : null,
-                          m.thinkingTokens ? `${m.thinkingTokens.toLocaleString()} thinking` : null,
-                          m.effort ? `Effort: ${m.effort}` : null,
-                          m.tools?.length ? `${m.tools.length} tool(s)` : null,
-                          m.thoughts?.length ? `${m.thoughts.length} thought(s)` : null,
-                          new Date(m.ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
-                        ]
-                          .filter(Boolean)
-                          .join(" · ")}
-                      >
-                        {m.durationMs != null ? (
-                          <span className="text-zinc-400">{(m.durationMs / 1000).toFixed(1)}s</span>
-                        ) : m.startedAt &&
-                          activeSession.status === "running" &&
-                          m.id === activeSession.messages[activeSession.messages.length - 1]?.id ? (
-                          <span className="text-accent-400">
-                            Live · {Math.max(0, (tickNow - m.startedAt) / 1000).toFixed(1)}s
-                          </span>
-                        ) : null}
-                        {(m.inputTokens ?? 0) > 0 || (m.outputTokens ?? 0) > 0 ? (
-                          <span className="text-zinc-400">
-                            {((m.inputTokens ?? 0) + (m.outputTokens ?? 0)) >= 1000
-                              ? `${(((m.inputTokens ?? 0) + (m.outputTokens ?? 0)) / 1000).toFixed(1)}k tok`
-                              : `${(m.inputTokens ?? 0) + (m.outputTokens ?? 0)} tok`}
-                          </span>
-                        ) : null}
-                        {m.provider && (
-                          <span className="text-zinc-500">{getProviderMeta(m.provider).label}</span>
-                        )}
-                        {m.model && (
-                          <span className="truncate text-zinc-600">{formatModelName(m.model)}</span>
-                        )}
-                        {m.text && (
-                          <button
                             onClick={() => {
                               navigator.clipboard.writeText(m.text);
-                              notify("Copied response");
+                              setCopiedMsgId(m.id);
+                              window.setTimeout(() => setCopiedMsgId((cur) => (cur === m.id ? null : cur)), 1400);
                             }}
-                            className="inline-flex items-center gap-1 rounded px-1 py-0.5 text-zinc-500 transition hover:bg-zinc-900 hover:text-zinc-200"
-                            title="Copy response"
+                            className="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-[10.5px] text-zinc-500 transition hover:bg-zinc-900 hover:text-zinc-200"
+                            aria-label="Copy response"
                           >
-                            <Copy size={10} />
+                            {copiedMsgId === m.id ? (
+                              <>
+                                <Check size={11} className="text-emerald-400" />
+                                <span className="text-emerald-400">Copied</span>
+                              </>
+                            ) : (
+                              <>
+                                <Copy size={11} />
+                                <span>Copy</span>
+                              </>
+                            )}
                           </button>
-                        )}
-                      </div>
+                        </div>
                       )}
                     </div>
                   )
@@ -2392,23 +2930,51 @@ export default function App() {
               </div>
             )}
           </div>
-          {!isNearBottom && activeSession && activeSession.messages.length > 0 && (
-            <button
-              type="button"
-              onClick={() => {
-                setIsNearBottom(true);
-                scrollEndRef.current?.scrollIntoView({ behavior: "smooth" });
-              }}
-              className="absolute bottom-36 right-8 z-20 rounded-full border border-zinc-700 bg-zinc-900/95 px-3 py-1 text-[11px] font-medium text-zinc-200 shadow-xl hover:bg-zinc-800"
-            >
-              ↓ Jump to bottom
-            </button>
-          )}
-
           {/* Floating Pill Composer */}
           {activeSession && (
-            <div className="shrink-0 px-6 pb-4 pt-2">
-              <div className="mx-auto max-w-[740px]">
+            <div className="relative shrink-0 px-4 pb-4 pt-2 sm:px-6">
+              {activeSession.messages.length === 0 && (
+                <div className="mx-auto mb-5 flex items-center justify-center gap-3 select-none">
+                  <img
+                    src={logoUrl}
+                    alt="Handoff"
+                    className="h-9 w-9 rounded-xl border border-zinc-800/80 object-cover shadow-md"
+                  />
+                  <span className="text-[28px] font-semibold tracking-tight text-zinc-200">
+                    Handoff
+                  </span>
+                </div>
+              )}
+              {!isNearBottom && activeSession.messages.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    isNearBottomRef.current = true;
+                    setIsNearBottom(true);
+                    if (chatScrollRef.current) {
+                      chatScrollRef.current.scrollTo({
+                        top: chatScrollRef.current.scrollHeight,
+                        behavior: "smooth",
+                      });
+                    }
+                  }}
+                  aria-label="Jump to bottom"
+                  className="absolute -top-10 left-1/2 z-20 flex h-8 w-8 -translate-x-1/2 items-center justify-center rounded-full border border-zinc-700 bg-zinc-900 text-zinc-200 shadow-lg transition hover:bg-zinc-800 hover:text-white"
+                >
+                  <ArrowDown size={15} />
+                </button>
+              )}
+              <div
+                className={`mx-auto w-full ${
+                  appPrefs.conversationWidth === "narrow"
+                    ? "max-w-[640px]"
+                    : appPrefs.conversationWidth === "wide"
+                      ? "max-w-[980px]"
+                      : appPrefs.conversationWidth === "fill"
+                        ? "max-w-none"
+                        : "max-w-[780px]"
+                }`}
+              >
                 <QueueBar
                   queue={activeSession.queue}
                   status={activeSession.status}
@@ -2454,67 +3020,104 @@ export default function App() {
                 />
 
                 {(() => {
+                  if (!appPrefs.showChangedFilesBar) return null;
                   const toolEdited = extractEditedFiles(
                     activeSession.messages.flatMap((m) => m.tools ?? [])
                   );
-                  const gitPaths = changedFiles.map((l) => l.slice(3).trim()).filter(Boolean);
-                  const merged = Array.from(new Set([...toolEdited, ...gitPaths]));
+                  const statMap = new Map(
+                    fileNumStats.map((st) => [st.path.replace(/\\/g, "/").toLowerCase(), st])
+                  );
+                  const gitPaths = fileNumStats.length > 0
+                    ? fileNumStats.map((s) => s.path)
+                    : changedFiles.map((l) => l.slice(3).trim()).filter(Boolean);
+                  const merged = Array.from(
+                    new Set([...gitPaths, ...toolEdited.map((t) => t.replace(/\\/g, "/"))])
+                  );
                   const key = `${activeSession.id}::${merged.join("|")}`;
                   if (merged.length === 0 || dismissedChangesKey === key) return null;
                   return (
-                    <div className="mb-2 overflow-hidden rounded-xl border border-zinc-800 bg-zinc-900/90 text-[11.5px] shadow-lg">
+                    <div className="mb-2 overflow-hidden rounded-xl border border-zinc-800/90 bg-zinc-900/90 text-[11.5px] shadow-lg">
                       {changesExpanded && (
-                        <div className="max-h-36 divide-y divide-zinc-800/60 overflow-y-auto border-b border-zinc-800/80">
+                        <div className="max-h-52 divide-y divide-zinc-800/50 overflow-y-auto border-b border-zinc-800/80">
                           {merged.map((fp) => {
-                            const fullPath =
-                              fp.includes(":") || fp.startsWith("/")
-                                ? fp
-                                : `${activeSession.cwd.replace(/[\\/]+$/, "")}\\${fp.replace(/\//g, "\\")}`;
-                            const base = fp.split(/[\\/]/).pop() || fp;
+                            const norm = fp.replace(/\\/g, "/");
+                            const st =
+                              statMap.get(norm.toLowerCase()) ??
+                              statMap.get(
+                                norm
+                                  .toLowerCase()
+                                  .replace(`${activeSession.cwd.replace(/\\/g, "/").toLowerCase()}/`, "")
+                              );
+                            const base = norm.split("/").pop() || norm;
+                            const relPath =
+                              st?.path ??
+                              norm.replace(
+                                new RegExp(
+                                  `^${activeSession.cwd.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\\\\/g, "[\\\\/]")}[\\\\/]?`,
+                                  "i"
+                                ),
+                                ""
+                              );
                             return (
                               <button
                                 key={fp}
                                 type="button"
-                                onClick={() => setEditingFile(fullPath)}
-                                className="flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left transition hover:bg-zinc-800/60"
+                                onClick={() => {
+                                  setInspectorTab("files");
+                                  setInspectorOpen(true);
+                                  setExternalDiffFile({ id: Date.now(), path: relPath });
+                                }}
+                                className="flex w-full items-center gap-2.5 px-3 py-1.5 text-left transition hover:bg-zinc-800/60"
                               >
-                                <span className="truncate font-mono text-[11px] font-medium text-zinc-200">
+                                <span className="flex h-4 w-4 shrink-0 items-center justify-center rounded border border-amber-500/50 text-[8px] text-amber-400">
+                                  •
+                                </span>
+                                <span className="flex w-[74px] shrink-0 items-center gap-1.5 font-mono text-[10.5px] tabular-nums">
+                                  <span className="text-emerald-400">+{st?.added ?? 0}</span>
+                                  <span className="text-rose-400">-{st?.deleted ?? 0}</span>
+                                </span>
+                                <span className="shrink-0 text-[11.5px] font-medium text-zinc-100">
                                   {base}
                                 </span>
-                                <span className="truncate font-mono text-[10px] text-zinc-500">
-                                  {fp}
+                                <span className="min-w-0 truncate font-mono text-[10.5px] text-zinc-500">
+                                  {relPath}
                                 </span>
                               </button>
                             );
                           })}
                         </div>
                       )}
-                      <div className="flex items-center justify-between gap-2 px-3 py-1.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5">
                         <button
                           type="button"
                           onClick={() => setChangesExpanded((v) => !v)}
-                          className="flex items-center gap-1.5 font-medium text-zinc-200 hover:text-white"
+                          className="flex min-w-0 items-center gap-1.5 whitespace-nowrap font-medium text-zinc-200 hover:text-white"
                         >
+                          <span className="truncate">
+                            {merged.length} File{merged.length === 1 ? "" : "s"} With Changes
+                          </span>
                           <ChevronRight
                             size={12}
-                            className={`text-zinc-500 transition-transform ${changesExpanded ? "rotate-90" : ""}`}
+                            className={`shrink-0 text-zinc-400 transition-transform ${changesExpanded ? "-rotate-90" : "rotate-90"}`}
                           />
-                          {merged.length} File{merged.length === 1 ? "" : "s"} With Changes
                           {(numStat.added > 0 || numStat.deleted > 0) && (
-                            <span className="ml-1.5 font-mono text-[10.5px]">
+                            <span className="ml-1 shrink-0 font-mono text-[10.5px]">
                               <span className="text-emerald-400">+{numStat.added}</span>{" "}
                               <span className="text-rose-400">-{numStat.deleted}</span>
                             </span>
                           )}
                         </button>
-                        <div className="flex items-center gap-1.5">
+                        <div className="flex shrink-0 items-center gap-2">
                           <button
                             type="button"
                             onClick={() => {
                               setInspectorTab("files");
                               setInspectorOpen(true);
+                              if (merged[0]) {
+                                setExternalDiffFile({ id: Date.now(), path: merged[0] });
+                              }
                             }}
-                            className="rounded-md px-2 py-0.5 text-[10.5px] font-medium text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
+                            className="whitespace-nowrap rounded-md px-2 py-0.5 text-[11px] font-medium text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
                           >
                             Review
                           </button>
@@ -2524,7 +3127,7 @@ export default function App() {
                               setDismissedChangesKey(key);
                               setChangesExpanded(false);
                             }}
-                            className="rounded-md bg-accent-600 px-2.5 py-0.5 text-[10.5px] font-semibold text-white hover:bg-accent-500"
+                            className="whitespace-nowrap rounded-md bg-accent-600 px-2.5 py-0.5 text-[11px] font-semibold text-white hover:bg-accent-500"
                           >
                             Accept all
                           </button>
@@ -2692,8 +3295,8 @@ export default function App() {
                     className="max-h-[240px] min-h-[38px] w-full resize-none overflow-y-auto bg-transparent text-[13px] leading-relaxed text-zinc-100 outline-none placeholder:text-zinc-500"
                   />
 
-                  <div className="mt-1.5 flex items-center justify-between gap-2 text-[11px]">
-                    <div className="flex flex-wrap items-center gap-1">
+                  <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                    <div className="flex min-w-0 flex-wrap items-center gap-1">
                       <button
                         onClick={async () => {
                           const files = await invoke<string[]>("pick_files");
@@ -2871,28 +3474,154 @@ export default function App() {
                       )}
                     </div>
 
-                    <div className="flex items-center gap-2">
-                      {totalTokens > 0 && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setInspectorTab("tokens");
-                            setInspectorOpen(true);
-                          }}
-                          className="rounded-md px-1.5 py-0.5 font-mono text-[10px] text-zinc-500 transition hover:bg-zinc-800 hover:text-zinc-200"
-                          title="Session total (input + output) & estimated cost — click to inspect"
-                        >
-                          Session {totalTokens.toLocaleString()} tok ·{" "}
-                          {formatUsd(
-                            estimateCostUsd(
-                              activeSession.model,
-                              activeSession.inputTokens,
-                              activeSession.outputTokens,
-                              activeSession.cachedTokens ?? 0
-                            )
-                          )}
-                        </button>
-                      )}
+                    <div className="ml-auto flex shrink-0 items-center gap-2">
+                      {appPrefs.showQuotaRing && (() => {
+                        const isAgy = activeSession.provider === "agy";
+                        const minQuota =
+                          isAgy && agyQuota.length > 0
+                            ? Math.min(...agyQuota.map((q) => q.remaining_pct))
+                            : null;
+                        const ctxCap = 512_000;
+                        const usedPct = Math.min(100, Math.round((totalTokens / ctxCap) * 100));
+                        const ringPct = minQuota !== null ? minQuota : usedPct;
+                        const ringColor =
+                          minQuota !== null
+                            ? minQuota < 20
+                              ? "#f43f5e"
+                              : minQuota < 45
+                                ? "#f59e0b"
+                                : "var(--color-accent-400)"
+                            : usedPct > 80
+                              ? "#f43f5e"
+                              : "#a3a3ad";
+                        const r = 7;
+                        const circ = 2 * Math.PI * r;
+                        const offset = circ - (Math.max(4, ringPct) / 100) * circ;
+                        return (
+                          <div ref={quotaPopoverRef} className="relative">
+                            <button
+                              type="button"
+                              onClick={() => setQuotaPopoverOpen((v) => !v)}
+                              className="flex h-7 w-7 items-center justify-center rounded-full transition hover:bg-zinc-800"
+                              aria-label="Context & quota usage"
+                            >
+                              <svg width="18" height="18" viewBox="0 0 20 20" className="-rotate-90">
+                                <circle cx="10" cy="10" r={r} fill="none" stroke="rgb(255 255 255 / 0.14)" strokeWidth="2.2" />
+                                <circle
+                                  cx="10"
+                                  cy="10"
+                                  r={r}
+                                  fill="none"
+                                  stroke={ringColor}
+                                  strokeWidth="2.2"
+                                  strokeLinecap="round"
+                                  strokeDasharray={circ}
+                                  strokeDashoffset={offset}
+                                />
+                              </svg>
+                            </button>
+                            {quotaPopoverOpen && (
+                              <div className="absolute bottom-full right-0 z-[95] mb-2 w-72 overflow-hidden rounded-xl border border-zinc-700/90 bg-zinc-900 p-3.5 text-[11px] shadow-2xl">
+                                <div className="text-[11px] font-semibold text-zinc-400">
+                                  Context Window
+                                </div>
+                                <div className="mt-1 flex items-baseline justify-between">
+                                  <span className="font-semibold text-zinc-100">{usedPct}% used</span>
+                                  <span className="font-mono text-[10.5px] text-zinc-400">
+                                    {(totalTokens / 1000).toFixed(1)}k tok ·{" "}
+                                    {formatUsd(
+                                      estimateCostUsd(
+                                        activeSession.model,
+                                        activeSession.inputTokens,
+                                        activeSession.outputTokens,
+                                        activeSession.cachedTokens ?? 0
+                                      )
+                                    )}
+                                  </span>
+                                </div>
+                                <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-zinc-800">
+                                  <div
+                                    className="h-full rounded-full bg-zinc-400"
+                                    style={{ width: `${Math.max(2, usedPct)}%` }}
+                                  />
+                                </div>
+                                <div className="mt-2.5 space-y-1 text-[10.5px] text-zinc-400">
+                                  <div className="flex justify-between">
+                                    <span>Input</span>
+                                    <span className="font-mono text-zinc-200">
+                                      {activeSession.inputTokens.toLocaleString()}
+                                    </span>
+                                  </div>
+                                  <div className="flex justify-between">
+                                    <span>Output</span>
+                                    <span className="font-mono text-zinc-200">
+                                      {activeSession.outputTokens.toLocaleString()}
+                                    </span>
+                                  </div>
+                                  <div className="flex justify-between">
+                                    <span>Cached</span>
+                                    <span className="font-mono text-zinc-200">
+                                      {(activeSession.cachedTokens ?? 0).toLocaleString()}
+                                    </span>
+                                  </div>
+                                </div>
+
+                                {isAgy && agyQuota.length > 0 && (
+                                  <div className="mt-3 border-t border-zinc-800 pt-2.5">
+                                    <div className="mb-2 text-[11px] font-semibold text-zinc-400">
+                                      Usage · {getProviderMeta(activeSession.provider).label}
+                                    </div>
+                                    <div className="space-y-2">
+                                      {agyQuota.map((q) => {
+                                        const qr = 6.5;
+                                        const qc = 2 * Math.PI * qr;
+                                        const qo = qc - (Math.max(2, q.remaining_pct) / 100) * qc;
+                                        const qCol =
+                                          q.remaining_pct < 20
+                                            ? "#f43f5e"
+                                            : q.remaining_pct < 45
+                                              ? "#f59e0b"
+                                              : "#22c55e";
+                                        return (
+                                          <div key={q.label} className="flex items-center justify-between gap-2">
+                                            <div className="min-w-0">
+                                              <div className="truncate text-zinc-200">{q.label}</div>
+                                              {q.resets_at && (
+                                                <div className="text-[9.5px] text-zinc-500">
+                                                  Resets {new Date(q.resets_at).toLocaleDateString()}
+                                                </div>
+                                              )}
+                                            </div>
+                                            <div className="flex shrink-0 items-center gap-1.5">
+                                              <span className="font-mono text-[10.5px] text-zinc-300">
+                                                {q.remaining_pct}% left
+                                              </span>
+                                              <svg width="16" height="16" viewBox="0 0 18 18" className="-rotate-90">
+                                                <circle cx="9" cy="9" r={qr} fill="none" stroke="rgb(255 255 255 / 0.14)" strokeWidth="2" />
+                                                <circle
+                                                  cx="9"
+                                                  cy="9"
+                                                  r={qr}
+                                                  fill="none"
+                                                  stroke={qCol}
+                                                  strokeWidth="2"
+                                                  strokeLinecap="round"
+                                                  strokeDasharray={qc}
+                                                  strokeDashoffset={qo}
+                                                />
+                                              </svg>
+                                            </div>
+                                          </div>
+                                        );
+                                      })}
+                                    </div>
+                                  </div>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })()}
                       {activeSession.status === "running" && (
                         <button
                           onClick={() => {
@@ -2908,7 +3637,7 @@ export default function App() {
                       <button
                         disabled={!draft.trim()}
                         onClick={handleSendOrQueue}
-                        className="flex h-7 w-7 items-center justify-center rounded-full bg-zinc-100 text-zinc-950 transition hover:bg-white disabled:bg-zinc-800 disabled:text-zinc-500"
+                        className="flex h-7 w-7 items-center justify-center rounded-full bg-zinc-100 text-zinc-950 transition hover:opacity-90 disabled:bg-zinc-800 disabled:text-zinc-500"
                         title={activeSession.status === "running" ? "Queue prompt" : "Send"}
                       >
                         <ArrowUp size={14} strokeWidth={2.5} />
@@ -2921,29 +3650,6 @@ export default function App() {
           )}
         </main>
 
-        {/* Optional Side-by-Side Split View Pane */}
-        {splitMode && (
-          <ParallelGrid
-            activeSession={activeSession}
-            secondarySession={secondarySession}
-            sessions={sessions}
-            activeId={activeId}
-            secondaryDraft={secondaryDraft}
-            onDraftChange={setSecondaryDraft}
-            onSelectSecondary={setSecondaryId}
-            onSwapWithPrimary={(secId) => {
-              const prevActive = activeId;
-              setActiveId(secId);
-              setSecondaryId(prevActive);
-            }}
-            onClose={() => setSplitMode(false)}
-            onSpawnSession={spawnSession}
-            onDispatchPrompt={dispatchPrompt}
-            onRunInTerminal={runInTerminal}
-            notify={notify}
-          />
-        )}
-
         {/* Right Collapsible Inspector with live colored DiffView */}
         {inspectorOpen && activeSession && (
           <Inspector
@@ -2955,6 +3661,7 @@ export default function App() {
               activeSession.messages.flatMap((m) => m.tools ?? [])
             )}
             diffStat={diffStat}
+            externalDiffFile={externalDiffFile}
             allThoughts={allThoughts}
             allTools={allTools}
             totalTokens={totalTokens}
@@ -3046,15 +3753,22 @@ export default function App() {
                 {getProviderMeta(activeSession.provider).label}
               </span>
               <button
+                type="button"
                 onClick={() => {
-                  navigator.clipboard.writeText(activeSession.cwd);
-                  notify(`Copied: ${activeSession.cwd}`);
+                  navigator.clipboard.writeText(activeSession.cwd).catch(() => {});
+                  setCopiedCwd(true);
+                  window.setTimeout(() => setCopiedCwd(false), 1400);
                 }}
                 className="flex min-w-0 items-center gap-1 truncate font-mono hover:text-zinc-200"
-                title="Copy workspace path"
+                title={copiedCwd ? "Copied!" : "Copy workspace path"}
+                aria-label="Copy workspace path"
               >
                 <span className="truncate">{activeSession.cwd}</span>
-                <Copy size={9} className="shrink-0" />
+                {copiedCwd ? (
+                  <Check size={10} className="shrink-0 text-emerald-400" />
+                ) : (
+                  <Copy size={9} className="shrink-0" />
+                )}
               </button>
               <button
                 onClick={() => setTerminalOpen((v) => !v)}
@@ -3113,7 +3827,11 @@ export default function App() {
             setOverlay("none");
           }}
           onAction={(action) => {
-            if (action === "extensions") {
+            if (action === "new-session") {
+              spawnSession(activeSession?.provider ?? "claude");
+            } else if (action === "terminal") {
+              setTerminalOpen((v) => !v);
+            } else if (action === "extensions") {
               setSettingsInitialTab("extensions");
               setOverlay("settings");
             } else if (action === "accounts") {
@@ -3160,12 +3878,6 @@ export default function App() {
           onClose={() => setEditingFile(null)}
           notify={notify}
         />
-      )}
-
-      {toast && (
-        <div className="fixed bottom-8 left-1/2 z-[80] -translate-x-1/2 rounded-full border border-zinc-700 bg-zinc-900 px-4 py-1.5 text-xs text-zinc-100 shadow-lg">
-          {toast}
-        </div>
       )}
 
       <TooltipHost />

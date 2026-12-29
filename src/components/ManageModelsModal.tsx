@@ -1,6 +1,7 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { ChevronDown, ChevronRight, RotateCcw, Search, SlidersHorizontal, X } from "lucide-react";
 import type { AgentStatus, ProviderId } from "../types";
+import { Toggle } from "./ui";
 
 export function formatModelName(raw: string): string {
   const name = raw.includes("/") ? raw.split("/").slice(1).join("/") : raw;
@@ -141,6 +142,17 @@ export const ManageModelsModal: React.FC<Props> = ({
 
   const hiddenCount = hiddenModels.length + hiddenProviders.length;
 
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
   return (
     <div
       className="fixed inset-0 z-[100] flex items-center justify-center bg-black/60 p-4 backdrop-blur-[2px]"
@@ -222,21 +234,11 @@ export const ManageModelsModal: React.FC<Props> = ({
                       </span>
                     )}
                   </button>
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={groupVisible}
-                    onClick={() => onToggleProvider(g.key)}
-                    className={`relative h-5 w-9 shrink-0 rounded-full transition ${
-                      groupVisible ? "bg-accent-600" : "bg-zinc-700"
-                    }`}
-                  >
-                    <span
-                      className={`absolute top-0.5 h-4 w-4 rounded-full bg-white shadow transition-transform ${
-                        groupVisible ? "left-[18px]" : "left-0.5"
-                      }`}
-                    />
-                  </button>
+                  <Toggle
+                    checked={groupVisible}
+                    label={`Toggle provider ${g.label}`}
+                    onChange={() => onToggleProvider(g.key)}
+                  />
                 </div>
 
                 {isOpen && (
@@ -278,22 +280,13 @@ export const ManageModelsModal: React.FC<Props> = ({
                               {m.raw}
                             </div>
                           </div>
-                          <button
-                            type="button"
-                            role="switch"
-                            aria-checked={visible}
+                          <Toggle
+                            size="sm"
+                            checked={visible}
                             disabled={!groupVisible}
-                            onClick={() => onToggleModel(m.key)}
-                            className={`relative h-4 w-7 shrink-0 rounded-full transition disabled:opacity-35 ${
-                              visible ? "bg-accent-600" : "bg-zinc-700"
-                            }`}
-                          >
-                            <span
-                              className={`absolute top-0.5 h-3 w-3 rounded-full bg-white shadow transition-transform ${
-                                visible ? "left-[14px]" : "left-0.5"
-                              }`}
-                            />
-                          </button>
+                            label={`Toggle model ${m.label}`}
+                            onChange={() => onToggleModel(m.key)}
+                          />
                         </div>
                       );
                     })}

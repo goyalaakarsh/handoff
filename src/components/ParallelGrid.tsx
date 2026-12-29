@@ -1,10 +1,11 @@
 import React from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { ArrowUp, Loader2, Square, X } from "lucide-react";
+import { ArrowUp, ChevronRight, Loader2, Square, X } from "lucide-react";
 import { CustomSelect } from "./CustomSelect";
 import { MarkdownView } from "./MarkdownView";
 import { getProviderMeta } from "./Sidebar";
 import { ToolCard } from "./ToolCard";
+import { ConfirmButton } from "./ui";
 import type { AgentSession, ProviderId } from "../types";
 
 interface Props {
@@ -39,7 +40,7 @@ export const ParallelGrid: React.FC<Props> = ({
   notify,
 }) => {
   return (
-    <section className="hidden min-h-0 min-w-0 flex-1 flex-col border-l border-zinc-800/70 bg-zinc-950 lg:flex">
+    <section className="flex min-h-0 min-w-0 flex-1 flex-col border-l border-zinc-800/70 bg-zinc-950">
       <div className="flex h-[42px] shrink-0 items-center justify-between gap-2 border-b border-zinc-800/70 bg-zinc-900/30 px-3">
         <div className="flex min-w-0 items-center gap-2">
           {secondarySession && (
@@ -68,15 +69,10 @@ export const ParallelGrid: React.FC<Props> = ({
         </div>
         <div className="flex shrink-0 items-center gap-1">
           {secondarySession && secondarySession.branch && activeSession && (
-            <button
-              type="button"
-              onClick={() => {
-                if (
-                  !window.confirm(
-                    `Merge winning Arena branch "${secondarySession.branch}" into "${activeSession.cwd}"?`
-                  )
-                )
-                  return;
+            <ConfirmButton
+              confirmLabel="Merge"
+              confirmClassName="rounded-md bg-accent-600 px-2 py-1 text-[10.5px] font-medium text-white hover:bg-accent-500"
+              onConfirm={() => {
                 invoke("git_merge_branch", {
                   repoPath: activeSession.cwd,
                   branchName: secondarySession.branch,
@@ -88,7 +84,7 @@ export const ParallelGrid: React.FC<Props> = ({
               title="Merge this Arena branch as winner"
             >
               Keep Winner
-            </button>
+            </ConfirmButton>
           )}
           {secondarySession && (
             <button
@@ -134,33 +130,69 @@ export const ParallelGrid: React.FC<Props> = ({
                 </div>
               ) : (
                 <div key={m.id} className="space-y-2 text-[12.5px] leading-relaxed text-zinc-200">
-                  {m.tools && m.tools.length > 0 && (
-                    <div className="space-y-1">
-                      {m.tools.map((t, i) => (
-                        <ToolCard
-                          key={t.id ?? i}
-                          name={t.name}
-                          input={t.input}
-                          output={t.output}
-                          status={t.status}
-                          exitCode={t.exitCode}
-                          durationMs={t.durationMs}
-                          diff={t.diff}
-                          isSubagent={t.isSubagent}
-                          subagentRole={t.subagentRole}
-                          onRunInTerminal={onRunInTerminal}
-                        />
-                      ))}
+                  {m.blocks && m.blocks.length > 0 ? (
+                    <div className="space-y-2">
+                      {m.blocks.map((b, bi) =>
+                        b.type === "thought" ? (
+                          <details key={`th-${bi}`} className="group text-[11.5px] text-zinc-500">
+                            <summary className="inline-flex cursor-pointer list-none items-center gap-1 hover:text-zinc-300">
+                              <ChevronRight size={12} className="transition group-open:rotate-90" />
+                              <span>Thought</span>
+                            </summary>
+                            <pre className="mt-1.5 whitespace-pre-wrap border-l border-zinc-800 pl-3 font-mono text-[11px] leading-5 text-zinc-400">
+                              {b.text}
+                            </pre>
+                          </details>
+                        ) : b.type === "tool" ? (
+                          <ToolCard
+                            key={b.tool.id ?? `tc-${bi}`}
+                            name={b.tool.name}
+                            input={b.tool.input}
+                            output={b.tool.output}
+                            status={b.tool.status}
+                            exitCode={b.tool.exitCode}
+                            durationMs={b.tool.durationMs}
+                            diff={b.tool.diff}
+                            isSubagent={b.tool.isSubagent}
+                            subagentRole={b.tool.subagentRole}
+                            onRunInTerminal={onRunInTerminal}
+                          />
+                        ) : (
+                          <MarkdownView key={`tx-${bi}`} text={b.text} />
+                        )
+                      )}
                     </div>
+                  ) : (
+                    <>
+                      {m.tools && m.tools.length > 0 && (
+                        <div className="space-y-1">
+                          {m.tools.map((t, i) => (
+                            <ToolCard
+                              key={t.id ?? i}
+                              name={t.name}
+                              input={t.input}
+                              output={t.output}
+                              status={t.status}
+                              exitCode={t.exitCode}
+                              durationMs={t.durationMs}
+                              diff={t.diff}
+                              isSubagent={t.isSubagent}
+                              subagentRole={t.subagentRole}
+                              onRunInTerminal={onRunInTerminal}
+                            />
+                          ))}
+                        </div>
+                      )}
+                      {m.text ? (
+                        <MarkdownView text={m.text} />
+                      ) : secondarySession.status === "running" ? (
+                        <div className="inline-flex items-center gap-2 text-xs text-zinc-500">
+                          <Loader2 size={12} className="animate-spin text-accent-400" />
+                          Working…
+                        </div>
+                      ) : null}
+                    </>
                   )}
-                  {m.text ? (
-                    <MarkdownView text={m.text} />
-                  ) : secondarySession.status === "running" ? (
-                    <div className="inline-flex items-center gap-2 text-xs text-zinc-500">
-                      <Loader2 size={12} className="animate-spin text-accent-400" />
-                      Working…
-                    </div>
-                  ) : null}
                   {m.cancelled && (
                     <div className="inline-flex items-center rounded bg-zinc-900 px-2 py-0.5 text-[10px] text-zinc-400 ring-1 ring-zinc-800">
                       Stopped
@@ -210,7 +242,7 @@ export const ParallelGrid: React.FC<Props> = ({
                 onDraftChange("");
                 onDispatchPrompt(secondarySession.id, txt, []);
               }}
-              className="flex h-6 w-6 items-center justify-center rounded-full bg-zinc-100 text-zinc-950 hover:bg-white disabled:bg-zinc-800 disabled:text-zinc-500"
+              className="flex h-6 w-6 items-center justify-center rounded-full bg-zinc-100 text-zinc-950 transition hover:opacity-90 disabled:bg-zinc-800 disabled:text-zinc-500"
               title="Send to secondary agent"
             >
               <ArrowUp size={12} strokeWidth={2.5} />

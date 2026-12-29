@@ -3,12 +3,13 @@ import { invoke } from "@tauri-apps/api/core";
 import {
   ArrowLeft,
   BarChart3,
+  Bell,
   Blocks,
-  BookOpen,
   Check,
   ExternalLink,
   FolderOpen,
   FolderSearch,
+  Globe,
   Info,
   Keyboard,
   Moon,
@@ -25,9 +26,11 @@ import {
 import { CustomSelect } from "./CustomSelect";
 import { AccountsView } from "./AccountsView";
 import { ExtensionsView } from "./ExtensionsView";
-import { GuideView } from "./GuideView";
 import { UsageView, type AgyQuotaItem } from "./UsageView";
+import logoUrl from "../assets/logo.png";
 import { applyZoom } from "../zoom";
+import { getShortcuts } from "../shortcuts";
+import { Segmented, SettingRow, Toggle } from "./ui";
 import type { AgentSession, AgentStatus, HandoffConfig } from "../types";
 
 const ACCENTS = [
@@ -43,10 +46,10 @@ export type SettingsTab =
   | "general"
   | "appearance"
   | "shortcuts"
+  | "notifications"
   | "usage"
   | "providers"
   | "extensions"
-  | "guide"
   | "agent"
   | "workspaces"
   | "about";
@@ -56,6 +59,21 @@ export interface AppPreferences {
   wrapDiffs: boolean;
   showTelemetry: boolean;
   reduceMotion: boolean;
+  conversationWidth: "narrow" | "default" | "wide" | "fill";
+  conversationSteps: "default" | "verbose";
+  showQuotaRing: boolean;
+  notificationsEnabled: boolean;
+  notifyPermissions: boolean;
+  notifyQuestions: boolean;
+  notifyErrors: boolean;
+  soundEnabled: boolean;
+  soundVolume: number;
+  timelineDetail: number;
+  showThinking: boolean;
+  showTools: boolean;
+  showChangedFilesBar: boolean;
+  uiFont: string;
+  codeFont: string;
 }
 
 interface Props {
@@ -102,8 +120,9 @@ const NAV_GROUPS: {
     heading: "Preferences",
     items: [
       { id: "general", label: "General", keywords: "send enter queue steer spellcheck diff wrap telemetry sidebar", icon: SlidersHorizontal },
-      { id: "appearance", label: "Appearance", keywords: "theme dark light accent color zoom font motion", icon: Palette },
+      { id: "appearance", label: "Appearance", keywords: "theme dark light accent color zoom font motion width steps quota", icon: Palette },
       { id: "shortcuts", label: "Keyboard Shortcuts", keywords: "keys hotkeys ctrl shift alt", icon: Keyboard },
+      { id: "notifications", label: "Notifications", keywords: "alerts sound volume desktop notifications", icon: Bell },
     ],
   },
   {
@@ -112,7 +131,6 @@ const NAV_GROUPS: {
       { id: "providers", label: "Providers & Auth", keywords: "accounts login install byok ollama api keys", icon: Users },
       { id: "extensions", label: "MCP & Skills", keywords: "mcp servers plugins skills rules hooks", icon: Blocks },
       { id: "usage", label: "Usage & Quotas", keywords: "tokens cost spend quota limit antigravity", icon: BarChart3 },
-      { id: "guide", label: "Prompts & Guide", keywords: "templates prompts shortcuts help", icon: BookOpen },
     ],
   },
   {
@@ -129,87 +147,6 @@ const NAV_GROUPS: {
     ],
   },
 ];
-
-function Segmented<T extends string>({
-  value,
-  options,
-  onChange,
-}: {
-  value: T;
-  options: { value: T; label: string }[];
-  onChange: (v: T) => void;
-}) {
-  return (
-    <div className="inline-flex rounded-lg border border-zinc-800 bg-zinc-950 p-0.5">
-      {options.map((o) => {
-        const active = o.value === value;
-        return (
-          <button
-            key={o.value}
-            type="button"
-            onClick={() => onChange(o.value)}
-            className={`rounded-md px-3 py-1 text-[11px] font-medium transition ${
-              active ? "bg-zinc-800 text-zinc-100 shadow-sm" : "text-zinc-400 hover:text-zinc-200"
-            }`}
-          >
-            {o.label}
-          </button>
-        );
-      })}
-    </div>
-  );
-}
-
-function Toggle({
-  checked,
-  onChange,
-  label,
-}: {
-  checked: boolean;
-  onChange: (next: boolean) => void;
-  label: string;
-}) {
-  return (
-    <button
-      type="button"
-      role="switch"
-      aria-checked={checked}
-      aria-label={label}
-      onClick={() => onChange(!checked)}
-      className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition ${
-        checked
-          ? "border-accent-500 bg-accent-600"
-          : "border-zinc-700 bg-zinc-900 hover:border-zinc-600"
-      }`}
-    >
-      <span
-        className={`inline-block h-3.5 w-3.5 rounded-full bg-white shadow transition-transform ${
-          checked ? "translate-x-[18px]" : "translate-x-[2px]"
-        }`}
-      />
-    </button>
-  );
-}
-
-function SettingRow({
-  title,
-  description,
-  children,
-}: {
-  title: string;
-  description: string;
-  children: React.ReactNode;
-}) {
-  return (
-    <div className="flex flex-wrap items-center justify-between gap-4 border-b border-zinc-800/70 px-4 py-3.5 last:border-b-0">
-      <div className="min-w-[200px] flex-1">
-        <div className="text-[12.5px] font-medium text-zinc-100">{title}</div>
-        <div className="mt-0.5 text-[11px] text-zinc-500">{description}</div>
-      </div>
-      <div className="shrink-0">{children}</div>
-    </div>
-  );
-}
 
 export const SettingsView: React.FC<Props> = ({
   cfg,
@@ -234,7 +171,6 @@ export const SettingsView: React.FC<Props> = ({
   onRedetect,
   workspaceCwd,
   onOpenFile,
-  onUsePrompt,
   initialTab = "general",
   onClearSessions,
   onClose,
@@ -245,6 +181,7 @@ export const SettingsView: React.FC<Props> = ({
     setTab(initialTab);
   }, [initialTab]);
   const [search, setSearch] = useState("");
+  const [wsSearch, setWsSearch] = useState("");
   const [confirmClear, setConfirmClear] = useState(false);
 
   const filteredGroups = useMemo(() => {
@@ -271,13 +208,13 @@ export const SettingsView: React.FC<Props> = ({
           <ArrowLeft size={13} /> Back to app
         </button>
 
-        <div className="mb-3 flex items-center gap-1.5 rounded-lg border border-zinc-800/80 bg-zinc-950 px-2.5 py-1.5">
+        <div className="mb-3 flex items-center gap-1.5 rounded-lg border border-zinc-700/80 bg-zinc-950/90 px-2.5 py-1.5 transition focus-within:border-zinc-500 focus-within:ring-1 focus-within:ring-zinc-500/35">
           <Search size={11} className="shrink-0 text-zinc-500" />
           <input
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder="Search settings…"
-            className="min-w-0 flex-1 bg-transparent text-[11px] text-zinc-200 outline-none placeholder:text-zinc-600"
+            className="min-w-0 flex-1 bg-transparent text-[11px] text-zinc-200 outline-none focus:outline-none focus-visible:outline-none placeholder:text-zinc-500"
           />
           {search && (
             <button onClick={() => setSearch("")} className="text-zinc-500 hover:text-zinc-200">
@@ -316,15 +253,9 @@ export const SettingsView: React.FC<Props> = ({
         </nav>
       </aside>
 
-      {/* Main Settings Content */}
+      {/* Main Settings Content (uniform width across all tabs) */}
       <div className="min-w-0 flex-1 overflow-y-auto p-6 sm:p-8">
-        <div
-          className={`mx-auto space-y-6 ${
-            tab === "providers" || tab === "extensions" || tab === "usage" || tab === "guide"
-              ? "max-w-5xl"
-              : "max-w-3xl"
-          }`}
-        >
+        <div className="mx-auto w-full max-w-4xl space-y-6">
           {tab === "providers" && (
             <AccountsView
               embedded
@@ -342,15 +273,6 @@ export const SettingsView: React.FC<Props> = ({
               embedded
               workspaceCwd={workspaceCwd}
               onOpenFile={onOpenFile}
-              onClose={onClose}
-              notify={notify}
-            />
-          )}
-
-          {tab === "guide" && (
-            <GuideView
-              embedded
-              onUsePrompt={onUsePrompt}
               onClose={onClose}
               notify={notify}
             />
@@ -447,6 +369,83 @@ export const SettingsView: React.FC<Props> = ({
                   />
                 </SettingRow>
               </div>
+
+              <div className="space-y-2">
+                <div className="text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
+                  Timeline
+                </div>
+                <div className="overflow-hidden rounded-xl border border-zinc-800 bg-zinc-900/40">
+                  <div className="space-y-2.5 border-b border-zinc-800/70 px-4 py-3.5">
+                    <div>
+                      <div className="text-[12.5px] font-medium text-zinc-100">Timeline detail</div>
+                      <div className="text-[11px] text-zinc-400">
+                        Choose how much detail appears in the session timeline.
+                      </div>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={3}
+                      step={1}
+                      value={prefs.timelineDetail}
+                      onChange={(e) => {
+                        const v = parseInt(e.target.value, 10) || 0;
+                        onPrefsChange({
+                          ...prefs,
+                          timelineDetail: v,
+                          showThinking: v >= 2,
+                          showTools: v >= 1,
+                          showTelemetry: v >= 1,
+                          conversationSteps: v >= 3 ? "verbose" : "default",
+                        });
+                      }}
+                      className="w-full accent-[var(--color-accent-500)]"
+                    />
+                    <div className="flex justify-between font-mono text-[10px] text-zinc-500">
+                      {["Minimal", "Balanced", "Detailed", "Full"].map((lbl, idx) => (
+                        <span
+                          key={lbl}
+                          className={prefs.timelineDetail === idx ? "font-semibold text-zinc-200" : ""}
+                        >
+                          {lbl}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                  <SettingRow
+                    title="Thinking blocks"
+                    description="Display model reasoning blocks inside replies."
+                  >
+                    <Toggle
+                      checked={prefs.showThinking}
+                      onChange={(showThinking) => onPrefsChange({ ...prefs, showThinking })}
+                      label="Thinking blocks"
+                    />
+                  </SettingRow>
+                  <SettingRow
+                    title="Tool calls"
+                    description="Display shell commands, edits, and tool cards inline."
+                  >
+                    <Toggle
+                      checked={prefs.showTools}
+                      onChange={(showTools) => onPrefsChange({ ...prefs, showTools })}
+                      label="Tool calls"
+                    />
+                  </SettingRow>
+                  <SettingRow
+                    title="Changed files bar"
+                    description="Show the summary list of modified files above the composer."
+                  >
+                    <Toggle
+                      checked={prefs.showChangedFilesBar}
+                      onChange={(showChangedFilesBar) =>
+                        onPrefsChange({ ...prefs, showChangedFilesBar })
+                      }
+                      label="Changed files bar"
+                    />
+                  </SettingRow>
+                </div>
+              </div>
             </>
           )}
 
@@ -459,7 +458,7 @@ export const SettingsView: React.FC<Props> = ({
                 </p>
               </div>
 
-              <div className="overflow-hidden rounded-xl border border-zinc-800 bg-zinc-900/40">
+              <div className="rounded-xl border border-zinc-800 bg-zinc-900/40">
                 <SettingRow
                   title="Color scheme"
                   description="Switch between Minimal Emerald Dark and crisp Light mode."
@@ -493,6 +492,8 @@ export const SettingsView: React.FC<Props> = ({
                         <button
                           key={a.key}
                           type="button"
+                          aria-label={`Accent color: ${a.label}`}
+                          aria-pressed={active}
                           onClick={() => onAccentChange(a.key)}
                           title={a.label}
                           className={`flex h-7 w-7 items-center justify-center rounded-full border transition ${
@@ -524,6 +525,28 @@ export const SettingsView: React.FC<Props> = ({
                   />
                 </SettingRow>
                 <SettingRow
+                  title="UI Font"
+                  description="Font family used throughout the interface (default: Instrument Sans)."
+                >
+                  <input
+                    value={prefs.uiFont}
+                    onChange={(e) => onPrefsChange({ ...prefs, uiFont: e.target.value })}
+                    placeholder="Instrument Sans"
+                    className="w-48 rounded-md border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-[11px] text-zinc-100 focus:border-zinc-500"
+                  />
+                </SettingRow>
+                <SettingRow
+                  title="Code Font"
+                  description="Monospace font used in code blocks, diffs, and telemetry."
+                >
+                  <input
+                    value={prefs.codeFont}
+                    onChange={(e) => onPrefsChange({ ...prefs, codeFont: e.target.value })}
+                    placeholder="Geist Mono"
+                    className="w-48 rounded-md border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 font-mono text-[11px] text-zinc-100 focus:border-zinc-500"
+                  />
+                </SettingRow>
+                <SettingRow
                   title="Reduce motion"
                   description="Disable spinner and transition animations across the UI."
                 >
@@ -533,6 +556,167 @@ export const SettingsView: React.FC<Props> = ({
                     label="Reduce motion"
                   />
                 </SettingRow>
+              </div>
+
+              <div className="space-y-1.5">
+                <div className="text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
+                  Chat Layout
+                </div>
+                <div className="overflow-hidden rounded-xl border border-zinc-800 bg-zinc-900/40">
+                  <SettingRow
+                    title="Conversation width"
+                    description="Maximum reading width for the chat column and composer."
+                  >
+                    <Segmented
+                      value={prefs.conversationWidth}
+                      onChange={(conversationWidth) =>
+                        onPrefsChange({ ...prefs, conversationWidth })
+                      }
+                      options={[
+                        { value: "narrow", label: "Narrow" },
+                        { value: "default", label: "Default" },
+                        { value: "wide", label: "Wide" },
+                        { value: "fill", label: "Fill" },
+                      ]}
+                    />
+                  </SettingRow>
+                  <SettingRow
+                    title="Conversation steps"
+                    description="Choose whether thinking and tool steps start collapsed or expanded."
+                  >
+                    <Segmented
+                      value={prefs.conversationSteps}
+                      onChange={(conversationSteps) =>
+                        onPrefsChange({ ...prefs, conversationSteps })
+                      }
+                      options={[
+                        { value: "default", label: "Default" },
+                        { value: "verbose", label: "Verbose" },
+                      ]}
+                    />
+                  </SettingRow>
+                  <SettingRow
+                    title="Context and quota indicator"
+                    description="Show circular context/quota ring next to the send button in composer."
+                  >
+                    <Toggle
+                      checked={prefs.showQuotaRing}
+                      onChange={(showQuotaRing) => onPrefsChange({ ...prefs, showQuotaRing })}
+                      label="Context and quota indicator"
+                    />
+                  </SettingRow>
+                </div>
+              </div>
+            </>
+          )}
+
+          {tab === "notifications" && (
+            <>
+              <div>
+                <h2 className="text-lg font-semibold tracking-tight text-zinc-100">
+                  Notifications
+                </h2>
+                <p className="mt-0.5 text-[11.5px] text-zinc-400">
+                  Manage system notification and sound preferences when an agent finishes or hits an error.
+                </p>
+              </div>
+              <div className="space-y-4">
+                <div className="space-y-1.5">
+                  <div className="text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
+                    Desktop Notifications
+                  </div>
+                  <div className="overflow-hidden rounded-xl border border-zinc-800 bg-zinc-900/40">
+                    <SettingRow
+                      title="Agent finished"
+                      description="Show a system notification when a background agent completes."
+                    >
+                      <Toggle
+                        checked={prefs.notificationsEnabled}
+                        onChange={(notificationsEnabled) =>
+                          onPrefsChange({ ...prefs, notificationsEnabled })
+                        }
+                        label="Agent finished"
+                      />
+                    </SettingRow>
+                    <SettingRow
+                      title="Permissions required"
+                      description="Show a system notification when approval is required."
+                    >
+                      <Toggle
+                        checked={prefs.notifyPermissions}
+                        onChange={(notifyPermissions) =>
+                          onPrefsChange({ ...prefs, notifyPermissions })
+                        }
+                        label="Permissions required"
+                      />
+                    </SettingRow>
+                    <SettingRow
+                      title="Questions asked"
+                      description="Show a system notification when the agent asks a question."
+                    >
+                      <Toggle
+                        checked={prefs.notifyQuestions}
+                        onChange={(notifyQuestions) =>
+                          onPrefsChange({ ...prefs, notifyQuestions })
+                        }
+                        label="Questions asked"
+                      />
+                    </SettingRow>
+                    <SettingRow
+                      title="Errors"
+                      description="Show a system notification when an error occurs."
+                    >
+                      <Toggle
+                        checked={prefs.notifyErrors}
+                        onChange={(notifyErrors) =>
+                          onPrefsChange({ ...prefs, notifyErrors })
+                        }
+                        label="Errors"
+                      />
+                    </SettingRow>
+                  </div>
+                </div>
+                <div className="space-y-1.5">
+                  <div className="text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
+                    Sound
+                  </div>
+                  <div className="overflow-hidden rounded-xl border border-zinc-800 bg-zinc-900/40">
+                    <SettingRow
+                      title="Enable sounds for agent"
+                      description="Play a subtle chime when a task completes or requires attention."
+                    >
+                      <Toggle
+                        checked={prefs.soundEnabled}
+                        onChange={(soundEnabled) => onPrefsChange({ ...prefs, soundEnabled })}
+                        label="Enable sounds for agent"
+                      />
+                    </SettingRow>
+                    <SettingRow
+                      title="Volume"
+                      description="Adjust the volume of agent notification chimes."
+                    >
+                      <div className="flex items-center gap-3">
+                        <input
+                          type="range"
+                          min={0}
+                          max={100}
+                          value={prefs.soundVolume}
+                          disabled={!prefs.soundEnabled}
+                          onChange={(e) =>
+                            onPrefsChange({
+                              ...prefs,
+                              soundVolume: parseInt(e.target.value, 10) || 0,
+                            })
+                          }
+                          className="w-32 accent-[var(--color-accent-500)] disabled:opacity-40"
+                        />
+                        <span className="w-9 text-right font-mono text-[11px] text-zinc-300">
+                          {prefs.soundVolume}%
+                        </span>
+                      </div>
+                    </SettingRow>
+                  </div>
+                </div>
               </div>
             </>
           )}
@@ -682,78 +866,108 @@ export const SettingsView: React.FC<Props> = ({
             </>
           )}
 
-          {tab === "workspaces" && (
-            <>
-              <div className="flex items-center justify-between gap-2">
-                <div>
-                  <h2 className="text-lg font-semibold tracking-tight text-zinc-100">Workspaces</h2>
-                  <p className="mt-0.5 text-[11.5px] text-zinc-400">
-                    Saved project folders displayed permanently in the sidebar and switcher.
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={async () => {
-                    const picked = await invoke<string | null>("pick_folder", {
-                      title: "Add Project / Workspace Folder",
-                    });
-                    if (picked && !cfg.workspaces.includes(picked)) {
-                      onSaveConfig({ ...cfg, workspaces: [picked, ...cfg.workspaces] });
-                      notify(`Added workspace: ${picked}`);
-                    }
-                  }}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-accent-600 px-3 py-1.5 text-[11.5px] font-medium text-white hover:bg-accent-500"
-                >
-                  <Plus size={12} /> Add folder
-                </button>
-              </div>
-
-              <div className="overflow-hidden rounded-xl border border-zinc-800 bg-zinc-900/40">
-                {cfg.workspaces.length === 0 ? (
-                  <div className="p-6 text-center text-[11.5px] text-zinc-500">
-                    No saved workspaces yet. Click <strong>Add folder</strong> above.
+          {tab === "workspaces" && (() => {
+            const q = wsSearch.trim().toLowerCase();
+            const list = q
+              ? cfg.workspaces.filter((ws) => ws.toLowerCase().includes(q))
+              : cfg.workspaces;
+            return (
+              <>
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <h2 className="text-lg font-semibold tracking-tight text-zinc-100">Projects</h2>
+                    <p className="mt-0.5 text-[11.5px] text-zinc-400">
+                      Manage saved project folders displayed in the sidebar and switcher.
+                    </p>
                   </div>
-                ) : (
-                  cfg.workspaces.map((ws) => (
-                    <div
-                      key={ws}
-                      className="flex items-center justify-between gap-2 border-b border-zinc-800/70 px-4 py-2.5 last:border-b-0"
-                    >
-                      <div className="flex min-w-0 items-center gap-2">
-                        <FolderOpen size={13} className="shrink-0 text-accent-400/80" />
-                        <span className="truncate font-mono text-[11px] text-zinc-200">{ws}</span>
-                      </div>
-                      <div className="flex shrink-0 items-center gap-1">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            invoke("open_target", { target: ws, kind: "explorer" }).catch(() => {})
-                          }
-                          className="rounded p-1.5 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
-                          title="Open in Explorer"
-                        >
-                          <ExternalLink size={12} />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            onSaveConfig({
-                              ...cfg,
-                              workspaces: cfg.workspaces.filter((x) => x !== ws),
-                            })
-                          }
-                          className="rounded p-1.5 text-zinc-500 hover:bg-zinc-800 hover:text-rose-400"
-                          title="Remove from list"
-                        >
-                          <Trash2 size={12} />
-                        </button>
-                      </div>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const picked = await invoke<string | null>("pick_folder", {
+                        title: "Add Project / Workspace Folder",
+                      });
+                      if (picked && !cfg.workspaces.includes(picked)) {
+                        onSaveConfig({ ...cfg, workspaces: [picked, ...cfg.workspaces] });
+                        notify(`Added workspace: ${picked}`);
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[11.5px] font-medium text-zinc-200 transition hover:bg-zinc-800"
+                  >
+                    <Plus size={13} /> Add project
+                  </button>
+                </div>
+
+                <div className="flex items-center gap-2 rounded-lg border border-zinc-800 bg-zinc-900/60 px-3 py-2 focus-within:border-zinc-600">
+                  <Search size={12} className="shrink-0 text-zinc-500" />
+                  <input
+                    value={wsSearch}
+                    onChange={(e) => setWsSearch(e.target.value)}
+                    placeholder="Search projects…"
+                    className="min-w-0 flex-1 bg-transparent text-[11.5px] text-zinc-200 placeholder:text-zinc-500"
+                  />
+                  {wsSearch && (
+                    <button type="button" onClick={() => setWsSearch("")} className="text-zinc-500 hover:text-zinc-200">
+                      <X size={11} />
+                    </button>
+                  )}
+                </div>
+
+                <div className="overflow-hidden rounded-xl border border-zinc-800 bg-zinc-900/40">
+                  {list.length === 0 ? (
+                    <div className="p-6 text-center text-[11.5px] text-zinc-500">
+                      {q ? "No matching projects." : "No saved projects yet."}
                     </div>
-                  ))
-                )}
-              </div>
-            </>
-          )}
+                  ) : (
+                    list.map((ws) => {
+                      const name = ws.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || ws;
+                      const initial = (name[0] || "P").toUpperCase();
+                      return (
+                        <div
+                          key={ws}
+                          className="flex items-center justify-between gap-2 border-b border-zinc-800/70 px-4 py-2.5 last:border-b-0"
+                        >
+                          <div className="flex min-w-0 items-center gap-2.5">
+                            <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-zinc-800 text-[10.5px] font-semibold text-zinc-300">
+                              {initial}
+                            </span>
+                            <div className="min-w-0">
+                              <div className="truncate text-[12px] font-medium text-zinc-100">{name}</div>
+                              <div className="truncate font-mono text-[10px] text-zinc-500">{ws}</div>
+                            </div>
+                          </div>
+                          <div className="flex shrink-0 items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                invoke("open_target", { target: ws, kind: "explorer" }).catch(() => {})
+                              }
+                              className="rounded p-1.5 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
+                              aria-label="Open in Explorer"
+                            >
+                              <ExternalLink size={12} />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onSaveConfig({
+                                  ...cfg,
+                                  workspaces: cfg.workspaces.filter((x) => x !== ws),
+                                })
+                              }
+                              className="rounded p-1.5 text-zinc-500 hover:bg-zinc-800 hover:text-rose-400"
+                              aria-label="Remove project"
+                            >
+                              <Trash2 size={12} />
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+              </>
+            );
+          })()}
 
           {tab === "shortcuts" && (
             <>
@@ -766,17 +980,7 @@ export const SettingsView: React.FC<Props> = ({
                 </p>
               </div>
               <div className="overflow-hidden rounded-xl border border-zinc-800 bg-zinc-900/40">
-                {[
-                  ["New session", "Ctrl + Shift + N"],
-                  ["Send prompt", sendKey === "enter" ? "Enter" : "Ctrl + Enter"],
-                  ["Paste image / file", "Ctrl + V"],
-                  ["Save in inline editor", "Ctrl + S"],
-                  ["Open workspace in PushPull", "Ctrl + Alt + R"],
-                  ["Open Terminal in workspace", "Ctrl + Alt + T"],
-                  ["Isolate in new Git worktree", "Ctrl + Alt + W"],
-                  ["Zoom in / out / reset", "Ctrl + / - / 0"],
-                  ["Close overlay / modal", "Esc"],
-                ].map(([label, keys]) => (
+                {getShortcuts(sendKey).map(({ label, keys }) => (
                   <div
                     key={label}
                     className="flex items-center justify-between border-b border-zinc-800/70 px-4 py-2.5 last:border-b-0"
@@ -792,24 +996,56 @@ export const SettingsView: React.FC<Props> = ({
           )}
 
           {tab === "about" && (
-            <>
-              <div>
-                <h2 className="text-lg font-semibold tracking-tight text-zinc-100">
-                  About & Diagnostics
-                </h2>
-                <p className="mt-0.5 text-[11.5px] text-zinc-400">
-                  Handoff multi-agent command center — lightweight native Windows build.
-                </p>
+            <div className="space-y-8">
+              <div className="flex flex-col items-center py-6 text-center">
+                <img
+                  src={logoUrl}
+                  alt="Handoff"
+                  className="h-12 w-12 rounded-2xl border border-zinc-800 object-cover shadow-lg"
+                />
+                <div className="mt-3 text-2xl font-semibold tracking-tight text-zinc-100">
+                  Handoff
+                </div>
+                <div className="mt-1 font-mono text-[11px] text-zinc-500">Version 0.1.0</div>
+                <div className="mt-4 max-w-md space-y-1.5 text-[12px] leading-relaxed text-zinc-400">
+                  <p>
+                    Written &amp; designed by{" "}
+                    <span className="font-semibold text-zinc-200">Aakarsh Goyal</span> (
+                    <span className="font-mono text-zinc-300">goyalaakarsh</span>)
+                  </p>
+                  <p className="text-[11px] text-zinc-500">
+                    Tauri v2 · Rust async backend · React 19 · Tailwind v4 · Instrument Sans &amp; Geist Mono
+                  </p>
+                </div>
+                <div className="mt-5 flex flex-wrap items-center justify-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      invoke("open_target", {
+                        target: "https://aakarshgoyal.in",
+                        kind: "browser",
+                      }).catch(() => {})
+                    }
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-100 px-3.5 py-1.5 text-[11.5px] font-medium text-zinc-950 transition hover:opacity-90"
+                  >
+                    <Globe size={12} /> aakarshgoyal.in
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      invoke("open_target", {
+                        target: "https://github.com/goyalaakarsh",
+                        kind: "browser",
+                      }).catch(() => {})
+                    }
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-900 px-3.5 py-1.5 text-[11.5px] font-medium text-zinc-200 transition hover:bg-zinc-800"
+                  >
+                    <ExternalLink size={12} /> github.com/goyalaakarsh
+                  </button>
+                </div>
               </div>
+
               <div className="overflow-hidden rounded-xl border border-zinc-800 bg-zinc-900/40">
-                <SettingRow
-                  title="Handoff v0.1"
-                  description="Tauri v2 · Rust async backend · React 19 · Tailwind v4 · Instrument Sans & Geist Mono"
-                >
-                  <span className="rounded-md bg-emerald-500/15 px-2 py-0.5 font-mono text-[10px] text-emerald-400">
-                    Local
-                  </span>
-                </SettingRow>
                 <SettingRow
                   title="Config & Diagnostic Logs"
                   description="Inspect config.json, pasted files, and last_<provider>_stdout.log files."
@@ -878,7 +1114,7 @@ export const SettingsView: React.FC<Props> = ({
                   )}
                 </SettingRow>
               </div>
-            </>
+            </div>
           )}
         </div>
       </div>

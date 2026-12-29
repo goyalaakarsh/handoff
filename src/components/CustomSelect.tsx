@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useId, useRef, useState } from "react";
 import { Check, ChevronDown } from "lucide-react";
 
 export interface SelectOption {
@@ -16,6 +16,8 @@ interface Props {
   onChange: (value: string) => void;
   ariaLabel?: string;
   placement?: "up" | "down";
+  align?: "left" | "right";
+  searchPlaceholder?: string;
   className?: string;
   menuClassName?: string;
   mono?: boolean;
@@ -23,7 +25,7 @@ interface Props {
 }
 
 /**
- * Theme-matched custom dropdown menu — replaces 100% of ugly OS `<select>` popups.
+ * Theme-matched custom dropdown menu with full keyboard navigation.
  */
 export const CustomSelect: React.FC<Props> = ({
   value,
@@ -31,6 +33,8 @@ export const CustomSelect: React.FC<Props> = ({
   onChange,
   ariaLabel,
   placement = "down",
+  align = "left",
+  searchPlaceholder = "Filter…",
   className = "",
   menuClassName = "",
   mono = false,
@@ -38,30 +42,11 @@ export const CustomSelect: React.FC<Props> = ({
 }) => {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
+  const [activeIdx, setActiveIdx] = useState(0);
   const wrapRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const listId = useId();
 
-  useEffect(() => {
-    if (!open) {
-      setQuery("");
-      return;
-    }
-    const onDown = (e: MouseEvent) => {
-      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) {
-        setOpen(false);
-      }
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setOpen(false);
-    };
-    document.addEventListener("mousedown", onDown);
-    document.addEventListener("keydown", onKey);
-    return () => {
-      document.removeEventListener("mousedown", onDown);
-      document.removeEventListener("keydown", onKey);
-    };
-  }, [open]);
-
-  const active = options.find((o) => o.value === value) ?? options[0];
   const showSearch = options.length > 10;
   const q = query.trim().toLowerCase();
   const visible = q
@@ -73,17 +58,94 @@ export const CustomSelect: React.FC<Props> = ({
       )
     : options;
 
+  useEffect(() => {
+    if (!open) {
+      setQuery("");
+      return;
+    }
+    const selIdx = visible.findIndex((o) => o.value === value && !o.disabled);
+    setActiveIdx(selIdx >= 0 ? selIdx : Math.max(0, visible.findIndex((o) => !o.disabled)));
+    const onDown = (e: MouseEvent) => {
+      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) {
+        setOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        setOpen(false);
+        triggerRef.current?.focus();
+      } else if (e.key === "ArrowDown") {
+        e.preventDefault();
+        setActiveIdx((cur) => {
+          if (visible.length === 0) return 0;
+          let next = cur;
+          for (let i = 1; i <= visible.length; i++) {
+            const cand = (cur + i) % visible.length;
+            if (!visible[cand].disabled) {
+              next = cand;
+              break;
+            }
+          }
+          return next;
+        });
+      } else if (e.key === "ArrowUp") {
+        e.preventDefault();
+        setActiveIdx((cur) => {
+          if (visible.length === 0) return 0;
+          let next = cur;
+          for (let i = 1; i <= visible.length; i++) {
+            const cand = (cur - i + visible.length) % visible.length;
+            if (!visible[cand].disabled) {
+              next = cand;
+              break;
+            }
+          }
+          return next;
+        });
+      } else if (e.key === "Home") {
+        e.preventDefault();
+        const first = visible.findIndex((o) => !o.disabled);
+        if (first >= 0) setActiveIdx(first);
+      } else if (e.key === "End") {
+        e.preventDefault();
+        for (let i = visible.length - 1; i >= 0; i--) {
+          if (!visible[i].disabled) {
+            setActiveIdx(i);
+            break;
+          }
+        }
+      } else if (e.key === "Enter" && visible[activeIdx] && !visible[activeIdx].disabled) {
+        e.preventDefault();
+        setOpen(false);
+        onChange(visible[activeIdx].value);
+        triggerRef.current?.focus();
+      }
+    };
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [open, visible, activeIdx, value, onChange]);
+
+  const active = options.find((o) => o.value === value) ?? options[0];
+  const activeOptId = open && visible[activeIdx] ? `${listId}-opt-${activeIdx}` : undefined;
+
   return (
     <div ref={wrapRef} className={`relative inline-flex ${className}`}>
       <button
+        ref={triggerRef}
         type="button"
         aria-label={ariaLabel}
         aria-haspopup="listbox"
         aria-expanded={open}
+        aria-activedescendant={activeOptId}
         onClick={() => setOpen((v) => !v)}
         className={`flex w-full items-center justify-between gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-medium text-zinc-300 transition hover:bg-zinc-800 hover:text-zinc-100 ${
           open ? "bg-zinc-800 text-zinc-100" : ""
-        } ${mono ? "font-mono text-[10.5px]" : ""}`}
+        } ${mono ? "font-mono text-[11px]" : ""}`}
       >
         <span className="truncate">{active?.label ?? value}</span>
         <ChevronDown
@@ -94,9 +156,10 @@ export const CustomSelect: React.FC<Props> = ({
 
       {open && (
         <div
+          id={listId}
           role="listbox"
           aria-label={ariaLabel}
-          className={`absolute left-0 z-[90] min-w-[200px] max-w-[300px] overflow-hidden rounded-xl border border-zinc-700/80 bg-zinc-900/98 p-1 shadow-2xl backdrop-blur-sm ${
+          className={`absolute ${align === "right" ? "right-0" : "left-0"} z-[90] min-w-[200px] max-w-[300px] overflow-hidden rounded-xl border border-zinc-700 bg-zinc-900 p-1 shadow-2xl ${
             placement === "up" ? "bottom-full mb-1.5" : "top-full mt-1.5"
           } ${menuClassName}`}
         >
@@ -105,8 +168,12 @@ export const CustomSelect: React.FC<Props> = ({
               <input
                 autoFocus
                 value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                placeholder="Filter models…"
+                onChange={(e) => {
+                  setQuery(e.target.value);
+                  setActiveIdx(0);
+                }}
+                placeholder={searchPlaceholder}
+                aria-label={searchPlaceholder}
                 className="w-full rounded-md bg-zinc-950 px-2 py-1 text-[11px] text-zinc-200 outline-none ring-1 ring-zinc-800 placeholder:text-zinc-500 focus:ring-accent-500/60"
               />
             </div>
@@ -114,29 +181,35 @@ export const CustomSelect: React.FC<Props> = ({
           <div className="max-h-64 overflow-y-auto">
             {visible.map((opt, idx) => {
               const sel = opt.value === value;
+              const isFocused = idx === activeIdx;
               const prevGroup = idx > 0 ? visible[idx - 1].group : undefined;
               const showGroup = opt.group && opt.group !== prevGroup;
               return (
                 <React.Fragment key={opt.value}>
                   {showGroup && (
-                    <div className="px-2.5 pb-1 pt-2 text-[9.5px] font-semibold uppercase tracking-wider text-zinc-500">
+                    <div className="px-2.5 pb-1 pt-2 text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
                       {opt.group}
                     </div>
                   )}
                   <button
+                    id={`${listId}-opt-${idx}`}
                     type="button"
                     role="option"
                     aria-selected={sel}
                     disabled={opt.disabled}
+                    onMouseEnter={() => setActiveIdx(idx)}
                     onClick={() => {
                       if (opt.disabled) return;
                       setOpen(false);
                       onChange(opt.value);
+                      triggerRef.current?.focus();
                     }}
-                    className={`flex w-full items-center justify-between gap-3 rounded-lg px-2.5 py-1.5 text-left text-[11.5px] transition ${
+                    className={`flex w-full items-center justify-between gap-3 rounded-lg px-2.5 py-1.5 text-left text-[12px] transition ${
                       sel
                         ? "bg-zinc-800 font-medium text-zinc-100"
-                        : "text-zinc-300 hover:bg-zinc-800/60 hover:text-zinc-100"
+                        : isFocused
+                          ? "bg-zinc-800/70 text-zinc-100"
+                          : "text-zinc-300 hover:bg-zinc-800/60 hover:text-zinc-100"
                     } ${opt.disabled ? "cursor-not-allowed opacity-45" : ""}`}
                   >
                     <div className="min-w-0 flex-1">
@@ -144,12 +217,12 @@ export const CustomSelect: React.FC<Props> = ({
                         {opt.label}
                       </div>
                       {opt.sub && (
-                        <div className="truncate text-[10px] text-zinc-500">{opt.sub}</div>
+                        <div className="truncate text-[11px] text-zinc-500">{opt.sub}</div>
                       )}
                     </div>
                     <div className="flex shrink-0 items-center gap-1.5">
                       {opt.badge && (
-                        <span className="rounded bg-zinc-800 px-1.5 py-0.5 text-[9px] font-medium text-zinc-400">
+                        <span className="rounded bg-zinc-800 px-1.5 py-0.5 text-[11px] font-medium text-zinc-400">
                           {opt.badge}
                         </span>
                       )}

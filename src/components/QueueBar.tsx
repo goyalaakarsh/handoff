@@ -1,5 +1,5 @@
 import React from "react";
-import { Pencil, X } from "lucide-react";
+import { ArrowDown, ArrowUp, Pencil, X } from "lucide-react";
 import type { QueuedPrompt } from "../types";
 
 interface Props {
@@ -79,20 +79,22 @@ export const QueueBar: React.FC<Props> = ({
                 <button
                   type="button"
                   onClick={() => onMove(idx, idx - 1)}
-                  className="rounded px-1 py-0.5 text-[10px] text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
+                  className="rounded p-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
+                  aria-label="Move up"
                   title="Move up"
                 >
-                  ↑
+                  <ArrowUp size={11} />
                 </button>
               )}
               {idx < queue.length - 1 && (
                 <button
                   type="button"
                   onClick={() => onMove(idx, idx + 1)}
-                  className="rounded px-1 py-0.5 text-[10px] text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
+                  className="rounded p-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
+                  aria-label="Move down"
                   title="Move down"
                 >
-                  ↓
+                  <ArrowDown size={11} />
                 </button>
               )}
               <button

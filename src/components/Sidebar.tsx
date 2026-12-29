@@ -1,19 +1,29 @@
 import React from "react";
 import { invoke } from "@tauri-apps/api/core";
 import {
+  AlertCircle,
+  Archive,
+  CheckCircle2,
+  ChevronRight,
+  Clock,
   Folder,
   FolderOpen,
-  GitBranch,
+  FolderPlus,
   Loader2,
+  MessageSquare,
+  MoreHorizontal,
   PanelLeftClose,
   Pencil,
   Pin,
   Plus,
   Search,
-  Settings,
+  SlidersHorizontal,
+  Split,
+  Trash2,
   X,
 } from "lucide-react";
 import type { AgentSession, AgentStatus, ProviderId } from "../types";
+import { getCurrentZoom } from "../zoom";
 
 export const PROVIDER_META: Record<ProviderId, { label: string; dot: string }> = {
   agy: { label: "Antigravity", dot: "bg-emerald-400" },
@@ -73,9 +83,13 @@ interface Props {
   onRenameCommit: (id: string, nextTitle: string) => void;
   onRenameCancel: () => void;
   onCloseSession: (id: string) => void;
+  onTogglePin?: (id: string) => void;
+  onForkSession?: (session: AgentSession) => void;
   onCollapseSidebar: () => void;
   onSelectWorkspace: (path: string) => void;
   onAddWorkspace: () => void;
+  onRemoveWorkspace?: (path: string) => void;
+  onReorderWorkspaces: (next: string[]) => void;
   onIsolateWorktree: () => void;
   onToggleOverlay: (view: "accounts" | "extensions" | "guide" | "settings") => void;
 }
@@ -84,7 +98,6 @@ export const Sidebar: React.FC<Props> = ({
   workspaces,
   activeSession,
   activeId,
-  overlay,
   sessionQuery,
   sidebarMode,
   renamingId,
@@ -100,41 +113,174 @@ export const Sidebar: React.FC<Props> = ({
   onRenameCommit,
   onRenameCancel,
   onCloseSession,
+  onTogglePin,
+  onForkSession,
   onCollapseSidebar,
-  onSelectWorkspace,
   onAddWorkspace,
-  onIsolateWorktree,
-  onToggleOverlay,
+  onRemoveWorkspace,
+  onReorderWorkspaces,
 }) => {
-  const [wsOpen, setWsOpen] = React.useState(false);
   const [expandedProjects, setExpandedProjects] = React.useState<Record<string, boolean>>({});
+  const [collapsedProjects, setCollapsedProjects] = React.useState<Record<string, boolean>>(() => {
+    try {
+      const r = localStorage.getItem("ho_collapsed_projects_v1");
+      return r ? JSON.parse(r) : {};
+    } catch {
+      return {};
+    }
+  });
+  const [draggedWs, setDraggedWs] = React.useState<string | null>(null);
+  const [dragOverWs, setDragOverWs] = React.useState<string | null>(null);
+  const [rowMenuState, setRowMenuState] = React.useState<{ id: string; x: number; y: number } | null>(null);
+  const [projMenuState, setProjMenuState] = React.useState<{ cwd: string; x: number; y: number } | null>(null);
+  const rowMenuRef = React.useRef<HTMLDivElement>(null);
+  const projMenuRef = React.useRef<HTMLDivElement>(null);
+  const [filterMenuOpen, setFilterMenuOpen] = React.useState(false);
+  const filterMenuRef = React.useRef<HTMLDivElement>(null);
+
+  React.useEffect(() => {
+    if (!rowMenuState && !projMenuState) return;
+    const onDown = (e: MouseEvent) => {
+      if (rowMenuState && rowMenuRef.current && !rowMenuRef.current.contains(e.target as Node)) {
+        setRowMenuState(null);
+      }
+      if (projMenuState && projMenuRef.current && !projMenuRef.current.contains(e.target as Node)) {
+        setProjMenuState(null);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setRowMenuState(null);
+        setProjMenuState(null);
+      }
+    };
+    const onScroll = () => {
+      setRowMenuState(null);
+      setProjMenuState(null);
+    };
+    window.addEventListener("mousedown", onDown);
+    window.addEventListener("keydown", onKey);
+    window.addEventListener("scroll", onScroll, true);
+    return () => {
+      window.removeEventListener("mousedown", onDown);
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("scroll", onScroll, true);
+    };
+  }, [rowMenuState, projMenuState]);
+
+  const openRowMenuAt = (id: string, rect: DOMRect) => {
+    const z = getCurrentZoom() || 1;
+    const vw = window.innerWidth / z;
+    const vh = window.innerHeight / z;
+    const menuW = 160;
+    const menuH = 195;
+    const x = Math.min(Math.max(8, rect.right / z - menuW), vw - menuW - 8);
+    const below = rect.bottom / z + 4;
+    const y = below + menuH > vh - 8 ? Math.max(8, rect.top / z - menuH - 4) : below;
+    setProjMenuState(null);
+    setRowMenuState({ id, x, y });
+  };
+
+  const openProjMenuAt = (cwd: string, rect: DOMRect) => {
+    const z = getCurrentZoom() || 1;
+    const vw = window.innerWidth / z;
+    const vh = window.innerHeight / z;
+    const menuW = 176;
+    const menuH = 185;
+    const x = Math.min(Math.max(8, rect.right / z - menuW), vw - menuW - 8);
+    const below = rect.bottom / z + 4;
+    const y = below + menuH > vh - 8 ? Math.max(8, rect.top / z - menuH - 4) : below;
+    setRowMenuState(null);
+    setProjMenuState({ cwd, x, y });
+  };
+
+  React.useEffect(() => {
+    try {
+      localStorage.setItem("ho_collapsed_projects_v1", JSON.stringify(collapsedProjects));
+    } catch {
+      /* ignore */
+    }
+  }, [collapsedProjects]);
+
+  React.useEffect(() => {
+    if (!filterMenuOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (filterMenuRef.current && !filterMenuRef.current.contains(e.target as Node)) {
+        setFilterMenuOpen(false);
+      }
+    };
+    window.addEventListener("mousedown", onDown);
+    return () => window.removeEventListener("mousedown", onDown);
+  }, [filterMenuOpen]);
   const renderRow = (s: AgentSession) => {
     const isActive = s.id === activeId;
     const isRenaming = renamingId === s.id;
     return (
       <div
         key={s.id}
+        role="button"
+        tabIndex={isRenaming ? -1 : 0}
+        aria-current={isActive ? "true" : undefined}
         onClick={() => {
           onSelectSession(s.id);
+        }}
+        onKeyDown={(e) => {
+          if (isRenaming) return;
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            onSelectSession(s.id);
+          }
         }}
         onDoubleClick={(e) => {
           e.stopPropagation();
           onRenameStart(s.id, s.title);
         }}
-        className={`group flex cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-[11.5px] transition ${
+        onContextMenu={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          const z = getCurrentZoom() || 1;
+          const vw = window.innerWidth / z;
+          const vh = window.innerHeight / z;
+          const x = Math.min(e.clientX / z, vw - 168);
+          const y = e.clientY / z + 195 > vh ? Math.max(8, e.clientY / z - 195) : e.clientY / z;
+          setProjMenuState(null);
+          setRowMenuState({ id: s.id, x, y });
+        }}
+        className={`group flex h-[30px] cursor-pointer items-center gap-2 rounded-lg px-2 text-[11.5px] transition-colors ${
           isActive
-            ? "bg-zinc-800/90 text-zinc-100"
-            : "text-zinc-400 hover:bg-zinc-900 hover:text-zinc-200"
+            ? "bg-zinc-800 text-zinc-100"
+            : "text-zinc-400 hover:bg-zinc-800/45 hover:text-zinc-200"
         }`}
-        title="Double-click to rename"
       >
         {s.status === "running" ? (
-          <Loader2 size={11} className="shrink-0 animate-spin text-accent-400" />
+          <Loader2
+            size={12}
+            className="shrink-0 animate-spin text-accent-400"
+            aria-label="Running"
+          />
+        ) : s.status === "error" ? (
+          <AlertCircle
+            size={12}
+            className="shrink-0 text-rose-400"
+            aria-label="Needs attention"
+          />
+        ) : s.queue.length > 0 ? (
+          <Clock
+            size={12}
+            className="shrink-0 animate-pulse text-amber-400"
+            aria-label="Queued"
+          />
+        ) : s.messages.length > 0 ? (
+          <CheckCircle2
+            size={12}
+            className={`shrink-0 ${isActive ? "text-emerald-400" : "text-zinc-500"}`}
+            aria-label="Completed"
+          />
         ) : (
-          <span
-            className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-              s.status === "error" ? "bg-rose-400" : getProviderMeta(s.provider).dot
-            }`}
+          <MessageSquare
+            size={11}
+            className="shrink-0 text-zinc-600"
+            aria-label="New chat"
           />
         )}
         {isRenaming ? (
@@ -160,34 +306,32 @@ export const Sidebar: React.FC<Props> = ({
           </span>
         )}
         {!isRenaming && (
-          <span className="shrink-0 font-mono text-[9.5px] text-zinc-600 group-hover:hidden">
+          <span className="shrink-0 font-mono text-[11px] text-zinc-500 group-hover:hidden group-focus-within:hidden">
             {relativeTime(s.updatedAt ?? s.createdAt)}
           </span>
         )}
         {!isRenaming && (
-          <div className="hidden shrink-0 items-center gap-0.5 group-hover:flex">
+          <div
+            className={`relative h-5 w-5 shrink-0 items-center justify-center ${
+              rowMenuState?.id === s.id ? "flex" : "hidden group-hover:flex group-focus-within:flex"
+            }`}
+          >
             <button
+              type="button"
               onClick={(e) => {
                 e.stopPropagation();
-                onRenameStart(s.id, s.title);
+                if (rowMenuState?.id === s.id) {
+                  setRowMenuState(null);
+                } else {
+                  openRowMenuAt(s.id, e.currentTarget.getBoundingClientRect());
+                }
               }}
-              className="rounded p-0.5 text-zinc-500 transition hover:text-zinc-200"
-              aria-label="Rename session"
-              title="Rename"
+              className={`flex h-5 w-5 items-center justify-center rounded text-zinc-400 transition-colors hover:bg-zinc-700/70 hover:text-zinc-100 ${
+                rowMenuState?.id === s.id ? "bg-zinc-700/70 text-zinc-100" : ""
+              }`}
+              aria-label="Session options"
             >
-              <Pencil size={10} />
-            </button>
-            <button
-              onClick={(e) => {
-                e.stopPropagation();
-                invoke("stop_session", { sessionId: s.id }).catch(() => {});
-                onCloseSession(s.id);
-              }}
-              className="rounded p-0.5 text-zinc-500 transition hover:text-rose-400"
-              aria-label="Close session"
-              title="Close"
-            >
-              <X size={11} />
+              <MoreHorizontal size={13} />
             </button>
           </div>
         )}
@@ -197,41 +341,44 @@ export const Sidebar: React.FC<Props> = ({
 
   return (
     <aside className="flex h-full w-60 shrink-0 flex-col border-r border-zinc-800/70 bg-zinc-900/35 select-none">
-      {/* Full-height Sidebar Brand Header (starts from very top!) */}
-      <div className="flex h-[48px] shrink-0 items-center justify-between border-b border-zinc-800/70 px-3">
-        <span className="text-[13.5px] font-semibold tracking-tight text-zinc-100">
-          Handoff
-        </span>
+      {/* Full-height Sidebar Brand Header (toggle pinned on left for zero cursor jump!) */}
+      <div className="flex h-[48px] shrink-0 items-center gap-2 border-b border-zinc-800/70 px-3">
         <button
           type="button"
           onClick={onCollapseSidebar}
           className="rounded-md p-1.5 text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-100"
-          title="Close sidebar"
+          title="Close sidebar (Ctrl+Shift+B)"
+          aria-label="Close sidebar"
         >
           <PanelLeftClose size={14} />
         </button>
+        <span className="text-[13.5px] font-semibold tracking-tight text-zinc-100">
+          Handoff
+        </span>
       </div>
 
       <div className="space-y-2 p-2.5">
         <button
           onClick={() => onNewSession(activeSession?.provider ?? "claude")}
-          className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-zinc-100 px-3 py-1.5 text-[11.5px] font-semibold text-zinc-950 transition hover:bg-white"
+          className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-zinc-100 px-3 py-1.5 text-[11.5px] font-semibold text-zinc-950 transition hover:opacity-90"
         >
           <Plus size={13} strokeWidth={2.5} /> New session
         </button>
 
         {/* Search + group toggle */}
-        <div className="flex items-center gap-1 rounded-lg border border-zinc-800/80 bg-zinc-950 px-2 py-1">
-          <Search size={11} className="shrink-0 text-zinc-500" />
+        <div className="flex items-center gap-1.5 rounded-lg border border-zinc-700/80 bg-zinc-950/90 px-2.5 py-1.5 transition focus-within:border-zinc-500 focus-within:ring-1 focus-within:ring-zinc-500/35">
+          <Search size={12} className="shrink-0 text-zinc-500" />
           <input
             value={sessionQuery}
             onChange={(e) => onQueryChange(e.target.value)}
             placeholder="Filter sessions…"
-            className="min-w-0 flex-1 bg-transparent text-[11px] text-zinc-200 outline-none placeholder:text-zinc-600"
+            className="min-w-0 flex-1 bg-transparent text-[11.5px] text-zinc-200 outline-none focus:outline-none focus-visible:outline-none placeholder:text-zinc-500"
           />
           {sessionQuery && (
             <button
+              type="button"
               onClick={() => onQueryChange("")}
+              aria-label="Clear filter"
               className="text-zinc-500 hover:text-zinc-200"
             >
               <X size={10} />
@@ -239,15 +386,16 @@ export const Sidebar: React.FC<Props> = ({
           )}
         </div>
 
-        <div className="flex rounded-md bg-zinc-950 p-0.5 text-[10px]">
+        <div className="flex rounded-lg border border-zinc-800 bg-zinc-950/80 p-0.5 text-[11px]">
           {(["status", "project"] as const).map((mode) => (
             <button
               key={mode}
+              type="button"
               onClick={() => onModeChange(mode)}
-              className={`flex-1 rounded py-1 font-medium capitalize transition ${
+              className={`flex-1 rounded-md py-1.5 font-medium transition ${
                 sidebarMode === mode
-                  ? "bg-zinc-800 text-zinc-100"
-                  : "text-zinc-500 hover:text-zinc-300"
+                  ? "bg-zinc-700/90 text-zinc-100 shadow-sm ring-1 ring-zinc-600/50"
+                  : "text-zinc-400 hover:text-zinc-200"
               }`}
             >
               {mode === "status" ? "Activity" : "Workspaces"}
@@ -270,168 +418,389 @@ export const Sidebar: React.FC<Props> = ({
             ))}
           </div>
         ) : (
-          <div className="space-y-3">
+          <div className="space-y-2">
+            {/* Clean Projects header with Add Project & Filter menu */}
+            <div className="flex items-center justify-between px-2 pt-0.5 pb-1">
+              <span className="text-[11px] font-semibold text-zinc-400">Projects</span>
+              <div ref={filterMenuRef} className="relative flex items-center gap-0.5">
+                <button
+                  type="button"
+                  onClick={onAddWorkspace}
+                  className="rounded-md p-1 text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-100"
+                  title="Add project / folder"
+                  aria-label="Add project"
+                >
+                  <FolderPlus size={13} />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setFilterMenuOpen((v) => !v)}
+                  className={`rounded-md p-1 transition ${
+                    filterMenuOpen
+                      ? "bg-zinc-800 text-zinc-100"
+                      : "text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
+                  }`}
+                  aria-label="Project options"
+                >
+                  <SlidersHorizontal size={12} />
+                </button>
+                {filterMenuOpen && (
+                  <div className="absolute right-0 top-full z-[90] mt-1 w-44 rounded-xl border border-zinc-700 bg-zinc-900 p-1 text-[11px] shadow-2xl">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onModeChange("status");
+                        setFilterMenuOpen(false);
+                      }}
+                      className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-zinc-200 hover:bg-zinc-800"
+                    >
+                      <span>Group by Activity</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const allCwds = new Set<string>(workspaces);
+                        for (const [cwd] of groupedSessions) allCwds.add(cwd);
+                        const next: Record<string, boolean> = {};
+                        for (const c of allCwds) next[c] = true;
+                        setCollapsedProjects(next);
+                        setFilterMenuOpen(false);
+                      }}
+                      className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-zinc-200 hover:bg-zinc-800"
+                    >
+                      <span>Collapse all</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCollapsedProjects({});
+                        setFilterMenuOpen(false);
+                      }}
+                      className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-zinc-200 hover:bg-zinc-800"
+                    >
+                      <span>Expand all</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+
             {(() => {
-              const allCwds = new Set<string>(workspaces);
-              for (const [cwd] of groupedSessions) allCwds.add(cwd);
-              return Array.from(allCwds).map((cwd) => {
+              const allCwdsSet = new Set<string>(workspaces);
+              for (const [cwd] of groupedSessions) allCwdsSet.add(cwd);
+              const orderedCwds = Array.from(allCwdsSet);
+
+              const handleDropOn = (targetCwd: string) => {
+                if (!draggedWs || draggedWs === targetCwd) {
+                  setDraggedWs(null);
+                  setDragOverWs(null);
+                  return;
+                }
+                const next = orderedCwds.filter((c) => c !== draggedWs);
+                const idx = next.indexOf(targetCwd);
+                if (idx >= 0) next.splice(idx, 0, draggedWs);
+                else next.push(draggedWs);
+                onReorderWorkspaces(next);
+                setDraggedWs(null);
+                setDragOverWs(null);
+              };
+
+              return orderedCwds.map((cwd) => {
                 const match = groupedSessions.find(([k]) => k === cwd);
                 const list = match ? match[1] : [];
+                const isCollapsed = Boolean(collapsedProjects[cwd]) && !sessionQuery.trim();
+                const isDragOver = dragOverWs === cwd && draggedWs !== cwd;
                 return (
-                  <div key={cwd} className="space-y-0.5">
+                  <div
+                    key={cwd}
+                    draggable
+                    onDragStart={(e) => {
+                      setDraggedWs(cwd);
+                      e.dataTransfer.effectAllowed = "move";
+                    }}
+                    onDragOver={(e) => {
+                      if (!draggedWs) return;
+                      e.preventDefault();
+                      if (dragOverWs !== cwd) setDragOverWs(cwd);
+                    }}
+                    onDragLeave={() => {
+                      if (dragOverWs === cwd) setDragOverWs(null);
+                    }}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      handleDropOn(cwd);
+                    }}
+                    onDragEnd={() => {
+                      setDraggedWs(null);
+                      setDragOverWs(null);
+                    }}
+                    className={`space-y-0.5 rounded-lg transition ${
+                      isDragOver ? "ring-1 ring-accent-500/70 bg-accent-500/5" : ""
+                    } ${draggedWs === cwd ? "opacity-50" : ""}`}
+                  >
                     <div
-                      className="group/hdr flex items-center justify-between gap-1 px-2 pb-0.5 text-[10.5px] font-medium text-zinc-400"
-                      title={cwd}
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        const z = getCurrentZoom() || 1;
+                        const vw = window.innerWidth / z;
+                        const vh = window.innerHeight / z;
+                        const x = Math.min(e.clientX / z, vw - 184);
+                        const y = e.clientY / z + 185 > vh ? Math.max(8, e.clientY / z - 185) : e.clientY / z;
+                        setRowMenuState(null);
+                        setProjMenuState({ cwd, x, y });
+                      }}
+                      className="group/hdr flex h-[28px] cursor-pointer items-center justify-between gap-1 rounded-md px-1.5 text-[11px] font-medium text-zinc-400 transition-colors hover:bg-zinc-800/40 hover:text-zinc-200"
                     >
-                      <span className="flex min-w-0 items-center gap-1.5">
-                        <Folder size={11} className="shrink-0 text-zinc-500" />
-                        <span className="truncate">{folderLabel(cwd)}</span>
-                      </span>
                       <button
                         type="button"
-                        onClick={() => onNewSession(activeSession?.provider ?? "agy", cwd)}
-                        className="rounded p-0.5 text-zinc-500 opacity-0 transition hover:bg-zinc-800 hover:text-zinc-100 group-hover/hdr:opacity-100"
-                        title={`New session in ${folderLabel(cwd)}`}
+                        onClick={() =>
+                          setCollapsedProjects((p) => ({ ...p, [cwd]: !p[cwd] }))
+                        }
+                        className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
                       >
-                        <Plus size={11} />
+                        <ChevronRight
+                          size={11}
+                          className={`shrink-0 text-zinc-500 transition-transform ${
+                            isCollapsed ? "" : "rotate-90"
+                          }`}
+                        />
+                        {isCollapsed ? (
+                          <Folder size={12} className="shrink-0 text-zinc-500" />
+                        ) : (
+                          <FolderOpen size={12} className="shrink-0 text-zinc-400" />
+                        )}
+                        <span className="truncate">{folderLabel(cwd)}</span>
+                        {list.length > 0 && isCollapsed && (
+                          <span className="ml-1 shrink-0 font-mono text-[10px] text-zinc-600">
+                            {list.length}
+                          </span>
+                        )}
                       </button>
+                      <div className="flex h-5 shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover/hdr:opacity-100">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            openProjMenuAt(cwd, e.currentTarget.getBoundingClientRect());
+                          }}
+                          className="flex h-5 w-5 items-center justify-center rounded text-zinc-400 hover:bg-zinc-700/70 hover:text-zinc-100"
+                          aria-label="Project options"
+                        >
+                          <MoreHorizontal size={12} />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onNewSession(activeSession?.provider ?? "agy", cwd);
+                          }}
+                          className="flex h-5 w-5 items-center justify-center rounded text-zinc-400 hover:bg-zinc-700/70 hover:text-zinc-100"
+                          aria-label={`New session in ${folderLabel(cwd)}`}
+                        >
+                          <Plus size={11} />
+                        </button>
+                      </div>
                     </div>
-                    {(() => {
-                      if (list.length === 0) {
+                    {!isCollapsed &&
+                      (() => {
+                        if (list.length === 0) {
+                          return (
+                            <div className="px-6 py-1 text-[10.5px] text-zinc-600">
+                              No sessions yet
+                            </div>
+                          );
+                        }
+                        const LIMIT = 5;
+                        const isExpanded =
+                          Boolean(expandedProjects[cwd]) || Boolean(sessionQuery.trim());
+                        const shown = isExpanded ? list : list.slice(0, LIMIT);
+                        const hiddenCount = list.length - shown.length;
                         return (
-                          <div className="px-6 py-1 text-[10.5px] text-zinc-600">
-                            No sessions yet
-                          </div>
+                          <>
+                            {shown.map(renderRow)}
+                            {hiddenCount > 0 && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setExpandedProjects((p) => ({ ...p, [cwd]: true }))
+                                }
+                                className="w-full rounded-md px-6 py-1 text-left text-[10.5px] font-medium text-zinc-500 transition hover:bg-zinc-900 hover:text-zinc-200"
+                              >
+                                Show {hiddenCount} More
+                              </button>
+                            )}
+                            {isExpanded && list.length > LIMIT && !sessionQuery.trim() && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setExpandedProjects((p) => ({ ...p, [cwd]: false }))
+                                }
+                                className="w-full rounded-md px-6 py-1 text-left text-[10.5px] text-zinc-600 transition hover:bg-zinc-900 hover:text-zinc-300"
+                              >
+                                Show less
+                              </button>
+                            )}
+                          </>
                         );
-                      }
-                      const LIMIT = 5;
-                      const isExpanded = Boolean(expandedProjects[cwd]) || Boolean(sessionQuery.trim());
-                      const shown = isExpanded ? list : list.slice(0, LIMIT);
-                      const hiddenCount = list.length - shown.length;
-                      return (
-                        <>
-                          {shown.map(renderRow)}
-                          {hiddenCount > 0 && (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setExpandedProjects((p) => ({ ...p, [cwd]: true }))
-                              }
-                              className="w-full rounded-md px-6 py-1 text-left text-[10.5px] font-medium text-zinc-500 transition hover:bg-zinc-900 hover:text-zinc-200"
-                            >
-                              Show {hiddenCount} More
-                            </button>
-                          )}
-                          {isExpanded && list.length > LIMIT && !sessionQuery.trim() && (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setExpandedProjects((p) => ({ ...p, [cwd]: false }))
-                              }
-                              className="w-full rounded-md px-6 py-1 text-left text-[10.5px] text-zinc-600 transition hover:bg-zinc-900 hover:text-zinc-300"
-                            >
-                              Show less
-                            </button>
-                          )}
-                        </>
-                      );
-                    })()}
+                      })()}
                   </div>
                 );
               });
             })()}
           </div>
         )}
-        {statusBuckets.length === 0 && (
+        {sidebarMode === "status" && statusBuckets.length === 0 && (
           <div className="px-3 py-8 text-center text-[11px] text-zinc-500">
             No matching sessions
           </div>
         )}
       </div>
 
-      {/* Bottom Workspace Switcher + Nav */}
-      <div className="space-y-1 border-t border-zinc-800/70 p-2 text-[11.5px]">
-        {activeSession && (
-          <div className="relative flex items-center gap-1 px-1 pb-1">
+      {/* Fixed-position Session Context Menu (never clips/scrolls sidebar) */}
+      {rowMenuState && (() => {
+        const all = [...statusBuckets.flatMap((b) => b.items), ...groupedSessions.flatMap(([, l]) => l)];
+        const s = all.find((x) => x.id === rowMenuState.id);
+        if (!s) return null;
+        return (
+          <div
+            ref={rowMenuRef}
+            style={{ left: rowMenuState.x, top: rowMenuState.y }}
+            onClick={(e) => e.stopPropagation()}
+            className="fixed z-[120] w-40 rounded-xl border border-zinc-700 bg-zinc-900 p-1 text-[11.5px] shadow-2xl"
+          >
             <button
-              onClick={() => setWsOpen((v) => !v)}
-              className="flex flex-1 items-center gap-1.5 rounded-md bg-zinc-950/80 px-2 py-1.5 text-left text-[11px] text-zinc-300 ring-1 ring-zinc-800/80 hover:bg-zinc-800/60 hover:text-zinc-100"
-              title={`Workspace: ${activeSession.cwd}`}
+              type="button"
+              onClick={() => {
+                setRowMenuState(null);
+                onRenameStart(s.id, s.title);
+              }}
+              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-zinc-200 hover:bg-zinc-800"
             >
-              <FolderOpen size={12} className="shrink-0 text-accent-400/80" />{" "}
-              <span className="truncate font-medium">{folderLabel(activeSession.cwd)}</span>
+              <Pencil size={12} className="text-zinc-400" /> Rename
             </button>
-            <button
-              onClick={onAddWorkspace}
-              className="rounded-md p-1.5 text-zinc-400 hover:bg-zinc-800/60 hover:text-zinc-100"
-              title="Add project / folder"
-            >
-              <Plus size={12} />
-            </button>
-            <button
-              onClick={onIsolateWorktree}
-              className="rounded-md p-1.5 text-zinc-500 hover:bg-zinc-800/60 hover:text-accent-300"
-              title="Isolate session in new git worktree"
-            >
-              <GitBranch size={12} />
-            </button>
-
-            {wsOpen && (
-              <div className="absolute bottom-full left-0 right-0 z-[90] mb-1.5 overflow-hidden rounded-xl border border-zinc-700/80 bg-zinc-900 p-1 shadow-2xl">
-                <div className="px-2 py-1 text-[9.5px] font-semibold uppercase tracking-wider text-zinc-500">
-                  Projects
-                </div>
-                <div className="max-h-48 overflow-y-auto">
-                  {(workspaces.includes(activeSession.cwd)
-                    ? workspaces
-                    : [activeSession.cwd, ...workspaces]
-                  ).map((ws) => (
-                    <button
-                      key={ws}
-                      onClick={() => {
-                        onSelectWorkspace(ws);
-                        setWsOpen(false);
-                      }}
-                      className={`flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[11px] transition ${
-                        ws === activeSession.cwd
-                          ? "bg-zinc-800 font-medium text-zinc-100"
-                          : "text-zinc-300 hover:bg-zinc-800/60"
-                      }`}
-                      title={ws}
-                    >
-                      <Folder size={11} className="shrink-0 text-zinc-500" />
-                      <span className="truncate">{folderLabel(ws)}</span>
-                    </button>
-                  ))}
-                </div>
-                <div className="my-1 border-t border-zinc-800" />
-                <button
-                  onClick={() => {
-                    setWsOpen(false);
-                    onAddWorkspace();
-                  }}
-                  className="flex w-full items-center gap-1.5 rounded-lg px-2 py-1.5 text-[11px] font-medium text-accent-400 hover:bg-zinc-800"
-                >
-                  <Plus size={12} /> Add project / folder…
-                </button>
-              </div>
+            {onTogglePin && (
+              <button
+                type="button"
+                onClick={() => {
+                  setRowMenuState(null);
+                  onTogglePin(s.id);
+                }}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-zinc-200 hover:bg-zinc-800"
+              >
+                <Pin size={12} className="text-zinc-400" /> {s.pinned ? "Unpin" : "Pin"}
+              </button>
             )}
+            {onForkSession && (
+              <button
+                type="button"
+                onClick={() => {
+                  setRowMenuState(null);
+                  onForkSession(s);
+                }}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-zinc-200 hover:bg-zinc-800"
+              >
+                <Split size={12} className="text-zinc-400" /> Fork
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                setRowMenuState(null);
+                invoke("stop_session", { sessionId: s.id }).catch(() => {});
+                onCloseSession(s.id);
+              }}
+              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-zinc-200 hover:bg-zinc-800"
+            >
+              <Archive size={12} className="text-zinc-400" /> Archive
+            </button>
+            <div className="my-1 border-t border-zinc-800" />
+            <button
+              type="button"
+              onClick={() => {
+                setRowMenuState(null);
+                invoke("stop_session", { sessionId: s.id }).catch(() => {});
+                onCloseSession(s.id);
+              }}
+              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-rose-400 hover:bg-zinc-800"
+            >
+              <Trash2 size={12} /> Delete
+            </button>
           </div>
-        )}
-        <button
-          onClick={() => onToggleOverlay("settings")}
-          className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 transition ${
-            overlay === "settings" ||
-            overlay === "accounts" ||
-            overlay === "extensions" ||
-            overlay === "guide"
-              ? "bg-zinc-800 text-zinc-100"
-              : "text-zinc-400 hover:bg-zinc-800/50 hover:text-zinc-200"
-          }`}
+        );
+      })()}
+
+      {/* Fixed-position Project Context Menu */}
+      {projMenuState && (
+        <div
+          ref={projMenuRef}
+          style={{ left: projMenuState.x, top: projMenuState.y }}
+          onClick={(e) => e.stopPropagation()}
+          className="fixed z-[120] w-44 rounded-xl border border-zinc-700 bg-zinc-900 p-1 text-[11.5px] shadow-2xl"
         >
-          <Settings size={13} /> Settings
-        </button>
-      </div>
+          <button
+            type="button"
+            onClick={() => {
+              const target = projMenuState.cwd;
+              setProjMenuState(null);
+              onNewSession(activeSession?.provider ?? "agy", target);
+            }}
+            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-zinc-200 hover:bg-zinc-800"
+          >
+            <Plus size={12} className="text-zinc-400" /> New session
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              const target = projMenuState.cwd;
+              setProjMenuState(null);
+              setCollapsedProjects((p) => ({ ...p, [target]: !p[target] }));
+            }}
+            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-zinc-200 hover:bg-zinc-800"
+          >
+            <FolderOpen size={12} className="text-zinc-400" />{" "}
+            {collapsedProjects[projMenuState.cwd] ? "Expand" : "Collapse"}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              const target = projMenuState.cwd;
+              setProjMenuState(null);
+              invoke("open_target", { target, kind: "explorer" }).catch(() => {});
+            }}
+            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-zinc-200 hover:bg-zinc-800"
+          >
+            <Folder size={12} className="text-zinc-400" /> Reveal in Explorer
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              const target = projMenuState.cwd;
+              setProjMenuState(null);
+              invoke("open_target", { target, kind: "terminal" }).catch(() => {});
+            }}
+            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-zinc-200 hover:bg-zinc-800"
+          >
+            <ChevronRight size={12} className="text-zinc-400" /> Open Terminal
+          </button>
+          {onRemoveWorkspace && (
+            <>
+              <div className="my-1 border-t border-zinc-800" />
+              <button
+                type="button"
+                onClick={() => {
+                  const target = projMenuState.cwd;
+                  setProjMenuState(null);
+                  onRemoveWorkspace(target);
+                }}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-rose-400 hover:bg-zinc-800"
+              >
+                <Trash2 size={12} /> Remove project
+              </button>
+            </>
+          )}
+        </div>
+      )}
     </aside>
   );
 };

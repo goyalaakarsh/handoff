@@ -1,5 +1,6 @@
 import React from "react";
 import { ArrowLeft, Copy } from "lucide-react";
+import { getShortcuts } from "../shortcuts";
 
 const PROMPTS = [
   {
@@ -104,19 +105,14 @@ export const GuideView: React.FC<Props> = ({
             Keyboard Shortcuts
           </h3>
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-            {[
-              ["Enter (or Ctrl+Enter)", "Send prompt (configurable in Settings)"],
-              ["Ctrl + Shift + N", "New parallel agent session"],
-              ["Ctrl + Plus / Minus / 0", "Zoom UI in / out / reset"],
-              ["Esc", "Close active overlay view"],
-            ].map(([k, d]) => (
+            {getShortcuts().map((s) => (
               <div
-                key={k}
-                className="flex items-center justify-between rounded bg-zinc-950 px-3 py-1.5"
+                key={s.label}
+                className="flex items-center justify-between gap-2 rounded bg-zinc-950 px-3 py-1.5"
               >
-                <span className="text-zinc-300">{d}</span>
-                <kbd className="rounded border border-zinc-700 bg-zinc-900 px-2 py-0.5 font-mono text-[10px] text-accent-300">
-                  {k}
+                <span className="text-zinc-300">{s.label}</span>
+                <kbd className="shrink-0 rounded border border-zinc-700 bg-zinc-900 px-2 py-0.5 font-mono text-[10px] text-accent-300">
+                  {s.keys}
                 </kbd>
               </div>
             ))}

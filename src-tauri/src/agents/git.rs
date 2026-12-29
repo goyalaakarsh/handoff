@@ -33,6 +33,68 @@ pub struct DiffNumStat {
     pub deleted: u64,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FileDiffStat {
+    pub path: String,
+    pub added: u64,
+    pub deleted: u64,
+    pub status: String,
+}
+
+pub fn git_file_numstat(cwd: &str) -> Vec<FileDiffStat> {
+    use std::collections::BTreeMap;
+    let mut map: BTreeMap<String, (u64, u64, String)> = BTreeMap::new();
+
+    for line in git_changed_files(cwd) {
+        if line.len() < 4 {
+            continue;
+        }
+        let st = line[..2].trim().to_string();
+        let raw_path = line[3..].trim();
+        let p = raw_path
+            .split(" -> ")
+            .last()
+            .unwrap_or(raw_path)
+            .replace('\\', "/");
+        if st == "??" {
+            let full = Path::new(cwd).join(&p);
+            let lines = read_file_text(&full.to_string_lossy())
+                .map(|t| t.lines().count() as u64)
+                .unwrap_or(0);
+            map.insert(p, (lines, 0, "A".into()));
+        } else {
+            map.insert(p, (0, 0, if st.is_empty() { "M".into() } else { st }));
+        }
+    }
+
+    for args in [&["diff", "--numstat"][..], &["diff", "--cached", "--numstat"][..]] {
+        if let Ok(o) = silent_cmd("git").args(args).current_dir(cwd).output() {
+            if o.status.success() {
+                for line in String::from_utf8_lossy(&o.stdout).lines() {
+                    let cols: Vec<&str> = line.split('\t').collect();
+                    if cols.len() >= 3 {
+                        let a = cols[0].parse::<u64>().unwrap_or(0);
+                        let d = cols[1].parse::<u64>().unwrap_or(0);
+                        let p = cols[2].trim().replace('\\', "/");
+                        let entry = map.entry(p).or_insert((0, 0, "M".into()));
+                        entry.0 += a;
+                        entry.1 += d;
+                    }
+                }
+            }
+        }
+    }
+
+    map.into_iter()
+        .map(|(path, (added, deleted, status))| FileDiffStat {
+            path,
+            added,
+            deleted,
+            status,
+        })
+        .collect()
+}
+
 pub fn git_numstat(cwd: &str) -> DiffNumStat {
     let out = silent_cmd("git")
         .args(["diff", "--numstat"])

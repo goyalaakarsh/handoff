@@ -122,20 +122,21 @@ export const AskQuestionCard: React.FC<Props> = ({ payload, onAnswer, onDismiss 
               }
             }}
             placeholder="Type your answer…"
-            className="min-w-0 flex-1 rounded-md border border-zinc-800 bg-zinc-900 px-2.5 py-1 text-[11px] text-zinc-100 outline-none focus:border-accent-500"
+            aria-label="Your answer"
+            className="min-w-0 flex-1 rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-1.5 text-[11px] text-zinc-100 outline-none focus:border-accent-500"
           />
           <button
             type="button"
             disabled={!reply.trim()}
             onClick={() => submitSingle(reply)}
-            className="rounded-md bg-accent-600 px-2.5 py-1 text-[10.5px] font-semibold text-white hover:bg-accent-500 disabled:opacity-40"
+            className="rounded-lg bg-accent-600 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-accent-500 disabled:opacity-40"
           >
             Reply
           </button>
           <button
             type="button"
             onClick={onDismiss}
-            className="rounded-md px-2 py-1 text-[10.5px] text-zinc-500 hover:text-zinc-200"
+            className="rounded-lg px-2 py-1.5 text-[11px] text-zinc-400 hover:bg-zinc-900 hover:text-zinc-200"
           >
             Dismiss
           </button>
@@ -184,6 +185,7 @@ export const AskQuestionCard: React.FC<Props> = ({ payload, onAnswer, onDismiss 
                       <button
                         key={opt}
                         type="button"
+                        aria-pressed={active}
                         onClick={() => toggleOption(qIdx, opt, multi)}
                         className={`rounded-lg border px-2.5 py-1 text-[11px] transition ${
                           active
@@ -207,12 +209,14 @@ export const AskQuestionCard: React.FC<Props> = ({ payload, onAnswer, onDismiss 
                   }
                 }}
                 onKeyDown={(e) => {
-                  if (e.key === "Enter" && answeredCount > 0) {
+                  if ((e.ctrlKey || e.metaKey) && e.key === "Enter" && answeredCount > 0) {
+                    e.preventDefault();
                     submitAll();
                   }
                 }}
-                placeholder="Or type a custom answer…"
-                className="w-full rounded-md border border-zinc-800 bg-zinc-950/70 px-2.5 py-1 text-[10.5px] text-zinc-100 outline-none focus:border-accent-500"
+                aria-label={`Custom answer for question ${qIdx + 1}`}
+                placeholder="Or type a custom answer… (Ctrl+Enter to submit)"
+                className="w-full rounded-lg border border-zinc-800 bg-zinc-950/70 px-2.5 py-1.5 text-[11px] text-zinc-100 outline-none focus:border-accent-500"
               />
             </div>
           );

@@ -403,10 +403,14 @@ export const ToolCard: React.FC<Props> = ({
 
   return (
     <div
-      className={`overflow-hidden rounded-lg border ${
+      className={`overflow-hidden rounded-lg border transition-colors ${
         dangerous || isErr
           ? "border-rose-500/40 bg-rose-500/10"
-          : "border-zinc-800/70 bg-zinc-900/35"
+          : status === "running"
+            ? "border-accent-500/35 bg-accent-500/5"
+            : open
+              ? "border-zinc-800 bg-zinc-900/50"
+              : "border-zinc-800/40 bg-zinc-900/20 hover:border-zinc-800"
       }`}
     >
       <div className="flex w-full items-center gap-1 overflow-hidden pr-1.5">

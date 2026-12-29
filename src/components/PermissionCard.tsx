@@ -54,7 +54,11 @@ export const PermissionCard: React.FC<Props> = ({ request, onRespond }) => {
   const hasDetails = Boolean(request.raw_input || request.diff_preview);
 
   return (
-    <div className={`mb-2 rounded-xl border p-3 text-[11.5px] ${borderCls}`}>
+    <div
+      role="alertdialog"
+      aria-label="Approval requested"
+      className={`mb-2 rounded-xl border p-3 text-[11.5px] ${borderCls}`}
+    >
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="flex min-w-0 flex-1 items-start gap-2">
           {isHigh ? (
@@ -110,7 +114,7 @@ export const PermissionCard: React.FC<Props> = ({ request, onRespond }) => {
       </div>
 
       {expanded && hasDetails && (
-        <div className="mt-2 space-y-2">
+        <div className="mt-2 max-h-[38vh] space-y-2 overflow-y-auto pr-0.5">
           {request.diff_preview && <DiffView diff={request.diff_preview} maxLines={160} wrap />}
           {request.raw_input && (
             <pre className="max-h-40 overflow-auto rounded-lg border border-zinc-800/80 bg-zinc-950/90 p-2 font-mono text-[10px] leading-4 text-zinc-300">
@@ -134,7 +138,7 @@ export const PermissionCard: React.FC<Props> = ({ request, onRespond }) => {
               key={opt.option_id}
               type="button"
               onClick={() => onRespond(request.request_id, opt.option_id)}
-              className={`rounded-md px-2.5 py-1 text-[10.5px] font-semibold transition ${cls}`}
+              className={`inline-flex h-7 items-center rounded-lg px-3 text-[11px] font-semibold transition ${cls}`}
             >
               {opt.name}
             </button>

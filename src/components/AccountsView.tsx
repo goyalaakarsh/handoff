@@ -83,7 +83,6 @@ export const AccountsView: React.FC<Props> = ({
   const [newProvider, setNewProvider] = useState<ProviderId>("claude");
   const [newLabel, setNewLabel] = useState("");
   const [newEmail, setNewEmail] = useState("");
-  const [newPlan, setNewPlan] = useState("");
   const [newDir, setNewDir] = useState("");
   const [authMap, setAuthMap] = useState<Record<string, AccountAuthStatus>>({});
   const [checkingIds, setCheckingIds] = useState<Record<string, boolean>>({});
@@ -95,6 +94,8 @@ export const AccountsView: React.FC<Props> = ({
   const [autoWatching, setAutoWatching] = useState<string | null>(null);
   const [diagReports, setDiagReports] = useState<ProviderDiagnosticReport[] | null>(null);
   const [diagRunning, setDiagRunning] = useState(false);
+  const [section, setSection] = useState<"clis" | "accounts" | "byok">("clis");
+  const [showMissing, setShowMissing] = useState(false);
 
   const runDiagnostics = useCallback(async () => {
     setDiagRunning(true);
@@ -110,32 +111,6 @@ export const AccountsView: React.FC<Props> = ({
       setDiagRunning(false);
     }
   }, [notify]);
-
-  // Auto-poll after 1-click Install / Sign-in so user never has to manually click Re-detect
-  useEffect(() => {
-    if (!autoWatching) return;
-    let ticks = 0;
-    const id = window.setInterval(() => {
-      ticks += 1;
-      onRedetect();
-      checkAll();
-      if (ticks >= 24) {
-        setAutoWatching(null);
-      }
-    }, 5000);
-    return () => window.clearInterval(id);
-  }, [autoWatching, onRedetect]);
-
-  useEffect(() => {
-    invoke<ByokProvider[]>("load_byok_providers")
-      .then(setByokList)
-      .catch(() => {});
-  }, []);
-
-  const saveByok = (next: ByokProvider[]) => {
-    setByokList(next);
-    invoke("save_byok_providers", { providers: next }).catch((e) => notify(String(e)));
-  };
 
   const checkOne = useCallback(async (acc: AccountProfile) => {
     setCheckingIds((p) => ({ ...p, [acc.id]: true }));
@@ -161,9 +136,35 @@ export const AccountsView: React.FC<Props> = ({
     }
   }, [cfg.accounts, checkOne]);
 
+  // Auto-poll after 1-click Install / Sign-in so user never has to manually click Re-detect
+  useEffect(() => {
+    if (!autoWatching) return;
+    let ticks = 0;
+    const id = window.setInterval(() => {
+      ticks += 1;
+      onRedetect();
+      checkAll();
+      if (ticks >= 24) {
+        setAutoWatching(null);
+      }
+    }, 5000);
+    return () => window.clearInterval(id);
+  }, [autoWatching, onRedetect, checkAll]);
+
+  useEffect(() => {
+    invoke<ByokProvider[]>("load_byok_providers")
+      .then(setByokList)
+      .catch(() => {});
+  }, []);
+
+  const saveByok = (next: ByokProvider[]) => {
+    setByokList(next);
+    invoke("save_byok_providers", { providers: next }).catch((e) => notify(String(e)));
+  };
+
   useEffect(() => {
     checkAll();
-  }, [cfg.accounts.length]);
+  }, [cfg.accounts.length, checkAll]);
 
   const addAccount = () => {
     if (!newLabel.trim()) return;
@@ -172,14 +173,13 @@ export const AccountsView: React.FC<Props> = ({
       provider: newProvider,
       label: newLabel.trim(),
       email_or_user: newEmail.trim() || "Isolated CLI profile",
-      plan: newPlan.trim() || "Custom",
+      plan: "Custom",
       config_dir: newDir.trim(),
       active: false,
     };
     onSaveConfig({ ...cfg, accounts: [...cfg.accounts, acc] });
     setNewLabel("");
     setNewEmail("");
-    setNewPlan("");
     setNewDir("");
     notify(`Added profile "${acc.label}"`);
   };
@@ -299,9 +299,54 @@ export const AccountsView: React.FC<Props> = ({
           </div>
         )}
 
+        {/* Clean Sub-Navigation Tabs */}
+        {(() => {
+          const installedCount = agents.filter((a) => a.installed).length;
+          return (
+            <div className="inline-flex rounded-lg border border-zinc-800 bg-zinc-900/70 p-0.5 text-[11.5px]">
+              {(
+                [
+                  ["clis", `CLIs (${installedCount}/${agents.length})`],
+                  ["accounts", `Accounts (${cfg.accounts.length})`],
+                  ["byok", `Direct APIs (${byokList.length})`],
+                ] as const
+              ).map(([id, label]) => (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => setSection(id)}
+                  className={`rounded-md px-3.5 py-1.5 font-medium transition ${
+                    section === id
+                      ? "bg-zinc-700/90 text-zinc-100 shadow-sm ring-1 ring-zinc-600/50"
+                      : "text-zinc-400 hover:text-zinc-200"
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          );
+        })()}
+
         {/* Detected Agent CLIs */}
-        <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-          {agents.map((a) => (
+        {section === "clis" && (
+        <div className="space-y-4">
+        <div className="flex items-center justify-between">
+          <div className="text-[12px] font-medium text-zinc-300">
+            {showMissing ? "All Agent CLIs" : "Installed Agent CLIs"}
+          </div>
+          <button
+            type="button"
+            onClick={() => setShowMissing((v) => !v)}
+            className="rounded-md border border-zinc-800 bg-zinc-900 px-2.5 py-1 text-[10.5px] font-medium text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
+          >
+            {showMissing
+              ? "Hide missing"
+              : `Show missing (${agents.filter((a) => !a.installed).length})`}
+          </button>
+        </div>
+        <div className="flex flex-col gap-2.5">
+          {(showMissing ? agents : agents.filter((a) => a.installed)).map((a) => (
             <div
               key={a.id}
               className="space-y-2.5 rounded-xl border border-zinc-800 bg-zinc-900/50 p-4"
@@ -406,8 +451,11 @@ export const AccountsView: React.FC<Props> = ({
             </div>
           ))}
         </div>
+        </div>
+        )}
 
         {/* Multi-Account Profiles */}
+        {section === "accounts" && (
         <div className="space-y-4 rounded-xl border border-zinc-800 bg-zinc-900/40 p-5">
           <div>
             <h3 className="text-sm font-semibold text-zinc-100">Isolated Multi-Account Profiles</h3>
@@ -497,30 +545,6 @@ export const AccountsView: React.FC<Props> = ({
           </div>
 
           {/* Add new isolated account profile */}
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span className="text-[10.5px] text-zinc-500">1-click presets:</span>
-            {[
-              { label: "Ollama", url: "http://localhost:11434/v1", model: "qwen2.5-coder:7b" },
-              { label: "LM Studio", url: "http://localhost:1234/v1", model: "local-model" },
-              { label: "OpenRouter", url: "https://openrouter.ai/api/v1", model: "anthropic/claude-sonnet-4" },
-              { label: "Groq", url: "https://api.groq.com/openai/v1", model: "llama-3.3-70b-versatile" },
-              { label: "DeepSeek", url: "https://api.deepseek.com/v1", model: "deepseek-chat" },
-              { label: "OpenAI", url: "https://api.openai.com/v1", model: "gpt-4.1" },
-            ].map((pr) => (
-              <button
-                key={pr.label}
-                type="button"
-                onClick={() => {
-                  setByokLabel(pr.label);
-                  setByokUrl(pr.url);
-                  setByokModel(pr.model);
-                }}
-                className="rounded-md border border-zinc-800 bg-zinc-950 px-2 py-0.5 text-[10.5px] text-zinc-300 transition hover:border-accent-500/50 hover:text-zinc-100"
-              >
-                {pr.label}
-              </button>
-            ))}
-          </div>
           <div className="grid grid-cols-1 gap-2 border-t border-zinc-800 pt-3 sm:grid-cols-12">
             <div className="sm:col-span-2">
               <CustomSelect
@@ -584,8 +608,10 @@ export const AccountsView: React.FC<Props> = ({
             </button>
           </div>
         </div>
+        )}
 
         {/* Direct BYOK / Local API Providers (Ollama, OpenRouter, Groq, DeepSeek, OpenAI) */}
+        {section === "byok" && (
         <div className="space-y-4 rounded-xl border border-zinc-800 bg-zinc-900/40 p-5">
           <div>
             <h3 className="text-sm font-semibold text-zinc-100">
@@ -699,6 +725,7 @@ export const AccountsView: React.FC<Props> = ({
             </button>
           </div>
         </div>
+        )}
       </div>
     </div>
   );

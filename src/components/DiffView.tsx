@@ -82,7 +82,12 @@ function buildSplitRows(lines: ParsedLine[]): SplitRow[] {
 export const DiffView: React.FC<Props> = ({ diff, maxLines = 300, wrap = false }) => {
   const [mode, setMode] = useState<"unified" | "split">("unified");
 
-  const parsed = useMemo(() => (diff.trim() ? parseDiff(diff, maxLines) : []), [diff, maxLines]);
+  const [showAll, setShowAll] = useState(false);
+  const totalLines = useMemo(() => (diff.trim() ? diff.replace(/\r\n/g, "\n").split("\n").length : 0), [diff]);
+  const effectiveMax = showAll ? totalLines : maxLines;
+  const truncated = totalLines > effectiveMax;
+
+  const parsed = useMemo(() => (diff.trim() ? parseDiff(diff, effectiveMax) : []), [diff, effectiveMax]);
   const splitRows = useMemo(() => (mode === "split" ? buildSplitRows(parsed) : []), [mode, parsed]);
 
   const stats = useMemo(() => {
@@ -115,6 +120,7 @@ export const DiffView: React.FC<Props> = ({ diff, maxLines = 300, wrap = false }
             <button
               key={m}
               type="button"
+              aria-pressed={mode === m}
               onClick={() => setMode(m)}
               className={`rounded px-1.5 py-0.5 font-medium capitalize transition ${
                 mode === m ? "bg-zinc-800 text-zinc-100" : "text-zinc-500 hover:text-zinc-300"
@@ -145,10 +151,10 @@ export const DiffView: React.FC<Props> = ({ diff, maxLines = 300, wrap = false }
                 key={i}
                 className={`flex ${wrap ? "whitespace-pre-wrap break-all" : "whitespace-pre"} ${rowCls}`}
               >
-                <span className="w-8 shrink-0 select-none pr-1.5 text-right text-zinc-600">
+                <span className="w-8 shrink-0 select-none pr-1.5 text-right text-zinc-500">
                   {l.oldNo ?? ""}
                 </span>
-                <span className="w-8 shrink-0 select-none pr-1.5 text-right text-zinc-600">
+                <span className="w-8 shrink-0 select-none pr-1.5 text-right text-zinc-500">
                   {l.newNo ?? ""}
                 </span>
                 <span className="flex-1 pr-2.5">
@@ -180,7 +186,7 @@ export const DiffView: React.FC<Props> = ({ diff, maxLines = 300, wrap = false }
                         : "text-zinc-400"
                     }`}
                   >
-                    <span className="w-7 shrink-0 select-none pr-1 text-right text-zinc-600">
+                    <span className="w-7 shrink-0 select-none pr-1 text-right text-zinc-500">
                       {r.left?.oldNo ?? ""}
                     </span>
                     <span className="truncate">{r.left?.text ?? " "}</span>
@@ -192,7 +198,7 @@ export const DiffView: React.FC<Props> = ({ diff, maxLines = 300, wrap = false }
                         : "text-zinc-400"
                     }`}
                   >
-                    <span className="w-7 shrink-0 select-none pr-1 text-right text-zinc-600">
+                    <span className="w-7 shrink-0 select-none pr-1 text-right text-zinc-500">
                       {r.right?.newNo ?? ""}
                     </span>
                     <span className="truncate">{r.right?.text ?? " "}</span>
@@ -203,6 +209,20 @@ export const DiffView: React.FC<Props> = ({ diff, maxLines = 300, wrap = false }
           </div>
         )}
       </div>
+      {truncated && (
+        <div className="flex items-center justify-between border-t border-zinc-800/80 bg-zinc-900/70 px-3 py-1.5 text-[11px] text-zinc-400">
+          <span>
+            Showing first {effectiveMax.toLocaleString()} of {totalLines.toLocaleString()} lines
+          </span>
+          <button
+            type="button"
+            onClick={() => setShowAll(true)}
+            className="rounded-md bg-zinc-800 px-2 py-0.5 font-medium text-zinc-200 transition hover:bg-zinc-700"
+          >
+            Show full diff
+          </button>
+        </div>
+      )}
     </div>
   );
 };
