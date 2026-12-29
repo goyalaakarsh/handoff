@@ -1212,6 +1212,7 @@ export default function App() {
           request_id: ev.payload.request_id,
           question: ev.payload.question,
           options: Array.isArray(ev.payload.options) ? ev.payload.options : [],
+          questions: Array.isArray(ev.payload.questions) ? ev.payload.questions : undefined,
         });
       }
     ).then((fn) => {

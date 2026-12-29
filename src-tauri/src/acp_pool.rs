@@ -11,7 +11,7 @@ use crate::acp::{
 };
 use crate::agents::{
     account_env_pairs, kill_process_tree, resolve_cmd_shim, silent_tokio_cmd, AgentStreamEvent,
-    HandoffConfig, PermissionPromptEvent, PromptRequest, QuestionPromptEvent,
+    HandoffConfig, PermissionPromptEvent, PromptRequest, QuestionItem, QuestionPromptEvent,
 };
 use std::collections::{HashMap, HashSet};
 use std::process::Stdio;
@@ -151,21 +151,14 @@ pub enum AcpRunOutcome {
     InitFailed(String),
 }
 
-/// Extract question + options from an `ask_question` tool_call's JSON input
+/// Extract all questions + options from an `ask_question` tool_call's JSON input
 /// (used by `agy acp`, which sends `ask_question` as a `tool_call` followed by `end_turn`).
-pub fn extract_ask_question_from_input(raw: &str) -> Option<(String, Vec<String>)> {
-    let v: serde_json::Value = serde_json::from_str(raw).ok()?;
-    if let Some(first) = v
-        .get("questions")
-        .and_then(serde_json::Value::as_array)
-        .and_then(|arr| arr.first())
-    {
-        let q = first.get("question").and_then(serde_json::Value::as_str)?.trim();
-        if q.is_empty() {
-            return None;
-        }
-        let opts = first
-            .get("options")
+pub fn extract_ask_questions_from_input(raw: &str) -> Vec<QuestionItem> {
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(raw) else {
+        return Vec::new();
+    };
+    let parse_opts = |node: &serde_json::Value| -> Vec<String> {
+        node.get("options")
             .and_then(serde_json::Value::as_array)
             .map(|a| {
                 a.iter()
@@ -181,25 +174,57 @@ pub fn extract_ask_question_from_input(raw: &str) -> Option<(String, Vec<String>
                     })
                     .collect()
             })
-            .unwrap_or_default();
-        return Some((q.to_string(), opts));
+            .unwrap_or_default()
+    };
+    if let Some(arr) = v.get("questions").and_then(serde_json::Value::as_array) {
+        let items: Vec<QuestionItem> = arr
+            .iter()
+            .filter_map(|item| {
+                let q = item.get("question").and_then(serde_json::Value::as_str)?.trim();
+                if q.is_empty() {
+                    return None;
+                }
+                let is_multi = item
+                    .get("is_multi_select")
+                    .or_else(|| item.get("isMultiSelect"))
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(false);
+                Some(QuestionItem {
+                    question: q.to_string(),
+                    options: parse_opts(item),
+                    is_multi_select: is_multi,
+                })
+            })
+            .collect();
+        if !items.is_empty() {
+            return items;
+        }
     }
     if let Some(q) = v.get("question").and_then(serde_json::Value::as_str) {
         let trimmed = q.trim();
         if !trimmed.is_empty() {
-            let opts = v
-                .get("options")
-                .and_then(serde_json::Value::as_array)
-                .map(|a| {
-                    a.iter()
-                        .filter_map(|o| o.as_str().map(String::from))
-                        .collect()
-                })
-                .unwrap_or_default();
-            return Some((trimmed.to_string(), opts));
+            let is_multi = v
+                .get("is_multi_select")
+                .or_else(|| v.get("isMultiSelect"))
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false);
+            return vec![QuestionItem {
+                question: trimmed.to_string(),
+                options: parse_opts(&v),
+                is_multi_select: is_multi,
+            }];
         }
     }
-    None
+    Vec::new()
+}
+
+/// Extract the first question + options from an `ask_question` tool_call's JSON input.
+#[cfg(test)]
+pub fn extract_ask_question_from_input(raw: &str) -> Option<(String, Vec<String>)> {
+    extract_ask_questions_from_input(raw)
+        .into_iter()
+        .next()
+        .map(|item| (item.question, item.options))
 }
 
 /// Returns true when an ACP tool call represents a subagent / delegation step.
@@ -294,8 +319,11 @@ pub fn assess_permission_risk(kind: &str, description: &str, raw_input: &str, cw
         || combined.contains("write_file")
         || combined.contains("edit_file");
     if is_write && !cwd.trim().is_empty() {
-        let norm_cwd = cwd.replace('/', "\\").to_lowercase();
-        let norm_in = raw_input.replace('/', "\\").to_lowercase();
+        let norm_cwd = cwd.replace('/', "\\").trim_end_matches('\\').to_lowercase();
+        let norm_in = raw_input
+            .replace("\\\\", "\\")
+            .replace('/', "\\")
+            .to_lowercase();
         // Flag absolute Windows drive paths outside the active workspace
         if norm_in.contains(":\\") && !norm_in.contains(&norm_cwd) {
             return ("high", Some("Targets path outside active workspace".into()));
@@ -473,14 +501,16 @@ impl AcpPool {
                         // `agy acp` emits `ask_question` as a `tool_call` followed by `end_turn`;
                         // surface it directly as an interactive AskQuestionCard whose reply sends the next turn!
                         if lower_name.contains("ask_question") {
-                            if let Some((question, options)) = extract_ask_question_from_input(&input) {
+                            let items = extract_ask_questions_from_input(&input);
+                            if let Some(first) = items.first() {
                                 let _ = app_out.emit(
                                     "handoff-question",
                                     QuestionPromptEvent {
                                         session_id: sid.clone(),
                                         request_id: format!("followup::{sid}"),
-                                        question,
-                                        options,
+                                        question: first.question.clone(),
+                                        options: first.options.clone(),
+                                        questions: items,
                                     },
                                 );
                             }
@@ -600,8 +630,13 @@ impl AcpPool {
                             QuestionPromptEvent {
                                 session_id: sid.clone(),
                                 request_id: req_key.clone(),
-                                question,
-                                options,
+                                question: question.clone(),
+                                options: options.clone(),
+                                questions: vec![QuestionItem {
+                                    question,
+                                    options,
+                                    is_multi_select: false,
+                                }],
                             },
                         );
                         let answer = match tokio::time::timeout(Duration::from_secs(300), rx).await {
@@ -1014,6 +1049,15 @@ mod tests {
 
         let (lvl3, _) = assess_permission_risk("read", "Read file", r#"{"path":"E:\\Projects\\handoff\\README.md"}"#, "E:\\Projects\\handoff");
         assert_eq!(lvl3, "low");
+
+        let (lvl4, reason4) = assess_permission_risk(
+            "edit",
+            "File stress_v2/cli.js",
+            r#"{"Path":"E:\\Documents\\stress_v2\\cli.js"}"#,
+            "E:\\Documents",
+        );
+        assert_eq!(lvl4, "low");
+        assert!(reason4.is_none());
     }
 
     #[test]
@@ -1043,6 +1087,19 @@ mod tests {
         let (q, opts) = extract_ask_question_from_input(raw).expect("should parse question");
         assert_eq!(q, "Which test theme name should I use for the stress_run/ artifacts?");
         assert_eq!(opts, vec!["(Recommended) alpha", "beta", "gamma"]);
+    }
+
+    #[test]
+    fn extracts_multiple_ask_questions_with_multi_select() {
+        let raw = r#"{"questions":[{"is_multi_select":false,"options":["(Recommended) json","ndjson"],"question":"Storage format?"},{"is_multi_select":true,"options":["normal","p2"],"question":"Default priority?"}]}"#;
+        let items = extract_ask_questions_from_input(raw);
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].question, "Storage format?");
+        assert!(!items[0].is_multi_select);
+        assert_eq!(items[0].options, vec!["(Recommended) json", "ndjson"]);
+        assert_eq!(items[1].question, "Default priority?");
+        assert!(items[1].is_multi_select);
+        assert_eq!(items[1].options, vec!["normal", "p2"]);
     }
 
     #[test]

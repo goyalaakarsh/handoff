@@ -558,12 +558,22 @@ pub struct RunningSession {
     pub cancelled: Arc<AtomicBool>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct QuestionItem {
+    pub question: String,
+    pub options: Vec<String>,
+    #[serde(default)]
+    pub is_multi_select: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct QuestionPromptEvent {
     pub session_id: String,
     pub request_id: String,
     pub question: String,
     pub options: Vec<String>,
+    #[serde(default)]
+    pub questions: Vec<QuestionItem>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
