@@ -720,7 +720,6 @@ pub fn detect_agents(cfg: &HandoffConfig) -> Vec<AgentStatus> {
                                     .lines()
                                     .map(str::trim)
                                     .filter(|l| !l.is_empty() && l.contains('/'))
-                                    .take(250)
                                     .map(String::from)
                                     .collect();
                                 if !parsed.is_empty() {
@@ -1058,24 +1057,21 @@ pub async fn run_agent_prompt(
                 "-p".into(),
                 full_prompt,
                 "--output-format".into(),
-                "json".into(),
+                "stream-json".into(),
             ]);
             if let Some(rid) = resume_id {
                 args.extend(["--conversation".into(), rid.into()]);
             }
             if let Some(m) = req.model.as_deref().filter(|s| !s.is_empty() && *s != "default") {
-                let model_arg = if m.contains('(') || !m.starts_with("Gemini ") {
-                    m.to_string()
-                } else {
-                    let eff_label = match req.effort.as_deref().unwrap_or("medium") {
-                        "low" => "Low",
-                        "high" => "High",
-                        "xhigh" | "max" => "XHigh",
-                        _ => "Medium",
-                    };
-                    format!("{m} ({eff_label})")
-                };
-                args.extend(["--model".into(), model_arg]);
+                args.extend(["--model".into(), m.to_string()]);
+            }
+            if let Some(ef) = req.effort.as_deref().filter(|s| !s.is_empty()) {
+                args.extend(["--effort".into(), ef.to_string()]);
+            }
+            match req.permission.as_deref() {
+                Some("full-auto") => args.push("--dangerously-skip-permissions".into()),
+                Some("auto-edit") => args.extend(["--mode".into(), "accept-edits".into()]),
+                _ => {}
             }
         }
         "codex" => {
@@ -1228,14 +1224,8 @@ pub async fn run_agent_prompt(
                     raw_log.push_str(&line);
                     raw_log.push('\n');
                 }
-                // `agy --output-format json` may emit multi-line pretty JSON; parse at EOF instead of per-line
-                if log_provider != "agy" {
-                    emit_parsed_line(&app_out, &sid_out, &line);
-                }
+                emit_parsed_line(&app_out, &sid_out, &line);
             }
-        }
-        if log_provider == "agy" && !raw_log.trim().is_empty() {
-            emit_parsed_line(&app_out, &sid_out, raw_log.trim());
         }
         if let Some(parent) = log_path.parent() {
             let _ = std::fs::create_dir_all(parent);
@@ -1918,6 +1908,45 @@ pub fn git_merge_branch(repo_path: &str, branch_name: &str) -> Result<String, St
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct QuotaItem {
+    pub group: String,
+    pub label: String,
+    pub remaining_pct: u32,
+    pub resets_at: String,
+}
+
+pub fn parse_agy_usage_tsv(raw: &str) -> Vec<QuotaItem> {
+    let mut out = Vec::new();
+    for line in raw.lines() {
+        let cols: Vec<&str> = line.split('\t').map(str::trim).collect();
+        if cols.len() >= 3 {
+            let pct_num = cols[2].trim_end_matches('%').parse::<u32>().unwrap_or(0);
+            out.push(QuotaItem {
+                group: cols[0].to_string(),
+                label: cols[1].to_string(),
+                remaining_pct: pct_num.min(100),
+                resets_at: cols.get(3).copied().unwrap_or("").to_string(),
+            });
+        }
+    }
+    out
+}
+
+pub fn get_agy_usage(cfg: &HandoffConfig) -> Vec<QuotaItem> {
+    let ov = cfg.binary_overrides.get("agy").map(String::as_str);
+    let Some(exe) = find_command_path("agy", ov) else {
+        return Vec::new();
+    };
+    let Ok(out) = build_cli_cmd(&exe, &["usage"]).output() else {
+        return Vec::new();
+    };
+    if !out.status.success() {
+        return Vec::new();
+    }
+    parse_agy_usage_tsv(&String::from_utf8_lossy(&out.stdout))
+}
+
 pub fn read_last_provider_log(provider: &str) -> Result<String, String> {
     let safe: String = provider
         .chars()
@@ -2240,6 +2269,16 @@ mod tests {
     fn agy_models_tsv_dedup_extracts_clean_base_names() {
         let raw = "gemini-helium-high\tGemini Helium (High)\ngemini-helium-low\tGemini Helium (Low)\ngemini-hydrogen-medium\tGemini Hydrogen (Medium)\n";
         assert_eq!(parse_agy_models_tsv(raw), vec!["Gemini Helium", "Gemini Hydrogen"]);
+    }
+
+    #[test]
+    fn parses_agy_usage_tsv_correctly() {
+        let raw = "Gemini Models\tWeekly Limit Remaining\t91%\t2027-01-04T06:57:10Z\nGemini Models\tFive Hour Limit Remaining\t65%\t2026-12-29T09:40:57Z\n";
+        let items = parse_agy_usage_tsv(raw);
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].remaining_pct, 91);
+        assert_eq!(items[1].remaining_pct, 65);
+        assert!(items[1].label.contains("Five Hour"));
     }
 }
 

@@ -25,13 +25,11 @@ import {
   Split,
   Square,
   Sun,
-  Swords,
   Terminal,
   Trash2,
   X,
 } from "lucide-react";
 import { AccountsView } from "./components/AccountsView";
-import { ArenaModal } from "./components/ArenaModal";
 import { AttachmentChip } from "./components/AttachmentChip";
 import { CommandPalette } from "./components/CommandPalette";
 import { CustomSelect } from "./components/CustomSelect";
@@ -180,8 +178,35 @@ export default function App() {
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>("files");
   const [splitMode, setSplitMode] = useState(false);
   const [secondaryId, setSecondaryId] = useState<string | null>(null);
-  const [draft, setDraft] = useState("");
-  const [attachments, setAttachments] = useState<string[]>([]);
+  const [draftMap, setDraftMap] = useState<Record<string, string>>({});
+  const [attachMap, setAttachMap] = useState<Record<string, string[]>>({});
+  const [agyQuota, setAgyQuota] = useState<
+    { group: string; label: string; remaining_pct: number; resets_at: string }[]
+  >([]);
+  const draft = activeId ? (draftMap[activeId] ?? "") : "";
+  const attachments = activeId ? (attachMap[activeId] ?? []) : [];
+  const setDraft = useCallback(
+    (val: string | ((prev: string) => string)) => {
+      if (!activeId) return;
+      setDraftMap((prev) => {
+        const cur = prev[activeId] ?? "";
+        const next = typeof val === "function" ? val(cur) : val;
+        return { ...prev, [activeId]: next };
+      });
+    },
+    [activeId]
+  );
+  const setAttachments = useCallback(
+    (val: string[] | ((prev: string[]) => string[])) => {
+      if (!activeId) return;
+      setAttachMap((prev) => {
+        const cur = prev[activeId] ?? [];
+        const next = typeof val === "function" ? val(cur) : val;
+        return { ...prev, [activeId]: next };
+      });
+    },
+    [activeId]
+  );
   const [changedFiles, setChangedFiles] = useState<string[]>([]);
   const [diffStat, setDiffStat] = useState("");
   const [toast, setToast] = useState<string | null>(null);
@@ -224,14 +249,13 @@ export default function App() {
   });
   const [menuOpen, setMenuOpen] = useState(false);
   const [manageModelsOpen, setManageModelsOpen] = useState(false);
-  const [arenaOpen, setArenaOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [secondaryDraft, setSecondaryDraft] = useState("");
   const [byokProviders, setByokProviders] = useState<
     { id: string; label: string; default_model: string }[]
   >([]);
   const [discoveredSkills, setDiscoveredSkills] = useState<{ name: string; description: string }[]>([]);
-  const [runtimeSlashCmds, setRuntimeSlashCmds] = useState<string[]>([]);
+  const [slashMapBySession, setSlashMapBySession] = useState<Record<string, string[]>>({});
   const [pendingPerm, setPendingPerm] = useState<{
     session_id: string;
     request_id: string;
@@ -609,11 +633,15 @@ export default function App() {
       try {
         if ((target.provider as string).startsWith("byok:")) {
           const byokId = (target.provider as string).slice(5);
+          const history = target.messages
+            .filter((m) => (m.role === "user" || m.role === "assistant") && m.text.trim())
+            .map((m) => ({ role: m.role, content: m.text }));
           await invoke("run_byok_prompt", {
             sessionId,
             providerId: byokId,
             model: target.model,
             prompt: promptText,
+            history,
           });
         } else {
           await invoke("send_prompt", {
@@ -670,7 +698,8 @@ export default function App() {
             try {
               const parsed = JSON.parse(p.content);
               if (Array.isArray(parsed?.slash_commands)) {
-                setRuntimeSlashCmds(parsed.slash_commands.filter((x: unknown) => typeof x === "string"));
+                const cmds = parsed.slash_commands.filter((x: unknown) => typeof x === "string");
+                setSlashMapBySession((prevMap) => ({ ...prevMap, [p.session_id]: cmds }));
               }
             } catch {
               /* ignore */
@@ -868,6 +897,21 @@ export default function App() {
     }
   }, [activeSession, notify]);
 
+  const refreshAgyQuota = useCallback(() => {
+    invoke<{ group: string; label: string; remaining_pct: number; resets_at: string }[]>(
+      "get_agy_usage"
+    )
+      .then((list) => {
+        if (Array.isArray(list)) setAgyQuota(list);
+      })
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    const t = window.setTimeout(refreshAgyQuota, 800);
+    return () => window.clearTimeout(t);
+  }, [refreshAgyQuota]);
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
@@ -875,6 +919,13 @@ export default function App() {
         setMenuOpen(false);
         setRenamingId(null);
         setPaletteOpen(false);
+      } else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && /^[1-9]$/.test(e.key)) {
+        const idx = parseInt(e.key, 10) - 1;
+        if (sessions[idx]) {
+          e.preventDefault();
+          setActiveId(sessions[idx].id);
+          setOverlay("none");
+        }
       } else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "k") {
         e.preventDefault();
         setPaletteOpen((v) => !v);
@@ -1311,13 +1362,6 @@ export default function App() {
               )}
             </div>
           )}
-          <button
-            onClick={() => setArenaOpen(true)}
-            className="flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium text-accent-300 transition hover:bg-zinc-900 hover:text-accent-200"
-            title="Parallel Arena — broadcast 1 prompt to multiple agents"
-          >
-            <Swords size={12} /> <span className="hidden md:inline">Arena</span>
-          </button>
           <button
             onClick={() => setSplitMode((v) => !v)}
             className={`rounded-md p-1.5 transition ${
@@ -1762,13 +1806,12 @@ export default function App() {
                   {draft.startsWith("/") && !draft.includes(" ") && (() => {
                     const q = draft.slice(1).toLowerCase();
                     const builtins = [
-                      { cmd: "arena", desc: "Launch Parallel Arena Mode" },
                       { cmd: "mcp", desc: "Open MCP, Skills & Plugins Hub" },
                       { cmd: "worktree", desc: "Isolate session in git worktree" },
                       { cmd: "palette", desc: "Open Ctrl+K Command Palette" },
                     ];
                     const skills = discoveredSkills.map((sk) => ({ cmd: sk.name, desc: sk.description || "Skill" }));
-                    const runtime = runtimeSlashCmds.map((c) => ({ cmd: c, desc: "CLI command" }));
+                    const runtime = (activeId ? (slashMapBySession[activeId] ?? []) : []).map((c) => ({ cmd: c, desc: "CLI command" }));
                     const seen = new Set<string>();
                     const items = [...builtins, ...runtime, ...skills]
                       .filter((it) => {
@@ -1787,10 +1830,7 @@ export default function App() {
                             key={it.cmd}
                             type="button"
                             onClick={() => {
-                              if (it.cmd === "arena") {
-                                setDraft("");
-                                setArenaOpen(true);
-                              } else if (it.cmd === "mcp") {
+                              if (it.cmd === "mcp") {
                                 setDraft("");
                                 setOverlay("extensions");
                               } else if (it.cmd === "worktree") {
@@ -1862,34 +1902,51 @@ export default function App() {
                         placement="up"
                         value={activeSession.provider}
                         onChange={(v) => switchProvider(v as ProviderId)}
-                        options={[
-                          ...(
-                            [
-                              "agy",
-                              "claude",
-                              "codex",
-                              "opencode",
-                              "gemini",
-                              "aider",
-                              "cursor",
-                              "copilot",
-                              "kiro",
-                            ] as ProviderId[]
-                          ).map((pid) => {
-                            const st = agents.find((a) => a.id === pid);
-                            return {
+                        options={(() => {
+                          const allIds: ProviderId[] = [
+                            "agy",
+                            "claude",
+                            "codex",
+                            "opencode",
+                            "gemini",
+                            "aider",
+                            "cursor",
+                            "copilot",
+                            "kiro",
+                          ];
+                          const subMap: Partial<Record<ProviderId, string>> = {
+                            agy: "Google AI 5h/weekly quota",
+                            gemini: "Request quota / API key",
+                            claude: "Anthropic subscription / API",
+                            codex: "ChatGPT / OpenAI CLI",
+                            opencode: "Multi-provider router",
+                          };
+                          const ready = allIds
+                            .filter((pid) => agents.find((a) => a.id === pid)?.installed)
+                            .map((pid) => ({
                               value: pid,
                               label: PROVIDER_META[pid].label,
-                              badge: st?.installed ? "Ready" : "Missing",
-                            };
-                          }),
-                          ...byokProviders.map((bp) => ({
+                              sub: subMap[pid],
+                              badge: "Ready",
+                              group: "Installed CLIs",
+                            }));
+                          const apis = byokProviders.map((bp) => ({
                             value: `byok:${bp.id}`,
                             label: bp.label,
                             sub: bp.default_model,
                             badge: "API",
-                          })),
-                        ]}
+                            group: "Direct APIs (BYOK)",
+                          }));
+                          const missing = allIds
+                            .filter((pid) => !agents.find((a) => a.id === pid)?.installed)
+                            .map((pid) => ({
+                              value: pid,
+                              label: PROVIDER_META[pid].label,
+                              badge: "Missing",
+                              group: "Not installed",
+                            }));
+                          return [...ready, ...apis, ...missing];
+                        })()}
                       />
 
                       <CustomSelect
@@ -2338,6 +2395,27 @@ export default function App() {
           )}
         </div>
         <div className="flex shrink-0 items-center gap-2.5">
+          {agyQuota.length > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                refreshAgyQuota();
+                notify("Refreshing Antigravity quota…");
+              }}
+              className="hidden items-center gap-1.5 rounded bg-zinc-900 px-1.5 py-0.5 font-mono text-[10px] text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200 md:inline-flex"
+              title={agyQuota.map((q) => `${q.label}: ${q.remaining_pct}% (resets ${q.resets_at})`).join("\n")}
+            >
+              <span>AGY:</span>
+              {agyQuota.map((q) => (
+                <span
+                  key={q.label}
+                  className={q.remaining_pct < 25 ? "text-amber-300" : "text-emerald-400"}
+                >
+                  {q.label.toLowerCase().includes("five") ? "5h" : "Wk"} {q.remaining_pct}%
+                </span>
+              ))}
+            </button>
+          )}
           {(() => {
             const runCount = sessions.filter((s) => s.status === "running").length;
             if (runCount === 0) return null;
@@ -2371,69 +2449,12 @@ export default function App() {
             setOverlay("none");
           }}
           onAction={(action) => {
-            if (action === "arena") setArenaOpen(true);
-            else if (action === "extensions") setOverlay("extensions");
+            if (action === "extensions") setOverlay("extensions");
             else if (action === "accounts") setOverlay("accounts");
             else if (action === "settings") setOverlay("settings");
             else if (action === "worktree") isolateInWorktree();
           }}
           onClose={() => setPaletteOpen(false)}
-        />
-      )}
-
-      {arenaOpen && activeSession && (
-        <ArenaModal
-          agents={agents}
-          cwd={activeSession.cwd}
-          onClose={() => setArenaOpen(false)}
-          onLaunch={async (providers, sharedPrompt, isolateWorktrees) => {
-            const baseCwd = activeSession.cwd;
-            const created: AgentSession[] = [];
-            for (const pid of providers) {
-              let targetCwd = baseCwd;
-              let br: string | undefined;
-              if (isolateWorktrees) {
-                const brName = `arena-${pid}-${Date.now().toString().slice(-4)}`;
-                try {
-                  targetCwd = await invoke<string>("create_worktree", {
-                    repoPath: baseCwd,
-                    branchName: brName,
-                  });
-                  br = brName;
-                } catch {
-                  // Fall back to shared cwd if not a git repo
-                }
-              }
-              const pref = providerPrefs[pid];
-              const acc = pref?.accountId ?? cfg.accounts.find((a) => a.provider === pid)?.id ?? null;
-              const s = makeSession(
-                pid,
-                targetCwd,
-                agents,
-                acc,
-                pref?.effort ?? ((cfg.default_effort as EffortLevel) || "medium"),
-                pref?.permission ?? ((cfg.default_permission as PermissionMode) || "ask")
-              );
-              if (br) s.branch = br;
-              s.title = `[Arena] ${sharedPrompt.slice(0, 32)}`;
-              created.push(s);
-            }
-            if (created.length > 0) {
-              sessionsRef.current = [...created, ...sessionsRef.current];
-              setSessions((prev) => [...created, ...prev]);
-              setActiveId(created[0].id);
-              if (created.length >= 2) {
-                setSecondaryId(created[1].id);
-                setSplitMode(true);
-              }
-              notify(`Launched ${created.length} Arena agents in parallel!`);
-              window.setTimeout(() => {
-                for (const cs of created) {
-                  dispatchRef.current(cs.id, sharedPrompt, []);
-                }
-              }, 80);
-            }
-          }}
         />
       )}
 

@@ -7,9 +7,9 @@ mod window_state;
 
 use agents::{
     AccountAuthStatus, AcpPermissionBus, AgentStatus, FileEntry, HandoffConfig, PromptRequest,
-    RunningProcesses, WorktreeEntry,
+    QuotaItem, RunningProcesses, WorktreeEntry,
 };
-use byok::ByokProvider;
+use byok::{ByokMessage, ByokProvider};
 use extensions::ExtensionsSnapshot;
 use serde_json::Value;
 use std::sync::atomic::Ordering;
@@ -269,12 +269,23 @@ async fn save_byok_providers(providers: Vec<ByokProvider>) -> Result<(), String>
 }
 
 #[tauri::command]
+async fn get_agy_usage() -> Vec<QuotaItem> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let cfg = agents::load_config();
+        agents::get_agy_usage(&cfg)
+    })
+    .await
+    .unwrap_or_default()
+}
+
+#[tauri::command]
 async fn run_byok_prompt(
     app: AppHandle,
     session_id: String,
     provider_id: String,
     model: String,
     prompt: String,
+    history: Option<Vec<ByokMessage>>,
 ) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
         let list = byok::load_byok_providers();
@@ -282,7 +293,8 @@ async fn run_byok_prompt(
             .iter()
             .find(|p| p.id == provider_id)
             .ok_or_else(|| format!("BYOK provider `{provider_id}` not found."))?;
-        byok::run_byok_prompt(&app, &session_id, prov, &model, &prompt)
+        let hist = history.unwrap_or_default();
+        byok::run_byok_prompt(&app, &session_id, prov, &model, &prompt, &hist)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -578,6 +590,7 @@ pub fn run() {
             git_list_worktrees,
             git_remove_worktree,
             read_last_provider_log,
+            get_agy_usage,
             open_target,
             launch_login,
             install_agent,

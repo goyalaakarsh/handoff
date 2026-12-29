@@ -71,8 +71,13 @@ interface GroupBucket {
   label: string;
   agentName: string;
   installed: boolean;
-  models: { key: string; raw: string; label: string; badges: string[] }[];
+  models: { key: string; raw: string; label: string; badges: string[]; locked?: boolean }[];
 }
+
+const KNOWN_CATALOG_MODELS: Partial<Record<ProviderId, string[]>> = {
+  agy: ["Gemini Helium", "Gemini Hydrogen", "Gemini Neon", "Gemini Carbon"],
+  claude: ["sonnet", "opus", "haiku"],
+};
 
 export const ManageModelsModal: React.FC<Props> = ({
   agents,
@@ -91,7 +96,15 @@ export const ManageModelsModal: React.FC<Props> = ({
     const q = query.trim().toLowerCase();
 
     for (const a of agents) {
-      for (const raw of a.models) {
+      const liveSet = new Set(a.models.map((m) => m.toLowerCase()));
+      const extraCatalog = (KNOWN_CATALOG_MODELS[a.id] ?? []).filter(
+        (km) => !liveSet.has(km.toLowerCase())
+      );
+      const combined = [
+        ...a.models.map((raw) => ({ raw, locked: false })),
+        ...extraCatalog.map((raw) => ({ raw, locked: true })),
+      ];
+      for (const { raw, locked } of combined) {
         const gLabel = getModelGroup(a.id, a.name, raw);
         const gKey = `${a.id}::${gLabel}`;
         const mLabel = formatModelName(raw);
@@ -119,6 +132,7 @@ export const ManageModelsModal: React.FC<Props> = ({
           raw,
           label: mLabel,
           badges: inferBadges(raw),
+          locked,
         });
       }
     }
@@ -238,11 +252,19 @@ export const ManageModelsModal: React.FC<Props> = ({
                             <div className="flex flex-wrap items-center gap-1.5">
                               <span
                                 className={`truncate text-[12px] ${
-                                  visible ? "text-zinc-200" : "text-zinc-500"
+                                  m.locked ? "text-zinc-500" : visible ? "text-zinc-200" : "text-zinc-500"
                                 }`}
                               >
                                 {m.label}
                               </span>
+                              {m.locked && (
+                                <span
+                                  className="rounded bg-amber-500/10 px-1.5 py-0.5 text-[9px] font-medium text-amber-300 ring-1 ring-amber-500/25"
+                                  title="Not returned for your current account plan"
+                                >
+                                  Plan locked
+                                </span>
+                              )}
                               {m.badges.map((b) => (
                                 <span
                                   key={b}

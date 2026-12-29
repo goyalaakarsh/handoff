@@ -6,7 +6,6 @@ import {
   MessageSquare,
   Search,
   Settings,
-  Swords,
   Users,
   X,
 } from "lucide-react";
@@ -24,7 +23,7 @@ interface FtsHit {
 interface Props {
   sessions: AgentSession[];
   onSelectSession: (id: string) => void;
-  onAction: (action: "arena" | "extensions" | "accounts" | "settings" | "worktree") => void;
+  onAction: (action: "extensions" | "accounts" | "settings" | "worktree") => void;
   onClose: () => void;
 }
 
@@ -60,7 +59,6 @@ export const CommandPalette: React.FC<Props> = ({
   }, [onClose]);
 
   const actions = [
-    { id: "arena" as const, label: "Launch Parallel Arena Mode", icon: Swords },
     { id: "extensions" as const, label: "Open MCP, Skills & Plugins Hub", icon: Blocks },
     { id: "worktree" as const, label: "Isolate Session in Git Worktree", icon: GitBranch },
     { id: "accounts" as const, label: "Open Accounts & Auth", icon: Users },

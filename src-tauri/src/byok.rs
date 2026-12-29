@@ -111,12 +111,19 @@ pub fn save_byok_providers(list: &[ByokProvider]) -> Result<(), String> {
     Ok(())
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ByokMessage {
+    pub role: String,
+    pub content: String,
+}
+
 pub fn run_byok_prompt(
     app: &AppHandle,
     session_id: &str,
     provider: &ByokProvider,
     model: &str,
     prompt: &str,
+    history: &[ByokMessage],
 ) -> Result<(), String> {
     let start = std::time::Instant::now();
     let url = format!("{}/chat/completions", provider.base_url.trim_end_matches('/'));
@@ -125,11 +132,22 @@ pub fn run_byok_prompt(
     } else {
         model
     };
+    let mut msgs: Vec<Value> = history
+        .iter()
+        .filter(|m| !m.content.trim().is_empty())
+        .map(|m| {
+            json!({
+                "role": if m.role == "assistant" { "assistant" } else { "user" },
+                "content": m.content
+            })
+        })
+        .collect();
+    if msgs.is_empty() || msgs.last().and_then(|v| v.get("content")).and_then(Value::as_str) != Some(prompt) {
+        msgs.push(json!({ "role": "user", "content": prompt }));
+    }
     let body = json!({
         "model": chosen_model,
-        "messages": [
-            { "role": "user", "content": prompt }
-        ],
+        "messages": msgs,
         "stream": false
     });
     let payload_path = app_data_dir().join(format!("byok_req_{}.json", uuid::Uuid::new_v4()));
