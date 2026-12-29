@@ -28,21 +28,35 @@ interface Props {
   onUsePrompt: (text: string) => void;
   onClose: () => void;
   notify: (msg: string) => void;
+  embedded?: boolean;
 }
 
-export const GuideView: React.FC<Props> = ({ onUsePrompt, onClose, notify }) => {
+export const GuideView: React.FC<Props> = ({
+  onUsePrompt,
+  onClose,
+  notify,
+  embedded = false,
+}) => {
   return (
-    <div className="fixed inset-x-0 top-[48px] bottom-[24px] z-40 overflow-y-auto bg-zinc-950 p-6 text-xs">
-      <div className="mx-auto max-w-5xl space-y-6">
+    <div
+      className={
+        embedded
+          ? "text-xs"
+          : "fixed inset-x-0 top-[48px] bottom-[24px] z-40 overflow-y-auto bg-zinc-950 p-6 text-xs"
+      }
+    >
+      <div className={embedded ? "w-full space-y-6" : "mx-auto max-w-5xl space-y-6"}>
         <div className="flex items-center gap-3">
-          <button
-            onClick={onClose}
-            className="flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-[11.5px] font-medium text-zinc-200 transition hover:bg-zinc-800 hover:text-white"
-          >
-            <ArrowLeft size={13} /> Back
-          </button>
+          {!embedded && (
+            <button
+              onClick={onClose}
+              className="flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-[11.5px] font-medium text-zinc-200 transition hover:bg-zinc-800 hover:text-white"
+            >
+              <ArrowLeft size={13} /> Back
+            </button>
+          )}
           <div>
-            <h2 className="text-base font-semibold text-zinc-100">Prompt Library & Shortcuts</h2>
+            <h2 className="text-lg font-semibold tracking-tight text-zinc-100">Prompts & Guide</h2>
             <p className="mt-0.5 text-[11.5px] text-zinc-400">
               Reusable starter prompts and keyboard controls for running parallel agents fast.
             </p>

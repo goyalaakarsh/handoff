@@ -24,6 +24,7 @@ interface Props {
   onOpenFile: (path: string) => void;
   onClose: () => void;
   notify: (msg: string) => void;
+  embedded?: boolean;
 }
 
 export const ExtensionsView: React.FC<Props> = ({
@@ -31,6 +32,7 @@ export const ExtensionsView: React.FC<Props> = ({
   onOpenFile,
   onClose,
   notify,
+  embedded = false,
 }) => {
   const [tab, setTab] = useState<ExtTab>("mcp");
   const [data, setData] = useState<ExtensionsSnapshot>({
@@ -131,19 +133,27 @@ export const ExtensionsView: React.FC<Props> = ({
   };
 
   return (
-    <div className="fixed inset-x-0 top-[48px] bottom-[24px] z-40 flex flex-col overflow-y-auto bg-zinc-950 p-6 text-xs">
-      <div className="mx-auto w-full max-w-5xl space-y-5">
+    <div
+      className={
+        embedded
+          ? "flex flex-col text-xs"
+          : "fixed inset-x-0 top-[48px] bottom-[24px] z-40 flex flex-col overflow-y-auto bg-zinc-950 p-6 text-xs"
+      }
+    >
+      <div className={embedded ? "w-full space-y-5" : "mx-auto w-full max-w-5xl space-y-5"}>
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
-            <button
-              onClick={onClose}
-              className="flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-[11.5px] font-medium text-zinc-200 transition hover:bg-zinc-800 hover:text-white"
-            >
-              <ArrowLeft size={13} /> Back
-            </button>
+            {!embedded && (
+              <button
+                onClick={onClose}
+                className="flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-[11.5px] font-medium text-zinc-200 transition hover:bg-zinc-800 hover:text-white"
+              >
+                <ArrowLeft size={13} /> Back
+              </button>
+            )}
             <div>
-              <h2 className="flex items-center gap-2 text-base font-semibold text-zinc-100">
-                <Blocks size={16} className="text-accent-400" /> Extensions — MCP, Skills & Plugins
+              <h2 className="flex items-center gap-2 text-lg font-semibold tracking-tight text-zinc-100">
+                <Blocks size={16} className="text-accent-400" /> MCP, Skills & Plugins
               </h2>
               <p className="mt-0.5 text-[11.5px] text-zinc-400">
                 Unified read/write manager synced directly with your real CLI configs (`.bak` backup on every write).

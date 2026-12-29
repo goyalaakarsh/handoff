@@ -31,6 +31,7 @@ interface Props {
   onRedetect: () => void;
   onClose: () => void;
   notify: (msg: string) => void;
+  embedded?: boolean;
 }
 
 const ENV_HINT: Record<ProviderId, string> = {
@@ -61,6 +62,7 @@ export const AccountsView: React.FC<Props> = ({
   onRedetect,
   onClose,
   notify,
+  embedded = false,
 }) => {
   const [newProvider, setNewProvider] = useState<ProviderId>("claude");
   const [newLabel, setNewLabel] = useState("");
@@ -150,18 +152,26 @@ export const AccountsView: React.FC<Props> = ({
   };
 
   return (
-    <div className="fixed inset-x-0 top-[48px] bottom-[24px] z-40 flex flex-col overflow-y-auto bg-zinc-950 p-6 text-xs">
-      <div className="mx-auto w-full max-w-5xl space-y-6">
+    <div
+      className={
+        embedded
+          ? "flex flex-col text-xs"
+          : "fixed inset-x-0 top-[48px] bottom-[24px] z-40 flex flex-col overflow-y-auto bg-zinc-950 p-6 text-xs"
+      }
+    >
+      <div className={embedded ? "w-full space-y-6" : "mx-auto w-full max-w-5xl space-y-6"}>
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
-            <button
-              onClick={onClose}
-              className="flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-[11.5px] font-medium text-zinc-200 transition hover:bg-zinc-800 hover:text-white"
-            >
-              <ArrowLeft size={13} /> Back
-            </button>
+            {!embedded && (
+              <button
+                onClick={onClose}
+                className="flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-[11.5px] font-medium text-zinc-200 transition hover:bg-zinc-800 hover:text-white"
+              >
+                <ArrowLeft size={13} /> Back
+              </button>
+            )}
             <div>
-              <h2 className="text-base font-semibold text-zinc-100">Agents, Accounts & Auth</h2>
+              <h2 className="text-lg font-semibold tracking-tight text-zinc-100">Providers & Auth</h2>
               <p className="mt-0.5 text-[11.5px] text-zinc-400">
                 Detect local CLIs, verify live sign-in status, and run isolated personal & work accounts in parallel.
               </p>

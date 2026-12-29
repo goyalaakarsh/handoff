@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import {
   ArrowUp,
+  Blocks,
   Bot,
   ChevronRight,
   Columns2,
@@ -23,6 +24,7 @@ import {
   Pin,
   Plus,
   RefreshCw,
+  Settings,
   Split,
   Square,
   Sun,
@@ -30,14 +32,11 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { AccountsView } from "./components/AccountsView";
 import { AttachmentChip } from "./components/AttachmentChip";
 import { CommandPalette } from "./components/CommandPalette";
 import { CustomSelect } from "./components/CustomSelect";
-import { ExtensionsView } from "./components/ExtensionsView";
 import { FileEditorModal } from "./components/FileEditorModal";
 import { estimateCostUsd, formatUsd } from "./cost";
-import { GuideView } from "./components/GuideView";
 import { Inspector, type InspectorTab } from "./components/Inspector";
 import {
   formatModelName,
@@ -363,8 +362,12 @@ export default function App() {
     options: string[];
   } | null>(null);
   const [questionReply, setQuestionReply] = useState("");
-  const [paneCount] = useState<1 | 2 | 3 | 4>(1);
-  const [extraDrafts, setExtraDrafts] = useState<Record<string, string>>({});
+  const [extOpen, setExtOpen] = useState(false);
+  const [extCounts, setExtCounts] = useState<{ mcp: number; plugins: number; skills: number }>({
+    mcp: 0,
+    plugins: 0,
+    skills: 0,
+  });
   const [hiddenModels, setHiddenModels] = useState<string[]>(() => {
     try {
       const r = localStorage.getItem("ho_hidden_models_v1");
@@ -392,6 +395,8 @@ export default function App() {
   const [draggingFiles, setDraggingFiles] = useState(false);
 
   const menuRef = useRef<HTMLDivElement | null>(null);
+  const extMenuRef = useRef<HTMLDivElement | null>(null);
+  const composerRef = useRef<HTMLTextAreaElement | null>(null);
   const scrollEndRef = useRef<HTMLDivElement | null>(null);
   const chatScrollRef = useRef<HTMLDivElement | null>(null);
   const closedStackRef = useRef<AgentSession[]>([]);
@@ -1019,16 +1024,43 @@ export default function App() {
   }, [overlay]);
 
   useEffect(() => {
-    invoke<{ skills?: { name: string; description: string }[] }>("scan_extensions", {
+    invoke<{
+      mcp_servers?: unknown[];
+      plugins?: unknown[];
+      skills?: { name: string; description: string }[];
+    }>("scan_extensions", {
       workspaceCwd: activeSession?.cwd ?? cfg.workspaces[0] ?? null,
     })
       .then((snap) => {
         if (Array.isArray(snap?.skills)) {
           setDiscoveredSkills(snap.skills.map((sk) => ({ name: sk.name, description: sk.description })));
         }
+        setExtCounts({
+          mcp: Array.isArray(snap?.mcp_servers) ? snap.mcp_servers.length : 0,
+          plugins: Array.isArray(snap?.plugins) ? snap.plugins.length : 0,
+          skills: Array.isArray(snap?.skills) ? snap.skills.length : 0,
+        });
       })
       .catch(() => {});
   }, [activeSession?.cwd, cfg.workspaces]);
+
+  useEffect(() => {
+    const el = composerRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, 240)}px`;
+  }, [draft, activeId]);
+
+  useEffect(() => {
+    if (!extOpen) return;
+    const onDocDown = (e: MouseEvent) => {
+      if (extMenuRef.current && !extMenuRef.current.contains(e.target as Node)) {
+        setExtOpen(false);
+      }
+    };
+    window.addEventListener("mousedown", onDocDown);
+    return () => window.removeEventListener("mousedown", onDocDown);
+  }, [extOpen]);
 
   useEffect(() => {
     let unlistenPerm: (() => void) | null = null;
@@ -1107,6 +1139,7 @@ export default function App() {
       if (e.key === "Escape") {
         setOverlay("none");
         setMenuOpen(false);
+        setExtOpen(false);
         setRenamingId(null);
         setPaletteOpen(false);
         setFindOpen(false);
@@ -1135,6 +1168,16 @@ export default function App() {
       } else if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "n") {
         e.preventDefault();
         const cwd = activeSession?.cwd ?? cfg.workspaces[0] ?? "E:\\Projects";
+        const existingEmpty = sessions.find(
+          (x) => x.messages.length === 0 && x.cwd.toLowerCase() === cwd.toLowerCase()
+        );
+        if (existingEmpty) {
+          setActiveId(existingEmpty.id);
+          setOverlay("none");
+          composerRef.current?.focus();
+          notify("Already in an empty conversation — start chatting!");
+          return;
+        }
         const prov = activeSession?.provider ?? "claude";
         const acc = cfg.accounts.find((a) => a.provider === prov)?.id ?? null;
         const s = makeSession(
@@ -1147,6 +1190,8 @@ export default function App() {
         );
         setSessions((p) => [s, ...p]);
         setActiveId(s.id);
+        setOverlay("none");
+        window.setTimeout(() => composerRef.current?.focus(), 0);
       } else if (e.ctrlKey && e.altKey && e.key.toLowerCase() === "r") {
         e.preventDefault();
         if (activeSession) {
@@ -1176,6 +1221,34 @@ export default function App() {
     const st = agents.find((a) => a.id === provider);
     const acc =
       pref?.accountId ?? cfg.accounts.find((a) => a.provider === provider)?.id ?? null;
+    const existingEmpty = sessions.find(
+      (x) => x.messages.length === 0 && x.cwd.toLowerCase() === cwd.toLowerCase()
+    );
+    if (existingEmpty) {
+      setSessions((prev) =>
+        prev.map((x) => {
+          if (x.id !== existingEmpty.id) return x;
+          if (x.provider === provider) return x;
+          const nextModel =
+            pref?.model && (!st || st.models.includes(pref.model) || pref.model === "default")
+              ? pref.model
+              : (st?.models[0] ?? "default");
+          return {
+            ...x,
+            provider,
+            providerSessionId: x.providerSessionIds?.[provider] ?? null,
+            model: nextModel,
+            effort: pref?.effort ?? x.effort,
+            permission: pref?.permission ?? x.permission,
+            accountId: acc,
+          };
+        })
+      );
+      setActiveId(existingEmpty.id);
+      setOverlay("none");
+      window.setTimeout(() => composerRef.current?.focus(), 0);
+      return;
+    }
     const s = makeSession(
       provider,
       cwd,
@@ -1190,6 +1263,7 @@ export default function App() {
     setSessions((p) => [s, ...p]);
     setActiveId(s.id);
     setOverlay("none");
+    window.setTimeout(() => composerRef.current?.focus(), 0);
   };
 
   const forkSession = (src: AgentSession) => {
@@ -1381,7 +1455,7 @@ export default function App() {
 
   return (
     <div
-      className="relative flex h-full w-full flex-col overflow-hidden bg-zinc-950 text-zinc-100"
+      className="relative flex h-full w-full flex-row overflow-hidden bg-zinc-950 text-zinc-100"
       onDragOver={(e) => {
         if (Array.from(e.dataTransfer?.types ?? []).includes("Files")) {
           e.preventDefault();
@@ -1404,6 +1478,95 @@ export default function App() {
           </div>
         </div>
       )}
+
+      {/* Full-Height Sidebar (starts from top: 0 to bottom: 0) */}
+      {sidebarOpen && (
+        <Sidebar
+          agents={agents}
+          workspaces={cfg.workspaces}
+          sessions={sessions}
+          activeSession={activeSession}
+          activeId={activeId}
+          overlay={overlay}
+          sessionQuery={sessionQuery}
+          sidebarMode={sidebarMode}
+          renamingId={renamingId}
+          renameDraft={renameDraft}
+          statusBuckets={statusBuckets}
+          groupedSessions={groupedSessions}
+          onQueryChange={setSessionQuery}
+          onModeChange={setSidebarMode}
+          onNewSession={spawnSession}
+          onSelectSession={(id) => {
+            setActiveId(id);
+            setOverlay("none");
+          }}
+          onRenameStart={(id, curTitle) => {
+            setRenamingId(id);
+            setRenameDraft(curTitle);
+          }}
+          onRenameChange={setRenameDraft}
+          onRenameCommit={(id, nextTitle) => {
+            setSessions((prev) =>
+              prev.map((s) => (s.id === id ? { ...s, title: nextTitle } : s))
+            );
+            setRenamingId(null);
+          }}
+          onRenameCancel={() => setRenamingId(null)}
+          onCollapseSidebar={() => setSidebarOpen(false)}
+          onCloseSession={(id) => {
+            const target = sessions.find((x) => x.id === id);
+            if (target) closedStackRef.current.push(target);
+            invoke("db_delete_session", { id }).catch(() => {});
+            setSessions((prev) => {
+              const next = prev.filter((x) => x.id !== id);
+              if (activeId === id) setActiveId(next[0]?.id ?? null);
+              return next;
+            });
+            notify("Closed chat — Ctrl+Shift+T to restore");
+          }}
+          onSelectWorkspace={(path) => {
+            if (activeSession && activeSession.messages.length === 0) {
+              updateActiveSession({ cwd: path });
+              notify(`Workspace: ${folderLabel(path)}`);
+            } else {
+              spawnSession(activeSession?.provider ?? "agy", path);
+              notify(`Started new session in ${folderLabel(path)}`);
+            }
+          }}
+          onAddWorkspace={async () => {
+            const picked = await invoke<string | null>("pick_folder", {
+              title: "Add Project / Workspace Folder",
+            });
+            if (picked) {
+              if (!cfg.workspaces.includes(picked)) {
+                persistConfig({ ...cfg, workspaces: [picked, ...cfg.workspaces] });
+              }
+              spawnSession(activeSession?.provider ?? "agy", picked);
+              notify(`Added project: ${folderLabel(picked)}`);
+            }
+          }}
+          onIsolateWorktree={isolateInWorktree}
+          onToggleOverlay={(view) => {
+            if (view === "accounts") {
+              setSettingsInitialTab("providers");
+              setOverlay("settings");
+            } else if (view === "extensions") {
+              setSettingsInitialTab("extensions");
+              setOverlay("settings");
+            } else if (view === "guide") {
+              setSettingsInitialTab("guide");
+              setOverlay("settings");
+            } else {
+              setSettingsInitialTab("general");
+              setOverlay((o) => (o === "settings" ? "none" : "settings"));
+            }
+          }}
+        />
+      )}
+
+      {/* Right Column: TopBar + Main Workspace + Slim StatusBar */}
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
       {/* Calm Minimal TopBar */}
       <header className="relative z-30 flex h-[48px] shrink-0 items-center justify-between gap-2 border-b border-zinc-800/80 bg-zinc-950 px-3 select-none">
         {activeSession?.status === "running" && (
@@ -1411,25 +1574,27 @@ export default function App() {
         )}
         <div className="flex min-w-0 items-center gap-2">
           {!sidebarOpen && (
-            <button
-              onClick={() => setSidebarOpen(true)}
-              className="rounded-md p-1.5 text-zinc-400 transition hover:bg-zinc-900 hover:text-zinc-100"
-              title="Open sidebar"
-            >
-              <PanelLeftOpen size={14} />
-            </button>
+            <>
+              <button
+                onClick={() => setSidebarOpen(true)}
+                className="rounded-md p-1.5 text-zinc-400 transition hover:bg-zinc-900 hover:text-zinc-100"
+                title="Open sidebar"
+              >
+                <PanelLeftOpen size={14} />
+              </button>
+              <button
+                type="button"
+                onClick={() => setOverlay("none")}
+                className="text-[13px] font-semibold tracking-tight text-zinc-100 transition hover:text-accent-400"
+              >
+                Handoff
+              </button>
+              {activeSession && <span className="text-zinc-700">/</span>}
+            </>
           )}
-          <button
-            type="button"
-            onClick={() => setOverlay("none")}
-            className="text-[13px] font-semibold tracking-tight text-zinc-100 transition hover:text-accent-400"
-          >
-            Handoff
-          </button>
           {activeSession && (
             <>
-              <span className="text-zinc-700">/</span>
-              <span className="truncate text-[12.5px] font-medium text-zinc-400">
+              <span className="truncate text-[12.5px] font-medium text-zinc-200">
                 {activeSession.title}
               </span>
               {activeSession.branch && (
@@ -1461,6 +1626,51 @@ export default function App() {
               {changedFiles.length} changed
             </button>
           )}
+          <div ref={extMenuRef} className="relative">
+            <button
+              type="button"
+              onClick={() => setExtOpen((v) => !v)}
+              className={`rounded-md p-1.5 transition ${
+                extOpen
+                  ? "bg-zinc-800 text-zinc-100"
+                  : "text-zinc-400 hover:bg-zinc-900 hover:text-zinc-100"
+              }`}
+              title="Extensions (MCP, Plugins, Skills)"
+              aria-label="Extensions"
+            >
+              <Blocks size={14} />
+            </button>
+            {extOpen && (
+              <div className="absolute right-0 top-full z-[90] mt-1.5 w-48 overflow-hidden rounded-xl border border-zinc-700/80 bg-zinc-900/98 p-1 text-[11.5px] shadow-2xl backdrop-blur-sm">
+                <div className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
+                  Extensions
+                </div>
+                {(
+                  [
+                    ["MCP", extCounts.mcp],
+                    ["Plugins", extCounts.plugins],
+                    ["Skills", extCounts.skills],
+                  ] as const
+                ).map(([label, count]) => (
+                  <button
+                    key={label}
+                    type="button"
+                    onClick={() => {
+                      setExtOpen(false);
+                      setSettingsInitialTab("extensions");
+                      setOverlay("settings");
+                    }}
+                    className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-zinc-200 hover:bg-zinc-800"
+                  >
+                    <span>{label}</span>
+                    <span className="flex items-center gap-1 font-mono text-[10px] text-zinc-400">
+                      {count} <ChevronRight size={10} />
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
           <button
             onClick={() =>
               activeSession &&
@@ -1570,6 +1780,16 @@ export default function App() {
                   <button
                     onClick={() => {
                       setMenuOpen(false);
+                      setSettingsInitialTab("general");
+                      setOverlay("settings");
+                    }}
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-zinc-200 hover:bg-zinc-800"
+                  >
+                    <Settings size={12} className="text-zinc-400" /> Settings
+                  </button>
+                  <button
+                    onClick={() => {
+                      setMenuOpen(false);
                       closedStackRef.current.push(activeSession);
                       invoke("stop_session", { sessionId: activeSession.id }).catch(() => {});
                       invoke("db_delete_session", { id: activeSession.id }).catch(() => {});
@@ -1613,78 +1833,8 @@ export default function App() {
         </div>
       </header>
 
-      {/* Main 3-Pane Workspace */}
+      {/* Main Chat + Split + Right Inspector */}
       <div className="flex min-h-0 flex-1 overflow-hidden">
-        {sidebarOpen && (
-          <Sidebar
-            agents={agents}
-            workspaces={cfg.workspaces}
-            sessions={sessions}
-            activeSession={activeSession}
-            activeId={activeId}
-            overlay={overlay}
-            sessionQuery={sessionQuery}
-            sidebarMode={sidebarMode}
-            renamingId={renamingId}
-            renameDraft={renameDraft}
-            statusBuckets={statusBuckets}
-            groupedSessions={groupedSessions}
-            onQueryChange={setSessionQuery}
-            onModeChange={setSidebarMode}
-            onNewSession={spawnSession}
-            onSelectSession={(id) => {
-              setActiveId(id);
-              setOverlay("none");
-            }}
-            onRenameStart={(id, curTitle) => {
-              setRenamingId(id);
-              setRenameDraft(curTitle);
-            }}
-            onRenameChange={setRenameDraft}
-            onRenameCommit={(id, nextTitle) => {
-              setSessions((prev) =>
-                prev.map((s) => (s.id === id ? { ...s, title: nextTitle } : s))
-              );
-              setRenamingId(null);
-            }}
-            onRenameCancel={() => setRenamingId(null)}
-            onCollapseSidebar={() => setSidebarOpen(false)}
-            onCloseSession={(id) => {
-              const target = sessions.find((x) => x.id === id);
-              if (target) closedStackRef.current.push(target);
-              invoke("db_delete_session", { id }).catch(() => {});
-              setSessions((prev) => {
-                const next = prev.filter((x) => x.id !== id);
-                if (activeId === id) setActiveId(next[0]?.id ?? null);
-                return next;
-              });
-              notify("Closed chat — Ctrl+Shift+T to restore");
-            }}
-            onSelectWorkspace={(path) => {
-              if (activeSession && activeSession.messages.length === 0) {
-                updateActiveSession({ cwd: path });
-                notify(`Workspace: ${folderLabel(path)}`);
-              } else {
-                spawnSession(activeSession?.provider ?? "agy", path);
-                notify(`Started new session in ${folderLabel(path)}`);
-              }
-            }}
-            onAddWorkspace={async () => {
-              const picked = await invoke<string | null>("pick_folder", {
-                title: "Add Project / Workspace Folder",
-              });
-              if (picked) {
-                if (!cfg.workspaces.includes(picked)) {
-                  persistConfig({ ...cfg, workspaces: [picked, ...cfg.workspaces] });
-                }
-                spawnSession(activeSession?.provider ?? "agy", picked);
-                notify(`Added project: ${folderLabel(picked)}`);
-              }
-            }}
-            onIsolateWorktree={isolateInWorktree}
-            onToggleOverlay={(view) => setOverlay((o) => (o === view ? "none" : view))}
-          />
-        )}
 
         {/* Center Reading Column & Floating Pill Composer */}
         <main className="relative flex min-h-0 min-w-0 flex-1 flex-col bg-zinc-950">
@@ -2425,7 +2575,8 @@ export default function App() {
                             onClick={() => {
                               if (it.cmd === "mcp") {
                                 setDraft("");
-                                setOverlay("extensions");
+                                setSettingsInitialTab("extensions");
+                                setOverlay("settings");
                               } else if (it.cmd === "worktree") {
                                 setDraft("");
                                 isolateInWorktree();
@@ -2446,7 +2597,7 @@ export default function App() {
                     );
                   })()}
                   {attachments.length > 0 && (
-                    <div className="mb-2 flex flex-wrap items-center gap-2">
+                    <div className="mb-2 flex items-center gap-1.5 overflow-x-auto pb-0.5">
                       {attachments.map((a) => (
                         <AttachmentChip
                           key={a}
@@ -2454,11 +2605,17 @@ export default function App() {
                           onRemove={() => setAttachments((p) => p.filter((x) => x !== a))}
                         />
                       ))}
+                      {attachments.length > 1 && (
+                        <span className="shrink-0 pl-1 font-mono text-[10px] text-zinc-500">
+                          {attachments.length} attached
+                        </span>
+                      )}
                     </div>
                   )}
 
                   <textarea
-                    rows={2}
+                    ref={composerRef}
+                    rows={1}
                     spellCheck={appPrefs.spellcheck}
                     value={draft}
                     onChange={(e) => setDraft(e.target.value)}
@@ -2474,7 +2631,7 @@ export default function App() {
                       }
                     }}
                     placeholder={`Ask ${getProviderMeta(activeSession.provider).label} anything…`}
-                    className="w-full resize-none bg-transparent text-[13px] leading-relaxed text-zinc-100 outline-none placeholder:text-zinc-500"
+                    className="max-h-[240px] min-h-[38px] w-full resize-none overflow-y-auto bg-transparent text-[13px] leading-relaxed text-zinc-100 outline-none placeholder:text-zinc-500"
                   />
 
                   <div className="mt-1.5 flex items-center justify-between gap-2 text-[11px]">
@@ -2865,102 +3022,6 @@ export default function App() {
           </section>
         )}
 
-        {/* Extra Parallel Panes (3P / 4P) */}
-        {splitMode &&
-          paneCount > 2 &&
-          sessions
-            .filter((s) => s.id !== activeId && s.id !== secondarySession?.id)
-            .slice(0, paneCount - 2)
-            .map((ps) => {
-              const pDraft = extraDrafts[ps.id] ?? "";
-              return (
-                <section
-                  key={ps.id}
-                  className="hidden min-h-0 min-w-0 flex-1 flex-col border-l border-zinc-800/70 bg-zinc-950 xl:flex"
-                >
-                  <div className="flex h-[42px] shrink-0 items-center justify-between gap-2 border-b border-zinc-800/70 bg-zinc-900/30 px-3">
-                    <div className="flex min-w-0 items-center gap-2">
-                      <span
-                        className={`h-2 w-2 shrink-0 rounded-full ${
-                          ps.status === "running"
-                            ? "animate-pulse bg-accent-400"
-                            : getProviderMeta(ps.provider).dot
-                        }`}
-                      />
-                      <span className="truncate text-[11.5px] font-medium text-zinc-200">
-                        {ps.title}
-                      </span>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => setActiveId(ps.id)}
-                      className="rounded-md px-1.5 py-0.5 text-[10px] text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
-                    >
-                      Focus
-                    </button>
-                  </div>
-                  <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4 space-y-4">
-                    {ps.messages.map((m) =>
-                      m.role === "user" ? (
-                        <div key={m.id} className="flex justify-end">
-                          <div className="max-w-[85%] rounded-2xl bg-zinc-900 px-3 py-1.5 text-[12px] text-zinc-100 ring-1 ring-zinc-800/80">
-                            {m.text}
-                          </div>
-                        </div>
-                      ) : (
-                        <div key={m.id} className="text-[12px] text-zinc-200">
-                          {m.text ? (
-                            <MarkdownView text={m.text} />
-                          ) : ps.status === "running" ? (
-                            <Loader2 size={12} className="animate-spin text-accent-400" />
-                          ) : null}
-                        </div>
-                      )
-                    )}
-                  </div>
-                  <div className="shrink-0 border-t border-zinc-800/70 px-3 py-2">
-                    <div className="flex items-center gap-1.5 rounded-xl border border-zinc-800 bg-zinc-900/90 px-2.5 py-1.5">
-                      <input
-                        value={pDraft}
-                        onChange={(e) =>
-                          setExtraDrafts((prev) => ({ ...prev, [ps.id]: e.target.value }))
-                        }
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter" && !e.shiftKey && pDraft.trim()) {
-                            e.preventDefault();
-                            setExtraDrafts((prev) => ({ ...prev, [ps.id]: "" }));
-                            dispatchPrompt(ps.id, pDraft.trim(), []);
-                          }
-                        }}
-                        placeholder={`Message ${getProviderMeta(ps.provider).label}…`}
-                        className="min-w-0 flex-1 bg-transparent text-[11.5px] text-zinc-100 outline-none placeholder:text-zinc-500"
-                      />
-                      {ps.status === "running" && (
-                        <button
-                          type="button"
-                          onClick={() => invoke("stop_session", { sessionId: ps.id }).catch(() => {})}
-                          className="flex h-5 w-5 items-center justify-center rounded-full bg-rose-500/20 text-rose-300"
-                        >
-                          <Square size={8} fill="currentColor" />
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        disabled={!pDraft.trim()}
-                        onClick={() => {
-                          setExtraDrafts((prev) => ({ ...prev, [ps.id]: "" }));
-                          dispatchPrompt(ps.id, pDraft.trim(), []);
-                        }}
-                        className="flex h-5 w-5 items-center justify-center rounded-full bg-zinc-100 text-zinc-950 disabled:bg-zinc-800 disabled:text-zinc-500"
-                      >
-                        <ArrowUp size={11} strokeWidth={2.5} />
-                      </button>
-                    </div>
-                  </div>
-                </section>
-              );
-            })}
-
         {/* Right Collapsible Inspector with live colored DiffView */}
         {inspectorOpen && activeSession && (
           <Inspector
@@ -2986,35 +3047,7 @@ export default function App() {
         )}
       </div>
 
-      {/* Full-Screen Overlays */}
-      {overlay === "accounts" && (
-        <AccountsView
-          agents={agents}
-          cfg={cfg}
-          onSaveConfig={persistConfig}
-          onRedetect={redetect}
-          onClose={() => setOverlay("none")}
-          notify={notify}
-        />
-      )}
-      {overlay === "extensions" && (
-        <ExtensionsView
-          workspaceCwd={activeSession?.cwd ?? cfg.workspaces[0] ?? "E:\\Projects"}
-          onOpenFile={(path) => setEditingFile(path)}
-          onClose={() => setOverlay("none")}
-          notify={notify}
-        />
-      )}
-      {overlay === "guide" && (
-        <GuideView
-          onUsePrompt={(t) => {
-            setDraft(t);
-            setOverlay("none");
-          }}
-          onClose={() => setOverlay("none")}
-          notify={notify}
-        />
-      )}
+      {/* Unified Full-Height Settings Hub (all pages stay inside Settings shell) */}
       {overlay === "settings" && (
         <SettingsView
           cfg={cfg}
@@ -3033,10 +3066,17 @@ export default function App() {
           prefs={appPrefs}
           onPrefsChange={setAppPrefs}
           sessions={sessions}
+          agents={agents}
           agyQuota={agyQuota}
           onRefreshQuota={refreshAgyQuota}
+          onRedetect={redetect}
+          workspaceCwd={activeSession?.cwd ?? cfg.workspaces[0] ?? "E:\\Projects"}
+          onOpenFile={(path) => setEditingFile(path)}
+          onUsePrompt={(t) => {
+            setDraft(t);
+            setOverlay("none");
+          }}
           initialTab={settingsInitialTab}
-          onOpenOverlayTab={(target) => setOverlay(target)}
           onClearSessions={() => {
             invoke("db_clear_sessions").catch(() => {});
             try {
@@ -3138,10 +3178,18 @@ export default function App() {
             setOverlay("none");
           }}
           onAction={(action) => {
-            if (action === "extensions") setOverlay("extensions");
-            else if (action === "accounts") setOverlay("accounts");
-            else if (action === "settings") setOverlay("settings");
-            else if (action === "worktree") isolateInWorktree();
+            if (action === "extensions") {
+              setSettingsInitialTab("extensions");
+              setOverlay("settings");
+            } else if (action === "accounts") {
+              setSettingsInitialTab("providers");
+              setOverlay("settings");
+            } else if (action === "settings") {
+              setSettingsInitialTab("general");
+              setOverlay("settings");
+            } else if (action === "worktree") {
+              isolateInWorktree();
+            }
           }}
           onClose={() => setPaletteOpen(false)}
         />
@@ -3186,6 +3234,7 @@ export default function App() {
       )}
 
       <TooltipHost />
+      </div>
     </div>
   );
 }

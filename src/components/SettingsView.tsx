@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import {
   ArrowLeft,
@@ -23,9 +23,12 @@ import {
   X,
 } from "lucide-react";
 import { CustomSelect } from "./CustomSelect";
+import { AccountsView } from "./AccountsView";
+import { ExtensionsView } from "./ExtensionsView";
+import { GuideView } from "./GuideView";
 import { UsageView, type AgyQuotaItem } from "./UsageView";
 import { applyZoom } from "../zoom";
-import type { AgentSession, HandoffConfig } from "../types";
+import type { AgentSession, AgentStatus, HandoffConfig } from "../types";
 
 const ACCENTS = [
   { key: "emerald", label: "Emerald", hex: "#05a864" },
@@ -72,10 +75,15 @@ interface Props {
   prefs: AppPreferences;
   onPrefsChange: (next: AppPreferences) => void;
   sessions: AgentSession[];
+  agents: AgentStatus[];
   agyQuota: AgyQuotaItem[];
   onRefreshQuota: () => void;
+  onRedetect: () => void;
+  workspaceCwd: string;
+  onOpenFile: (path: string) => void;
+  onUsePrompt: (text: string) => void;
   initialTab?: SettingsTab;
-  onOpenOverlayTab: (target: "accounts" | "extensions" | "guide") => void;
+  onOpenOverlayTab?: (target: "accounts" | "extensions" | "guide") => void;
   onClearSessions: () => void;
   onClose: () => void;
   notify: (msg: string) => void;
@@ -220,15 +228,22 @@ export const SettingsView: React.FC<Props> = ({
   prefs,
   onPrefsChange,
   sessions,
+  agents,
   agyQuota,
   onRefreshQuota,
+  onRedetect,
+  workspaceCwd,
+  onOpenFile,
+  onUsePrompt,
   initialTab = "general",
-  onOpenOverlayTab,
   onClearSessions,
   onClose,
   notify,
 }) => {
   const [tab, setTab] = useState<SettingsTab>(initialTab);
+  useEffect(() => {
+    setTab(initialTab);
+  }, [initialTab]);
   const [search, setSearch] = useState("");
   const [confirmClear, setConfirmClear] = useState(false);
 
@@ -246,7 +261,7 @@ export const SettingsView: React.FC<Props> = ({
   }, [search]);
 
   return (
-    <div className="fixed inset-x-0 top-[48px] bottom-[24px] z-40 flex overflow-hidden bg-zinc-950 text-xs">
+    <div className="fixed inset-0 z-40 flex overflow-hidden bg-zinc-950 text-xs">
       {/* Left Navigation Rail (OpenCode + Antigravity inspired) */}
       <aside className="flex w-[236px] shrink-0 flex-col border-r border-zinc-800/80 bg-zinc-900/35 p-3">
         <button
@@ -284,12 +299,7 @@ export const SettingsView: React.FC<Props> = ({
                   <button
                     key={it.id}
                     type="button"
-                    onClick={() => {
-                      if (it.id === "providers") onOpenOverlayTab("accounts");
-                      else if (it.id === "extensions") onOpenOverlayTab("extensions");
-                      else if (it.id === "guide") onOpenOverlayTab("guide");
-                      else setTab(it.id);
-                    }}
+                    onClick={() => setTab(it.id)}
                     className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[11.5px] font-medium transition ${
                       active
                         ? "bg-zinc-800 text-zinc-100"
@@ -308,7 +318,44 @@ export const SettingsView: React.FC<Props> = ({
 
       {/* Main Settings Content */}
       <div className="min-w-0 flex-1 overflow-y-auto p-6 sm:p-8">
-        <div className="mx-auto max-w-3xl space-y-6">
+        <div
+          className={`mx-auto space-y-6 ${
+            tab === "providers" || tab === "extensions" || tab === "usage" || tab === "guide"
+              ? "max-w-5xl"
+              : "max-w-3xl"
+          }`}
+        >
+          {tab === "providers" && (
+            <AccountsView
+              embedded
+              agents={agents}
+              cfg={cfg}
+              onSaveConfig={onSaveConfig}
+              onRedetect={onRedetect}
+              onClose={onClose}
+              notify={notify}
+            />
+          )}
+
+          {tab === "extensions" && (
+            <ExtensionsView
+              embedded
+              workspaceCwd={workspaceCwd}
+              onOpenFile={onOpenFile}
+              onClose={onClose}
+              notify={notify}
+            />
+          )}
+
+          {tab === "guide" && (
+            <GuideView
+              embedded
+              onUsePrompt={onUsePrompt}
+              onClose={onClose}
+              notify={notify}
+            />
+          )}
+
           {tab === "usage" && (
             <UsageView
               sessions={sessions}

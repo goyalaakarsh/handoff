@@ -62,15 +62,15 @@ export const AttachmentChip: React.FC<Props> = ({ path, onRemove, compact = fals
                 src={src}
                 alt={name}
                 className={`${
-                  compact ? "h-12 w-12" : "h-16 w-16"
+                  compact ? "h-12 w-12" : "h-11 w-11"
                 } object-cover transition group-hover:opacity-90`}
               />
             </button>
           ) : (
             <div
               className={`flex ${
-                compact ? "h-12 w-24" : "h-16 w-24"
-              } items-center justify-center px-2 font-mono text-[9.5px] text-zinc-500`}
+                compact ? "h-12 w-20" : "h-11 w-20"
+              } items-center justify-center px-1.5 font-mono text-[9px] text-zinc-500`}
             >
               <span className="truncate">{name}</span>
             </div>
@@ -82,10 +82,10 @@ export const AttachmentChip: React.FC<Props> = ({ path, onRemove, compact = fals
                 e.stopPropagation();
                 onRemove();
               }}
-              className="absolute right-1 top-1 flex h-4 w-4 items-center justify-center rounded-full bg-black/75 text-zinc-200 transition hover:bg-rose-500 hover:text-white"
+              className="absolute right-0.5 top-0.5 flex h-3.5 w-3.5 items-center justify-center rounded-full bg-black/80 text-zinc-200 ring-1 ring-white/15 transition hover:bg-rose-500 hover:text-white"
               title="Remove attachment"
             >
-              <X size={9} />
+              <X size={8} />
             </button>
           )}
         </div>
@@ -110,7 +110,7 @@ export const AttachmentChip: React.FC<Props> = ({ path, onRemove, compact = fals
   const Icon = fileIcon(path);
   return (
     <span
-      className="inline-flex max-w-[220px] items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1 font-mono text-[10px] text-zinc-300"
+      className="inline-flex h-11 max-w-[200px] shrink-0 items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 font-mono text-[10px] text-zinc-300"
       title={path}
     >
       <Icon size={11} className="shrink-0 text-accent-400/90" />

@@ -305,7 +305,7 @@ export const Inspector: React.FC<Props> = ({
       )}
       {!previewPath && (
       <>
-      <div className="flex shrink-0 border-b border-zinc-800/80 text-[10px]">
+      <div className="flex shrink-0 border-b border-zinc-800/80 px-1 text-[10px]">
         {(
           [
             ["files", "Files", FolderGit2],
@@ -318,13 +318,13 @@ export const Inspector: React.FC<Props> = ({
           <button
             key={id}
             onClick={() => onTabChange(id)}
-            className={`flex flex-1 items-center justify-center gap-1 border-b-2 py-2 font-medium transition ${
+            className={`flex min-w-0 flex-1 items-center justify-center gap-1 whitespace-nowrap border-b-2 px-1.5 py-2 font-medium transition ${
               inspectorTab === id
                 ? "border-accent-500 text-zinc-100"
                 : "border-transparent text-zinc-500 hover:text-zinc-200"
             }`}
           >
-            <Icon size={11} /> {lbl}
+            <Icon size={10} className="shrink-0" /> <span>{lbl}</span>
           </button>
         ))}
       </div>
