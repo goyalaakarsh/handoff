@@ -153,6 +153,43 @@ function loadSavedSessions(): AgentSession[] {
   }
 }
 
+function extractEditedFiles(
+  tools: { name: string; input: string }[] | undefined
+): string[] {
+  if (!tools || tools.length === 0) return [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const t of tools) {
+    const n = t.name.toLowerCase();
+    if (
+      !n.includes("write") &&
+      !n.includes("edit") &&
+      !n.includes("replace") &&
+      !n.includes("patch") &&
+      !n.includes("file_change")
+    ) {
+      continue;
+    }
+    try {
+      const obj = JSON.parse(t.input);
+      const raw =
+        obj?.file_path ??
+        obj?.path ??
+        obj?.Path ??
+        obj?.TargetFile ??
+        obj?.input?.file_path ??
+        obj?.input?.path;
+      if (typeof raw === "string" && raw.trim() && !seen.has(raw.trim())) {
+        seen.add(raw.trim());
+        out.push(raw.trim());
+      }
+    } catch {
+      /* ignore non-JSON input */
+    }
+  }
+  return out;
+}
+
 const STARTER_PROMPTS = [
   "Summarize this repository’s structure and key entry points",
   "Review the current uncommitted git diff for bugs or regressions",
@@ -250,6 +287,8 @@ export default function App() {
   const [menuOpen, setMenuOpen] = useState(false);
   const [manageModelsOpen, setManageModelsOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [changesExpanded, setChangesExpanded] = useState(false);
+  const [dismissedChangesKey, setDismissedChangesKey] = useState("");
   const [secondaryDraft, setSecondaryDraft] = useState("");
   const [byokProviders, setByokProviders] = useState<
     { id: string; label: string; default_model: string }[]
@@ -1159,6 +1198,18 @@ export default function App() {
     () => (activeSession?.messages ?? []).flatMap((m) => m.tools ?? []),
     [activeSession?.messages]
   );
+  const onOpenChangedFile = useCallback(
+    (path: string) => {
+      if (changedFiles.length > 0) {
+        setInspectorTab("files");
+        setInspectorOpen(true);
+      } else {
+        setEditingFile(path);
+      }
+    },
+    [changedFiles.length]
+  );
+
   const totalTokens = activeSession
     ? activeSession.inputTokens + activeSession.outputTokens
     : 0;
@@ -1647,6 +1698,30 @@ export default function App() {
                         </div>
                       ) : null}
 
+                      {m.tools && m.tools.length > 0 && (() => {
+                        const edited = extractEditedFiles(m.tools);
+                        if (edited.length === 0) return null;
+                        return (
+                          <button
+                            type="button"
+                            onClick={() => onOpenChangedFile(edited[0])}
+                            className="flex w-full items-center justify-between gap-2 rounded-xl border border-zinc-800/90 bg-zinc-900/60 px-3 py-2 text-left text-[11.5px] transition hover:border-zinc-700 hover:bg-zinc-900"
+                          >
+                            <span className="flex min-w-0 items-center gap-2">
+                              <span className="font-semibold text-zinc-100">
+                                {edited.length} file{edited.length === 1 ? "" : "s"} changed
+                              </span>
+                              <span className="truncate font-mono text-[10.5px] text-zinc-400">
+                                {edited.map((p) => p.split(/[\\/]/).pop()).join(", ")}
+                              </span>
+                            </span>
+                            <span className="shrink-0 rounded-md border border-zinc-700 bg-zinc-950 px-2 py-0.5 text-[10.5px] font-medium text-zinc-200">
+                              Review
+                            </span>
+                          </button>
+                        );
+                      })()}
+
                       {appPrefs.showTelemetry && (
                       <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 pt-1 font-mono text-[10px] text-zinc-500">
                         {m.durationMs != null ? (
@@ -1771,6 +1846,81 @@ export default function App() {
                     ))}
                   </div>
                 )}
+
+                {(() => {
+                  const toolEdited = extractEditedFiles(
+                    activeSession.messages.flatMap((m) => m.tools ?? [])
+                  );
+                  const gitPaths = changedFiles.map((l) => l.slice(3).trim()).filter(Boolean);
+                  const merged = Array.from(new Set([...toolEdited, ...gitPaths]));
+                  const key = `${activeSession.id}::${merged.join("|")}`;
+                  if (merged.length === 0 || dismissedChangesKey === key) return null;
+                  return (
+                    <div className="mb-2 overflow-hidden rounded-xl border border-zinc-800 bg-zinc-900/90 text-[11.5px] shadow-lg">
+                      {changesExpanded && (
+                        <div className="max-h-36 divide-y divide-zinc-800/60 overflow-y-auto border-b border-zinc-800/80">
+                          {merged.map((fp) => {
+                            const fullPath =
+                              fp.includes(":") || fp.startsWith("/")
+                                ? fp
+                                : `${activeSession.cwd.replace(/[\\/]+$/, "")}\\${fp.replace(/\//g, "\\")}`;
+                            const base = fp.split(/[\\/]/).pop() || fp;
+                            return (
+                              <button
+                                key={fp}
+                                type="button"
+                                onClick={() => setEditingFile(fullPath)}
+                                className="flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left transition hover:bg-zinc-800/60"
+                              >
+                                <span className="truncate font-mono text-[11px] font-medium text-zinc-200">
+                                  {base}
+                                </span>
+                                <span className="truncate font-mono text-[10px] text-zinc-500">
+                                  {fp}
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                      <div className="flex items-center justify-between gap-2 px-3 py-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setChangesExpanded((v) => !v)}
+                          className="flex items-center gap-1.5 font-medium text-zinc-200 hover:text-white"
+                        >
+                          <ChevronRight
+                            size={12}
+                            className={`text-zinc-500 transition-transform ${changesExpanded ? "rotate-90" : ""}`}
+                          />
+                          {merged.length} File{merged.length === 1 ? "" : "s"} With Changes
+                        </button>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setInspectorTab("files");
+                              setInspectorOpen(true);
+                            }}
+                            className="rounded-md px-2 py-0.5 text-[10.5px] font-medium text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
+                          >
+                            Review
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setDismissedChangesKey(key);
+                              setChangesExpanded(false);
+                            }}
+                            className="rounded-md bg-accent-600 px-2.5 py-0.5 text-[10.5px] font-semibold text-white hover:bg-accent-500"
+                          >
+                            Accept all
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })()}
 
                 <div className="relative rounded-2xl border border-zinc-800 bg-zinc-900/90 px-3.5 py-2.5 shadow-2xl focus-within:border-zinc-600">
                   {pendingPerm && pendingPerm.session_id === activeSession.id && (
