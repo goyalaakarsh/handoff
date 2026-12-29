@@ -261,20 +261,20 @@ export const ExtensionsView: React.FC<Props> = ({
               value={mcpName}
               onChange={(e) => setMcpName(e.target.value)}
               placeholder="Server name (e.g. context7)"
-              className="rounded-md border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-[11.5px] outline-none focus:border-accent-500 sm:col-span-2"
+              className="rounded-md border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-[11.5px] outline-none focus:border-zinc-500 sm:col-span-2"
             />
             <input
               value={mcpTarget}
               onChange={(e) => setMcpTarget(e.target.value)}
               placeholder={mcpTransport === "remote" ? "https://..." : "npx"}
-              className="rounded-md border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 font-mono text-[11px] outline-none focus:border-accent-500 sm:col-span-2"
+              className="rounded-md border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 font-mono text-[11px] outline-none focus:border-zinc-500 sm:col-span-2"
             />
             <input
               value={mcpArgs}
               onChange={(e) => setMcpArgs(e.target.value)}
               disabled={mcpTransport === "remote"}
               placeholder="Args (e.g. -y @upstash/context7-mcp)"
-              className="rounded-md border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 font-mono text-[11px] outline-none focus:border-accent-500 disabled:opacity-40 sm:col-span-2"
+              className="rounded-md border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 font-mono text-[11px] outline-none focus:border-zinc-500 disabled:opacity-40 sm:col-span-2"
             />
             <button
               disabled={!mcpName.trim() || !mcpTarget.trim()}

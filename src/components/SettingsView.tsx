@@ -295,7 +295,7 @@ export const SettingsView: React.FC<Props> = ({
                 </p>
               </div>
 
-              <div className="overflow-hidden rounded-xl border border-zinc-800 bg-zinc-900/40">
+              <div className="rounded-xl border border-zinc-800 bg-zinc-900/40">
                 <SettingRow
                   title="Send message"
                   description="Choose which keyboard shortcut sends your prompt."
@@ -337,7 +337,7 @@ export const SettingsView: React.FC<Props> = ({
                 </SettingRow>
               </div>
 
-              <div className="overflow-hidden rounded-xl border border-zinc-800 bg-zinc-900/40">
+              <div className="rounded-xl border border-zinc-800 bg-zinc-900/40">
                 <SettingRow
                   title="Spellcheck in composer"
                   description="Underline misspelled words while typing prompts."
@@ -374,7 +374,7 @@ export const SettingsView: React.FC<Props> = ({
                 <div className="text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
                   Timeline
                 </div>
-                <div className="overflow-hidden rounded-xl border border-zinc-800 bg-zinc-900/40">
+                <div className="rounded-xl border border-zinc-800 bg-zinc-900/40">
                   <div className="space-y-2.5 border-b border-zinc-800/70 px-4 py-3.5">
                     <div>
                       <div className="text-[12.5px] font-medium text-zinc-100">Timeline detail</div>
@@ -562,7 +562,7 @@ export const SettingsView: React.FC<Props> = ({
                 <div className="text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
                   Chat Layout
                 </div>
-                <div className="overflow-hidden rounded-xl border border-zinc-800 bg-zinc-900/40">
+                <div className="rounded-xl border border-zinc-800 bg-zinc-900/40">
                   <SettingRow
                     title="Conversation width"
                     description="Maximum reading width for the chat column and composer."
@@ -625,7 +625,7 @@ export const SettingsView: React.FC<Props> = ({
                   <div className="text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
                     Desktop Notifications
                   </div>
-                  <div className="overflow-hidden rounded-xl border border-zinc-800 bg-zinc-900/40">
+                  <div className="rounded-xl border border-zinc-800 bg-zinc-900/40">
                     <SettingRow
                       title="Agent finished"
                       description="Show a system notification when a background agent completes."
@@ -680,7 +680,7 @@ export const SettingsView: React.FC<Props> = ({
                   <div className="text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
                     Sound
                   </div>
-                  <div className="overflow-hidden rounded-xl border border-zinc-800 bg-zinc-900/40">
+                  <div className="rounded-xl border border-zinc-800 bg-zinc-900/40">
                     <SettingRow
                       title="Enable sounds for agent"
                       description="Play a subtle chime when a task completes or requires attention."
@@ -732,7 +732,7 @@ export const SettingsView: React.FC<Props> = ({
                 </p>
               </div>
 
-              <div className="overflow-hidden rounded-xl border border-zinc-800 bg-zinc-900/40">
+              <div className="rounded-xl border border-zinc-800 bg-zinc-900/40">
                 <SettingRow
                   title="Default provider"
                   description="Used when creating a fresh session on first launch."
@@ -823,7 +823,7 @@ export const SettingsView: React.FC<Props> = ({
                           })
                         }
                         placeholder="Auto-detect"
-                        className="min-w-0 flex-1 rounded-md border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 font-mono text-[10.5px] text-zinc-200 outline-none focus:border-accent-500"
+                        className="min-w-0 flex-1 rounded-md border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 font-mono text-[10.5px] text-zinc-200 outline-none focus:border-zinc-500"
                       />
                       <button
                         type="button"
@@ -912,7 +912,7 @@ export const SettingsView: React.FC<Props> = ({
                   )}
                 </div>
 
-                <div className="overflow-hidden rounded-xl border border-zinc-800 bg-zinc-900/40">
+                <div className="rounded-xl border border-zinc-800 bg-zinc-900/40">
                   {list.length === 0 ? (
                     <div className="p-6 text-center text-[11.5px] text-zinc-500">
                       {q ? "No matching projects." : "No saved projects yet."}
@@ -979,7 +979,7 @@ export const SettingsView: React.FC<Props> = ({
                   Fast keyboard navigation across sessions, diffs, and suite apps.
                 </p>
               </div>
-              <div className="overflow-hidden rounded-xl border border-zinc-800 bg-zinc-900/40">
+              <div className="rounded-xl border border-zinc-800 bg-zinc-900/40">
                 {getShortcuts(sendKey).map(({ label, keys }) => (
                   <div
                     key={label}
@@ -1045,7 +1045,7 @@ export const SettingsView: React.FC<Props> = ({
                 </div>
               </div>
 
-              <div className="overflow-hidden rounded-xl border border-zinc-800 bg-zinc-900/40">
+              <div className="rounded-xl border border-zinc-800 bg-zinc-900/40">
                 <SettingRow
                   title="Config & Diagnostic Logs"
                   description="Inspect config.json, pasted files, and last_<provider>_stdout.log files."

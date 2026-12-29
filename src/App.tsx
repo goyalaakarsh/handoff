@@ -322,6 +322,8 @@ export default function App() {
     setTerminalOpen(true);
     setPendingTermCmd({ id: Date.now(), command });
   }, []);
+  const [showArchived, setShowArchived] = useState(false);
+  const [dragTabId, setDragTabId] = useState<string | null>(null);
   const [openTabIds, setOpenTabIds] = useState<string[]>(() => {
     try {
       const r = localStorage.getItem("ho_open_tabs_v1");
@@ -1366,6 +1368,30 @@ export default function App() {
   }, [activeId]);
 
   useEffect(() => {
+    const root = chatScrollRef.current;
+    if (!root || !activeSession || activeSession.messages.length === 0) return;
+    const userMsgs = activeSession.messages.filter((m) => m.role === "user");
+    if (userMsgs.length < 2) return;
+    const io = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (entry.isIntersecting) {
+            const id = entry.target.id.replace(/^msg-/, "");
+            const idx = userMsgs.findIndex((m) => m.id === id);
+            if (idx >= 0) setActivePromptIdx(idx);
+          }
+        }
+      },
+      { root, rootMargin: "-15% 0px -65% 0px", threshold: 0.01 }
+    );
+    for (const m of userMsgs) {
+      const el = document.getElementById(`msg-${m.id}`);
+      if (el) io.observe(el);
+    }
+    return () => io.disconnect();
+  }, [activeId, activeSession?.messages.length]);
+
+  useEffect(() => {
     if (!isNearBottomRef.current) return;
     const el = chatScrollRef.current;
     if (!el) return;
@@ -1439,11 +1465,31 @@ export default function App() {
           setActiveId(restored.id);
           notify(`Restored "${restored.title}"`);
         }
+      } else if (e.key === "F2" && !e.ctrlKey && !e.metaKey && !e.altKey && activeSession) {
+        e.preventDefault();
+        setHeaderRenameDraft(activeSession.title);
+        setHeaderRenaming(true);
+      } else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "p") {
+        e.preventDefault();
+        setInspectorTab("files");
+        setInspectorOpen(true);
+      } else if (e.altKey && !e.ctrlKey && !e.metaKey && (e.key === "ArrowUp" || e.key === "ArrowDown") && activeSession) {
+        const userMsgs = activeSession.messages.filter((m) => m.role === "user");
+        if (userMsgs.length > 0) {
+          e.preventDefault();
+          const delta = e.key === "ArrowUp" ? -1 : 1;
+          const nextIdx = Math.min(Math.max(0, activePromptIdx + delta), userMsgs.length - 1);
+          setActivePromptIdx(nextIdx);
+          isNearBottomRef.current = false;
+          const el = document.getElementById(`msg-${userMsgs[nextIdx].id}`);
+          if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
+        }
       } else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && /^[1-9]$/.test(e.key)) {
         const idx = parseInt(e.key, 10) - 1;
-        if (sessions[idx]) {
+        const targetId = openTabIds[idx] ?? sessions[idx]?.id;
+        if (targetId) {
           e.preventDefault();
-          setActiveId(sessions[idx].id);
+          setActiveId(targetId);
           setOverlay("none");
         }
       } else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "k") {
@@ -1545,7 +1591,7 @@ export default function App() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [activeSession, cfg, agents, isolateInWorktree, notify, editingFile, manageModelsOpen, paletteOpen, sessions]);
+  }, [activeSession, cfg, agents, isolateInWorktree, notify, editingFile, manageModelsOpen, paletteOpen, sessions, activePromptIdx, openTabIds]);
 
   const spawnSession = (provider: ProviderId, cwdOverride?: string) => {
     const cwd = cwdOverride ?? activeSession?.cwd ?? cfg.workspaces[0] ?? "E:\\Projects";
@@ -1718,16 +1764,17 @@ export default function App() {
 
   const filteredSessions = useMemo(() => {
     const q = sessionQuery.trim().toLowerCase();
+    const base = showArchived ? sessions : sessions.filter((s) => !s.archived);
     const list = q
-      ? sessions.filter(
+      ? base.filter(
           (s) =>
             s.title.toLowerCase().includes(q) ||
             folderLabel(s.cwd).toLowerCase().includes(q) ||
             getProviderMeta(s.provider).label.toLowerCase().includes(q)
         )
-      : sessions;
+      : base;
     return [...list].sort((a, b) => (b.updatedAt ?? b.createdAt) - (a.updatedAt ?? a.createdAt));
-  }, [sessions, sessionQuery]);
+  }, [sessions, sessionQuery, showArchived]);
 
   const statusBuckets = useMemo(() => {
     const attention = filteredSessions.filter(
@@ -1846,8 +1893,18 @@ export default function App() {
               if (activeId === id) setActiveId(next[0]?.id ?? null);
               return next;
             });
-            notify("Closed chat — Ctrl+Shift+T to restore");
           }}
+          onArchiveSession={(id) => {
+            setSessions((prev) =>
+              prev.map((x) => (x.id === id ? { ...x, archived: !x.archived } : x))
+            );
+            const target = sessions.find((x) => x.id === id);
+            if (target && !target.archived) {
+              setOpenTabIds((prev) => prev.filter((tid) => tid !== id));
+            }
+          }}
+          showArchived={showArchived}
+          onToggleShowArchived={() => setShowArchived((v) => !v)}
           onTogglePin={(id) => {
             setSessions((prev) =>
               prev.map((x) => (x.id === id ? { ...x, pinned: !x.pinned } : x))
@@ -1918,6 +1975,47 @@ export default function App() {
               <div
                 key={tid}
                 role="tab"
+                draggable
+                onDragStart={() => setDragTabId(tid)}
+                onDragOver={(e) => {
+                  if (dragTabId && dragTabId !== tid) e.preventDefault();
+                }}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  if (!dragTabId || dragTabId === tid) return;
+                  setOpenTabIds((prev) => {
+                    const next = prev.filter((id) => id !== dragTabId);
+                    const idx = next.indexOf(tid);
+                    if (idx >= 0) next.splice(idx, 0, dragTabId);
+                    else next.push(dragTabId);
+                    try {
+                      localStorage.setItem("ho_open_tabs_v1", JSON.stringify(next));
+                    } catch {
+                      /* ignore */
+                    }
+                    return next;
+                  });
+                  setDragTabId(null);
+                }}
+                onDragEnd={() => setDragTabId(null)}
+                onAuxClick={(e) => {
+                  if (e.button === 1) {
+                    e.preventDefault();
+                    setOpenTabIds((prev) => {
+                      const idx = prev.indexOf(tid);
+                      const next = prev.filter((id) => id !== tid);
+                      try {
+                        localStorage.setItem("ho_open_tabs_v1", JSON.stringify(next));
+                      } catch {
+                        /* ignore */
+                      }
+                      if (tid === activeId && next.length > 0) {
+                        setActiveId(next[Math.min(idx, next.length - 1)]);
+                      }
+                      return next;
+                    });
+                  }
+                }}
                 aria-selected={isTabActive}
                 onClick={() => {
                   setActiveId(tid);
@@ -1927,7 +2025,7 @@ export default function App() {
                   isTabActive
                     ? "bg-zinc-800/95 text-zinc-100"
                     : "text-zinc-400 hover:bg-zinc-900 hover:text-zinc-200"
-                }`}
+                } ${dragTabId === tid ? "opacity-50" : ""}`}
               >
                 <span className="flex h-4 w-4 shrink-0 items-center justify-center rounded bg-zinc-800/90 text-[9px] font-semibold text-zinc-300 ring-1 ring-zinc-700/60">
                   {initial}
@@ -2702,7 +2800,7 @@ export default function App() {
                                 )
                                 .catch((e) => notify(String(e)))
                             }
-                            className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-amber-500 px-3 py-1.5 text-[11.5px] font-semibold text-[#0f100f] hover:bg-amber-400"
+                            className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-amber-500 px-3 py-1.5 text-[11.5px] font-semibold text-zinc-950 hover:bg-amber-400"
                           >
                             <LogIn size={12} /> Sign in
                           </button>
@@ -2779,7 +2877,7 @@ export default function App() {
                           </div>
                           <button
                             onClick={() => setManageModelsOpen(true)}
-                            className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-amber-500 px-3 py-1.5 text-[11.5px] font-semibold text-[#0f100f] hover:bg-amber-400"
+                            className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-amber-500 px-3 py-1.5 text-[11.5px] font-semibold text-zinc-950 hover:bg-amber-400"
                           >
                             Switch model
                           </button>
@@ -3681,6 +3779,7 @@ export default function App() {
       {terminalOpen && activeSession && (
         <TerminalPanel
           cwd={activeSession.cwd}
+          fontFamily={appPrefs.codeFont}
           pendingCommand={pendingTermCmd}
           onPendingConsumed={() => setPendingTermCmd(null)}
           onOpenFile={(path) => setEditingFile(path)}

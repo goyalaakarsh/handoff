@@ -570,20 +570,20 @@ export const AccountsView: React.FC<Props> = ({
               value={newLabel}
               onChange={(e) => setNewLabel(e.target.value)}
               placeholder="Label (e.g. Work)"
-              className="rounded-md border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-xs outline-none focus:border-accent-500 sm:col-span-2"
+              className="rounded-md border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-xs outline-none focus:border-zinc-500 sm:col-span-2"
             />
             <input
               value={newEmail}
               onChange={(e) => setNewEmail(e.target.value)}
               placeholder="Email / note"
-              className="rounded-md border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-xs outline-none focus:border-accent-500 sm:col-span-2"
+              className="rounded-md border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-xs outline-none focus:border-zinc-500 sm:col-span-2"
             />
             <div className="flex gap-1 sm:col-span-4">
               <input
                 value={newDir}
                 onChange={(e) => setNewDir(e.target.value)}
                 placeholder="Isolated profile folder (optional)"
-                className="min-w-0 flex-1 rounded-md border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 font-mono text-[11px] outline-none focus:border-accent-500"
+                className="min-w-0 flex-1 rounded-md border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 font-mono text-[11px] outline-none focus:border-zinc-500"
               />
               <button
                 type="button"
@@ -682,26 +682,26 @@ export const AccountsView: React.FC<Props> = ({
               value={byokLabel}
               onChange={(e) => setByokLabel(e.target.value)}
               placeholder="Label (e.g. Ollama)"
-              className="rounded-md border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-xs outline-none focus:border-accent-500 sm:col-span-2"
+              className="rounded-md border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-xs outline-none focus:border-zinc-500 sm:col-span-2"
             />
             <input
               value={byokUrl}
               onChange={(e) => setByokUrl(e.target.value)}
               placeholder="Base URL (.../v1)"
-              className="rounded-md border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 font-mono text-[11px] outline-none focus:border-accent-500 sm:col-span-4"
+              className="rounded-md border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 font-mono text-[11px] outline-none focus:border-zinc-500 sm:col-span-4"
             />
             <input
               value={byokModel}
               onChange={(e) => setByokModel(e.target.value)}
               placeholder="Default model"
-              className="rounded-md border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 font-mono text-[11px] outline-none focus:border-accent-500 sm:col-span-2"
+              className="rounded-md border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 font-mono text-[11px] outline-none focus:border-zinc-500 sm:col-span-2"
             />
             <input
               type="password"
               value={byokKey}
               onChange={(e) => setByokKey(e.target.value)}
               placeholder="API key (optional)"
-              className="rounded-md border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 font-mono text-[11px] outline-none focus:border-accent-500 sm:col-span-2"
+              className="rounded-md border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 font-mono text-[11px] outline-none focus:border-zinc-500 sm:col-span-2"
             />
             <button
               disabled={!byokLabel.trim() || !byokUrl.trim()}

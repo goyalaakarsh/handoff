@@ -126,6 +126,7 @@ export const Inspector: React.FC<Props> = ({
   const [treeCache, setTreeCache] = useState<Record<string, FileEntry[]>>({});
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [loadingTree, setLoadingTree] = useState(false);
+  const [treeFilter, setTreeFilter] = useState("");
 
   const loadFolder = useCallback(async (dirPath: string) => {
     try {
@@ -171,15 +172,35 @@ export const Inspector: React.FC<Props> = ({
     }
   };
 
+  const fileIconColor = (name: string): string => {
+    const ext = (name.split(".").pop() || "").toLowerCase();
+    if (["ts", "tsx"].includes(ext)) return "text-sky-400";
+    if (["js", "jsx", "mjs", "cjs"].includes(ext)) return "text-amber-300";
+    if (["rs"].includes(ext)) return "text-orange-400";
+    if (["py"].includes(ext)) return "text-yellow-300";
+    if (["json", "toml", "yaml", "yml"].includes(ext)) return "text-emerald-400";
+    if (["css", "scss", "html"].includes(ext)) return "text-indigo-400";
+    if (["md", "mdx"].includes(ext)) return "text-zinc-300";
+    if (["png", "jpg", "jpeg", "webp", "gif", "svg", "bmp", "ico"].includes(ext)) return "text-pink-400";
+    if (["ttf", "otf", "woff", "woff2"].includes(ext)) return "text-violet-400";
+    if (["pdf"].includes(ext)) return "text-rose-400";
+    if (["mp3", "wav", "ogg", "m4a", "mp4", "webm"].includes(ext)) return "text-cyan-400";
+    return "text-zinc-500";
+  };
+
   const renderTree = (dirPath: string, depth: number): React.ReactNode => {
-    const entries = treeCache[dirPath] ?? [];
+    const q = treeFilter.trim().toLowerCase();
+    const rawEntries = treeCache[dirPath] ?? [];
+    const entries = q
+      ? rawEntries.filter((e) => e.is_dir || e.name.toLowerCase().includes(q))
+      : rawEntries;
     if (entries.length === 0) {
       return (
         <div
           style={{ paddingLeft: `${depth * 12 + 12}px` }}
           className="py-1 text-[10.5px] text-zinc-600"
         >
-          Empty
+          {q ? "No matches" : "Empty"}
         </div>
       );
     }
@@ -201,7 +222,7 @@ export const Inspector: React.FC<Props> = ({
                   className={`shrink-0 text-zinc-500 transition-transform ${isOpen ? "rotate-90" : ""}`}
                 />
                 {isOpen ? (
-                  <FolderOpen size={12} className="shrink-0 text-accent-400/80" />
+                  <FolderOpen size={12} className="shrink-0 text-zinc-300" />
                 ) : (
                   <Folder size={12} className="shrink-0 text-zinc-500" />
                 )}
@@ -209,7 +230,7 @@ export const Inspector: React.FC<Props> = ({
             ) : (
               <>
                 <span className="w-[10px] shrink-0" />
-                <FileCode2 size={11} className="shrink-0 text-zinc-500" />
+                <FileCode2 size={11} className={`shrink-0 ${fileIconColor(entry.name)}`} />
               </>
             )}
             <span className="min-w-0 truncate">{entry.name}</span>
@@ -383,6 +404,12 @@ export const Inspector: React.FC<Props> = ({
 
             {filesMode === "tree" ? (
               <div className="space-y-1.5">
+                <input
+                  value={treeFilter}
+                  onChange={(e) => setTreeFilter(e.target.value)}
+                  placeholder="Filter files…"
+                  className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-[11px] text-zinc-200 placeholder:text-zinc-500 focus:border-zinc-500"
+                />
                 <div className="flex items-center justify-between px-1">
                   <span className="truncate font-mono text-[10px] text-zinc-500" title={session.cwd}>
                     {session.cwd}
@@ -605,7 +632,7 @@ export const Inspector: React.FC<Props> = ({
                       value={commitMsg}
                       onChange={(e) => setCommitMsg(e.target.value)}
                       placeholder="Commit message (staged files)…"
-                      className="w-full rounded-md border border-zinc-800 bg-zinc-900 px-2 py-1 text-[11px] text-zinc-200 outline-none focus:border-accent-500"
+                      className="w-full rounded-md border border-zinc-800 bg-zinc-900 px-2 py-1 text-[11px] text-zinc-200 outline-none focus:border-zinc-500"
                     />
                     <button
                       type="button"

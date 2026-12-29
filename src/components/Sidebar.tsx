@@ -83,8 +83,11 @@ interface Props {
   onRenameCommit: (id: string, nextTitle: string) => void;
   onRenameCancel: () => void;
   onCloseSession: (id: string) => void;
+  onArchiveSession?: (id: string) => void;
   onTogglePin?: (id: string) => void;
   onForkSession?: (session: AgentSession) => void;
+  showArchived?: boolean;
+  onToggleShowArchived?: () => void;
   onCollapseSidebar: () => void;
   onSelectWorkspace: (path: string) => void;
   onAddWorkspace: () => void;
@@ -113,8 +116,11 @@ export const Sidebar: React.FC<Props> = ({
   onRenameCommit,
   onRenameCancel,
   onCloseSession,
+  onArchiveSession,
   onTogglePin,
   onForkSession,
+  showArchived = false,
+  onToggleShowArchived,
   onCollapseSidebar,
   onAddWorkspace,
   onRemoveWorkspace,
@@ -480,6 +486,21 @@ export const Sidebar: React.FC<Props> = ({
                     >
                       <span>Expand all</span>
                     </button>
+                    {onToggleShowArchived && (
+                      <>
+                        <div className="my-1 border-t border-zinc-800" />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onToggleShowArchived();
+                            setFilterMenuOpen(false);
+                          }}
+                          className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-zinc-200 hover:bg-zinc-800"
+                        >
+                          <span>{showArchived ? "Hide archived" : "Show archived"}</span>
+                        </button>
+                      </>
+                    )}
                   </div>
                 )}
               </div>
@@ -707,12 +728,16 @@ export const Sidebar: React.FC<Props> = ({
               type="button"
               onClick={() => {
                 setRowMenuState(null);
-                invoke("stop_session", { sessionId: s.id }).catch(() => {});
-                onCloseSession(s.id);
+                if (onArchiveSession) {
+                  onArchiveSession(s.id);
+                } else {
+                  invoke("stop_session", { sessionId: s.id }).catch(() => {});
+                  onCloseSession(s.id);
+                }
               }}
               className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-zinc-200 hover:bg-zinc-800"
             >
-              <Archive size={12} className="text-zinc-400" /> Archive
+              <Archive size={12} className="text-zinc-400" /> {s.archived ? "Unarchive" : "Archive"}
             </button>
             <div className="my-1 border-t border-zinc-800" />
             <button

@@ -123,7 +123,7 @@ export const AskQuestionCard: React.FC<Props> = ({ payload, onAnswer, onDismiss 
             }}
             placeholder="Type your answer…"
             aria-label="Your answer"
-            className="min-w-0 flex-1 rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-1.5 text-[11px] text-zinc-100 outline-none focus:border-accent-500"
+            className="min-w-0 flex-1 rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-1.5 text-[11px] text-zinc-100 outline-none focus:border-zinc-500"
           />
           <button
             type="button"
@@ -216,7 +216,7 @@ export const AskQuestionCard: React.FC<Props> = ({ payload, onAnswer, onDismiss 
                 }}
                 aria-label={`Custom answer for question ${qIdx + 1}`}
                 placeholder="Or type a custom answer… (Ctrl+Enter to submit)"
-                className="w-full rounded-lg border border-zinc-800 bg-zinc-950/70 px-2.5 py-1.5 text-[11px] text-zinc-100 outline-none focus:border-accent-500"
+                className="w-full rounded-lg border border-zinc-800 bg-zinc-950/70 px-2.5 py-1.5 text-[11px] text-zinc-100 outline-none focus:border-zinc-500"
               />
             </div>
           );

@@ -16,6 +16,7 @@ interface TabItem {
 
 interface Props {
   cwd: string;
+  fontFamily?: string;
   pendingCommand?: { id: number; command: string } | null;
   onPendingConsumed?: () => void;
   onOpenFile?: (path: string) => void;
@@ -62,6 +63,7 @@ function getTermTheme() {
 
 export const TerminalPanel: React.FC<Props> = ({
   cwd,
+  fontFamily,
   pendingCommand,
   onPendingConsumed,
   onOpenFile,
@@ -86,7 +88,9 @@ export const TerminalPanel: React.FC<Props> = ({
       host.appendChild(el);
 
       const term = new Terminal({
-        fontFamily: "'Geist Mono', ui-monospace, SFMono-Regular, monospace",
+        fontFamily: fontFamily
+          ? `'${fontFamily}', 'Geist Mono', ui-monospace, SFMono-Regular, monospace`
+          : "'Geist Mono', ui-monospace, SFMono-Regular, monospace",
         fontSize: 12.5,
         lineHeight: 1.4,
         cursorBlink: true,
@@ -269,6 +273,21 @@ export const TerminalPanel: React.FC<Props> = ({
     ro.observe(host);
     return () => ro.disconnect();
   }, [activeTabId]);
+
+  // Sync live font family changes from Settings
+  useEffect(() => {
+    const nextFont = fontFamily
+      ? `'${fontFamily}', 'Geist Mono', ui-monospace, SFMono-Regular, monospace`
+      : "'Geist Mono', ui-monospace, SFMono-Regular, monospace";
+    for (const inst of termsRef.current.values()) {
+      inst.term.options.fontFamily = nextFont;
+      try {
+        inst.fit.fit();
+      } catch {
+        /* ignore */
+      }
+    }
+  }, [fontFamily]);
 
   // Sync xterm theme when data-theme changes
   useEffect(() => {
