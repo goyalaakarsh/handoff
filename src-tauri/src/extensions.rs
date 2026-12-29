@@ -494,6 +494,134 @@ pub fn remove_mcp_server(source: &str, config_path: &str, name: &str) -> Result<
     write_with_backup(path, &pretty)
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct McpPingResult {
+    pub ok: bool,
+    pub latency_ms: u64,
+    pub detail: String,
+}
+
+pub fn toggle_mcp_server(
+    source: &str,
+    config_path: &str,
+    name: &str,
+    enabled: bool,
+) -> Result<(), String> {
+    let path = Path::new(config_path);
+    if !path.exists() {
+        return Err("Config file not found.".into());
+    }
+    let raw = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    if source == "codex" {
+        let target_hdr = format!("[mcp_servers.{name}]");
+        let mut out = Vec::new();
+        let mut in_sec = false;
+        let mut wrote_enabled = false;
+        for line in raw.lines() {
+            let t = line.trim();
+            if t.starts_with('[') && t.ends_with(']') {
+                if in_sec && !wrote_enabled {
+                    out.push(format!("enabled = {enabled}"));
+                    wrote_enabled = true;
+                }
+                in_sec = t == target_hdr;
+                out.push(line.to_string());
+                continue;
+            }
+            if in_sec && t.starts_with("enabled") && t.contains('=') {
+                out.push(format!("enabled = {enabled}"));
+                wrote_enabled = true;
+                continue;
+            }
+            out.push(line.to_string());
+        }
+        if in_sec && !wrote_enabled {
+            out.push(format!("enabled = {enabled}"));
+        }
+        return write_with_backup(path, &out.join("\n"));
+    }
+
+    let root_key = if source == "opencode" {
+        "mcp"
+    } else {
+        "mcpServers"
+    };
+    let mut root: Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+    if let Some(entry) = root
+        .get_mut(root_key)
+        .and_then(Value::as_object_mut)
+        .and_then(|m| m.get_mut(name))
+        .and_then(Value::as_object_mut)
+    {
+        if source == "opencode" {
+            entry.insert("enabled".into(), Value::Bool(enabled));
+        } else {
+            entry.insert("disabled".into(), Value::Bool(!enabled));
+        }
+    }
+    let pretty = serde_json::to_string_pretty(&root).map_err(|e| e.to_string())?;
+    write_with_backup(path, &pretty)
+}
+
+pub fn ping_mcp_server(transport: &str, target: &str) -> McpPingResult {
+    let start = std::time::Instant::now();
+    let t = target.trim();
+    if t.is_empty() {
+        return McpPingResult {
+            ok: false,
+            latency_ms: 0,
+            detail: "Empty target".into(),
+        };
+    }
+    if transport == "remote" {
+        let out = crate::agents::silent_cmd("curl.exe")
+            .args(["-sS", "-I", "--max-time", "4", "-o", "NUL", "-w", "%{http_code}", t])
+            .output();
+        let ms = start.elapsed().as_millis() as u64;
+        return match out {
+            Ok(o) => {
+                let code = String::from_utf8_lossy(&o.stdout).trim().to_string();
+                let ok = !code.is_empty() && code != "000";
+                McpPingResult {
+                    ok,
+                    latency_ms: ms,
+                    detail: if ok {
+                        format!("HTTP {code} ({ms} ms)")
+                    } else {
+                        "Unreachable".into()
+                    },
+                }
+            }
+            Err(e) => McpPingResult {
+                ok: false,
+                latency_ms: ms,
+                detail: e.to_string(),
+            },
+        };
+    }
+    let cmd_bin = t.split_whitespace().next().unwrap_or(t);
+    let exists_fs = Path::new(cmd_bin).exists();
+    let found = if exists_fs {
+        true
+    } else {
+        crate::agents::silent_cmd("where.exe")
+            .arg(cmd_bin)
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false)
+    };
+    let ms = start.elapsed().as_millis() as u64;
+    McpPingResult {
+        ok: found,
+        latency_ms: ms,
+        detail: if found {
+            format!("Found `{cmd_bin}` ({ms} ms)")
+        } else {
+            format!("Missing `{cmd_bin}`")
+        },
+    }
+}
+
 pub fn sync_rules_files(workspace_cwd: &str, source_name: &str) -> Result<Vec<String>, String> {
     let root = Path::new(workspace_cwd);
     let src = root.join(source_name);

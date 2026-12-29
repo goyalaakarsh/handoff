@@ -148,7 +148,7 @@ pub fn run_byok_prompt(
     let body = json!({
         "model": chosen_model,
         "messages": msgs,
-        "stream": false
+        "stream": true
     });
     let payload_path = app_data_dir().join(format!("byok_req_{}.json", uuid::Uuid::new_v4()));
     if let Some(parent) = payload_path.parent() {
@@ -158,9 +158,10 @@ pub fn run_byok_prompt(
 
     let mut cmd = silent_cmd("curl.exe");
     cmd.args([
-        "-sS",
+        "-sSN",
+        "--no-buffer",
         "--max-time",
-        "120",
+        "180",
         "-X",
         "POST",
         &url,
@@ -172,106 +173,154 @@ pub fn run_byok_prompt(
             .arg(format!("Authorization: Bearer {}", provider.api_key.trim()));
     }
     cmd.arg("-d")
-        .arg(format!("@{}", payload_path.to_string_lossy()));
+        .arg(format!("@{}", payload_path.to_string_lossy()))
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
 
-    let out = cmd.output();
+    let mut child = cmd.spawn().map_err(|e| format!("curl.exe spawn failed: {e}"))?;
+    let mut streamed_any = false;
+    let mut raw_fallback = String::new();
+
+    if let Some(out) = child.stdout.take() {
+        use std::io::{BufRead, BufReader};
+        for line_res in BufReader::new(out).lines() {
+            let Ok(line) = line_res else { break };
+            let t = line.trim();
+            if t.is_empty() {
+                continue;
+            }
+            if let Some(data) = t.strip_prefix("data:") {
+                let d = data.trim();
+                if d == "[DONE]" {
+                    break;
+                }
+                if let Ok(val) = serde_json::from_str::<Value>(d) {
+                    if let Some(delta) = val
+                        .get("choices")
+                        .and_then(Value::as_array)
+                        .and_then(|a| a.first())
+                        .and_then(|c| c.get("delta"))
+                        .and_then(|dl| dl.get("content"))
+                        .and_then(Value::as_str)
+                    {
+                        if !delta.is_empty() {
+                            streamed_any = true;
+                            let _ = app.emit(
+                                "handoff-event",
+                                AgentStreamEvent {
+                                    session_id: session_id.into(),
+                                    kind: "text".into(),
+                                    content: delta.to_string(),
+                                    tool_name: None,
+                                    input_tokens: None,
+                                    output_tokens: None,
+                                    cached_tokens: None,
+                                    thinking_tokens: None,
+                                    usage_is_cumulative: None,
+                                    duration_ms: None,
+                                    provider_session_id: None,
+                                },
+                            );
+                        }
+                    }
+                    if let Some(u) = val.get("usage") {
+                        let _ = app.emit(
+                            "handoff-event",
+                            AgentStreamEvent {
+                                session_id: session_id.into(),
+                                kind: "usage".into(),
+                                content: String::new(),
+                                tool_name: None,
+                                input_tokens: u.get("prompt_tokens").and_then(Value::as_u64),
+                                output_tokens: u.get("completion_tokens").and_then(Value::as_u64),
+                                cached_tokens: None,
+                                thinking_tokens: None,
+                                usage_is_cumulative: Some(false),
+                                duration_ms: None,
+                                provider_session_id: None,
+                            },
+                        );
+                    }
+                }
+            } else if raw_fallback.len() < 16_000 {
+                raw_fallback.push_str(t);
+            }
+        }
+    }
+
+    let status = child.wait();
     let _ = std::fs::remove_file(&payload_path);
 
-    let out = out.map_err(|e| format!("curl.exe failed: {e}"))?;
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        return Err(format!("BYOK request failed: {}", stderr.trim()));
-    }
-
-    let val: Value = serde_json::from_str(stdout.trim())
-        .map_err(|e| format!("Invalid JSON response: {e}"))?;
-    if let Some(err_msg) = val
-        .get("error")
-        .and_then(|e| e.get("message").or(Some(e)))
-        .and_then(Value::as_str)
-    {
-        let mut ev = AgentStreamEvent {
-            session_id: session_id.into(),
-            kind: if err_msg.to_lowercase().contains("rate limit")
-                || err_msg.to_lowercase().contains("quota")
+    if !streamed_any && !raw_fallback.trim().is_empty() {
+        if let Ok(val) = serde_json::from_str::<Value>(raw_fallback.trim()) {
+            if let Some(err_msg) = val
+                .get("error")
+                .and_then(|e| e.get("message").or(Some(e)))
+                .and_then(Value::as_str)
             {
-                "quota_error".into()
-            } else {
-                "error".into()
-            },
-            content: err_msg.to_string(),
-            tool_name: None,
-            input_tokens: None,
-            output_tokens: None,
-            cached_tokens: None,
-            thinking_tokens: None,
-            usage_is_cumulative: None,
-            duration_ms: None,
-            provider_session_id: None,
-        };
-        let _ = app.emit("handoff-event", ev.clone());
-        ev.kind = "done".into();
-        ev.content = "Exited with error".into();
-        ev.duration_ms = Some(start.elapsed().as_millis() as u64);
-        let _ = app.emit("handoff-event", ev);
-        return Ok(());
+                let mut ev = AgentStreamEvent {
+                    session_id: session_id.into(),
+                    kind: if err_msg.to_lowercase().contains("rate limit")
+                        || err_msg.to_lowercase().contains("quota")
+                    {
+                        "quota_error".into()
+                    } else {
+                        "error".into()
+                    },
+                    content: err_msg.to_string(),
+                    tool_name: None,
+                    input_tokens: None,
+                    output_tokens: None,
+                    cached_tokens: None,
+                    thinking_tokens: None,
+                    usage_is_cumulative: None,
+                    duration_ms: None,
+                    provider_session_id: None,
+                };
+                let _ = app.emit("handoff-event", ev.clone());
+                ev.kind = "done".into();
+                ev.content = "Exited with error".into();
+                ev.duration_ms = Some(start.elapsed().as_millis() as u64);
+                let _ = app.emit("handoff-event", ev);
+                return Ok(());
+            }
+            if let Some(text) = val
+                .get("choices")
+                .and_then(Value::as_array)
+                .and_then(|a| a.first())
+                .and_then(|c| c.get("message"))
+                .and_then(|m| m.get("content"))
+                .and_then(Value::as_str)
+            {
+                if !text.is_empty() {
+                    let _ = app.emit(
+                        "handoff-event",
+                        AgentStreamEvent {
+                            session_id: session_id.into(),
+                            kind: "text".into(),
+                            content: text.to_string(),
+                            tool_name: None,
+                            input_tokens: None,
+                            output_tokens: None,
+                            cached_tokens: None,
+                            thinking_tokens: None,
+                            usage_is_cumulative: None,
+                            duration_ms: None,
+                            provider_session_id: None,
+                        },
+                    );
+                }
+            }
+        }
     }
 
-    let text = val
-        .get("choices")
-        .and_then(Value::as_array)
-        .and_then(|a| a.first())
-        .and_then(|c| c.get("message"))
-        .and_then(|m| m.get("content"))
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_string();
-
-    if !text.is_empty() {
-        let _ = app.emit(
-            "handoff-event",
-            AgentStreamEvent {
-                session_id: session_id.into(),
-                kind: "text".into(),
-                content: text,
-                tool_name: None,
-                input_tokens: None,
-                output_tokens: None,
-                cached_tokens: None,
-                thinking_tokens: None,
-                usage_is_cumulative: None,
-                duration_ms: None,
-                provider_session_id: None,
-            },
-        );
-    }
-
-    if let Some(u) = val.get("usage") {
-        let _ = app.emit(
-            "handoff-event",
-            AgentStreamEvent {
-                session_id: session_id.into(),
-                kind: "usage".into(),
-                content: String::new(),
-                tool_name: None,
-                input_tokens: u.get("prompt_tokens").and_then(Value::as_u64),
-                output_tokens: u.get("completion_tokens").and_then(Value::as_u64),
-                cached_tokens: None,
-                thinking_tokens: None,
-                usage_is_cumulative: Some(false),
-                duration_ms: None,
-                provider_session_id: None,
-            },
-        );
-    }
-
+    let ok = status.map(|s| s.success()).unwrap_or(false) || streamed_any;
     let _ = app.emit(
         "handoff-event",
         AgentStreamEvent {
             session_id: session_id.into(),
             kind: "done".into(),
-            content: "Completed".into(),
+            content: if ok { "Completed" } else { "Exited with error" }.into(),
             tool_name: None,
             input_tokens: None,
             output_tokens: None,

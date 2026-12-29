@@ -49,6 +49,8 @@ export const ExtensionsView: React.FC<Props> = ({
   const [mcpTransport, setMcpTransport] = useState<"stdio" | "remote">("stdio");
   const [mcpTarget, setMcpTarget] = useState("");
   const [mcpArgs, setMcpArgs] = useState("");
+  const [pingMap, setPingMap] = useState<Record<string, { ok: boolean; detail: string }>>({});
+  const [pingingId, setPingingId] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
     setLoading(true);
@@ -302,6 +304,17 @@ export const ExtensionsView: React.FC<Props> = ({
                           disabled
                         </span>
                       )}
+                      {pingMap[m.id] && (
+                        <span
+                          className={`rounded px-1.5 py-0.5 font-mono text-[9.5px] ${
+                            pingMap[m.id].ok
+                              ? "bg-emerald-500/15 text-emerald-300"
+                              : "bg-rose-500/15 text-rose-300"
+                          }`}
+                        >
+                          {pingMap[m.id].detail}
+                        </span>
+                      )}
                     </div>
                     <div className="truncate font-mono text-[10.5px] text-zinc-400">
                       {m.target} {m.args.join(" ")}
@@ -310,12 +323,67 @@ export const ExtensionsView: React.FC<Props> = ({
                       {m.config_path}
                     </div>
                   </div>
-                  <div className="flex shrink-0 items-center gap-1.5">
+                  <div className="flex shrink-0 items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={pingingId === m.id}
+                      onClick={async () => {
+                        setPingingId(m.id);
+                        try {
+                          const res = await invoke<{ ok: boolean; detail: string }>(
+                            "ping_mcp_server",
+                            { transport: m.transport, target: m.target }
+                          );
+                          setPingMap((p) => ({ ...p, [m.id]: res }));
+                        } catch (e) {
+                          setPingMap((p) => ({
+                            ...p,
+                            [m.id]: { ok: false, detail: String(e) },
+                          }));
+                        } finally {
+                          setPingingId(null);
+                        }
+                      }}
+                      className="rounded-md border border-zinc-700 bg-zinc-950 px-2.5 py-1 text-[10.5px] text-zinc-300 hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-50"
+                    >
+                      {pingingId === m.id ? "Pinging…" : "Ping"}
+                    </button>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={m.enabled}
+                      title={m.enabled ? "Disable MCP server" : "Enable MCP server"}
+                      onClick={async () => {
+                        try {
+                          await invoke("toggle_mcp_server", {
+                            source: m.source,
+                            configPath: m.config_path,
+                            name: m.name,
+                            enabled: !m.enabled,
+                          });
+                          notify(`${!m.enabled ? "Enabled" : "Disabled"} MCP "${m.name}" (.bak saved)`);
+                          refresh();
+                        } catch (e) {
+                          notify(String(e));
+                        }
+                      }}
+                      className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition ${
+                        m.enabled
+                          ? "border-accent-500 bg-accent-600"
+                          : "border-zinc-700 bg-zinc-900"
+                      }`}
+                    >
+                      <span
+                        className={`inline-block h-3.5 w-3.5 rounded-full bg-white shadow transition-transform ${
+                          m.enabled ? "translate-x-[18px]" : "translate-x-[2px]"
+                        }`}
+                      />
+                    </button>
                     <button
                       onClick={() => onOpenFile(m.config_path)}
                       className="rounded-md border border-zinc-700 bg-zinc-950 px-2.5 py-1 text-[10.5px] text-zinc-300 hover:bg-zinc-800 hover:text-zinc-100"
                     >
-                      Edit JSON
+                      Edit
                     </button>
                     {(m.source === "claude" || m.source === "opencode" || m.source === "codex" || m.source === "workspace") && (
                       <button

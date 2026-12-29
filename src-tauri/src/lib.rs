@@ -10,7 +10,7 @@ use agents::{
     PromptRequest, QuotaItem, RunningProcesses, WorktreeEntry,
 };
 use byok::{ByokMessage, ByokProvider};
-use extensions::ExtensionsSnapshot;
+use extensions::{ExtensionsSnapshot, McpPingResult};
 use serde_json::Value;
 use std::sync::atomic::Ordering;
 use store::SearchHit;
@@ -243,6 +243,31 @@ async fn remove_mcp_server(
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn toggle_mcp_server(
+    source: String,
+    config_path: String,
+    name: String,
+    enabled: bool,
+) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        extensions::toggle_mcp_server(&source, &config_path, &name, enabled)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn ping_mcp_server(transport: String, target: String) -> McpPingResult {
+    tauri::async_runtime::spawn_blocking(move || extensions::ping_mcp_server(&transport, &target))
+        .await
+        .unwrap_or(McpPingResult {
+            ok: false,
+            latency_ms: 0,
+            detail: "Ping task failed".into(),
+        })
 }
 
 #[tauri::command]
@@ -594,6 +619,8 @@ pub fn run() {
             scan_extensions,
             upsert_mcp_server,
             remove_mcp_server,
+            toggle_mcp_server,
+            ping_mcp_server,
             sync_rules_files,
             load_byok_providers,
             save_byok_providers,

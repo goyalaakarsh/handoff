@@ -357,6 +357,14 @@ export default function App() {
     request_id: string;
     description: string;
   } | null>(null);
+  const [pendingQuestion, setPendingQuestion] = useState<{
+    session_id: string;
+    question: string;
+    options: string[];
+  } | null>(null);
+  const [questionReply, setQuestionReply] = useState("");
+  const [paneCount, setPaneCount] = useState<1 | 2 | 3 | 4>(1);
+  const [extraDrafts, setExtraDrafts] = useState<Record<string, string>>({});
   const [hiddenModels, setHiddenModels] = useState<string[]>(() => {
     try {
       const r = localStorage.getItem("ho_hidden_models_v1");
@@ -1034,6 +1042,7 @@ export default function App() {
 
   useEffect(() => {
     let unlistenPerm: (() => void) | null = null;
+    let unlistenQ: (() => void) | null = null;
     listen<{ session_id: string; request_id: string; description: string }>(
       "handoff-permission",
       (ev) => {
@@ -1042,8 +1051,22 @@ export default function App() {
     ).then((fn) => {
       unlistenPerm = fn;
     });
+    listen<{ session_id: string; question: string; options?: string[] }>(
+      "handoff-question",
+      (ev) => {
+        setPendingQuestion({
+          session_id: ev.payload.session_id,
+          question: ev.payload.question,
+          options: Array.isArray(ev.payload.options) ? ev.payload.options : [],
+        });
+        setQuestionReply("");
+      }
+    ).then((fn) => {
+      unlistenQ = fn;
+    });
     return () => {
       if (unlistenPerm) unlistenPerm();
+      if (unlistenQ) unlistenQ();
     };
   }, []);
 
@@ -1567,7 +1590,10 @@ export default function App() {
             </div>
           )}
           <button
-            onClick={() => setSplitMode((v) => !v)}
+            onClick={() => {
+              setSplitMode((v) => !v);
+              setPaneCount((c) => (c === 1 ? 2 : 1));
+            }}
             className={`rounded-md p-1.5 transition ${
               splitMode
                 ? "bg-zinc-800 text-accent-400"
@@ -1577,6 +1603,25 @@ export default function App() {
           >
             <Columns2 size={14} />
           </button>
+          {splitMode && (
+            <div className="hidden items-center rounded-md bg-zinc-900 p-0.5 text-[10px] lg:flex">
+              {([2, 3, 4] as const).map((cnt) => (
+                <button
+                  key={cnt}
+                  type="button"
+                  onClick={() => setPaneCount(cnt)}
+                  className={`rounded px-1.5 py-0.5 font-mono transition ${
+                    paneCount === cnt
+                      ? "bg-zinc-700 text-zinc-100"
+                      : "text-zinc-500 hover:text-zinc-200"
+                  }`}
+                  title={`Show ${cnt} parallel panes`}
+                >
+                  {cnt}P
+                </button>
+              ))}
+            </div>
+          )}
           <button
             onClick={() => setInspectorOpen((v) => !v)}
             className={`rounded-md p-1.5 transition ${
@@ -2279,6 +2324,68 @@ export default function App() {
                 })()}
 
                 <div className="relative rounded-2xl border border-zinc-800 bg-zinc-900/90 px-3.5 py-2.5 shadow-2xl focus-within:border-zinc-600">
+                  {pendingQuestion && pendingQuestion.session_id === activeSession.id && (
+                    <div className="mb-2 space-y-2 rounded-xl border border-accent-500/40 bg-zinc-950/90 p-3 text-[11.5px]">
+                      <div className="font-medium text-zinc-100">{pendingQuestion.question}</div>
+                      {pendingQuestion.options.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5">
+                          {pendingQuestion.options.map((opt) => (
+                            <button
+                              key={opt}
+                              type="button"
+                              onClick={() => {
+                                const q = pendingQuestion;
+                                setPendingQuestion(null);
+                                dispatchPrompt(q.session_id, opt, []);
+                              }}
+                              className="rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1 text-[11px] text-zinc-200 transition hover:border-accent-500 hover:bg-accent-500/15"
+                            >
+                              {opt}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          value={questionReply}
+                          onChange={(e) => setQuestionReply(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter" && questionReply.trim()) {
+                              const q = pendingQuestion;
+                              const ans = questionReply.trim();
+                              setPendingQuestion(null);
+                              setQuestionReply("");
+                              dispatchPrompt(q.session_id, ans, []);
+                            }
+                          }}
+                          placeholder="Type your answer…"
+                          className="min-w-0 flex-1 rounded-md border border-zinc-800 bg-zinc-900 px-2.5 py-1 text-[11px] text-zinc-100 outline-none focus:border-accent-500"
+                        />
+                        <button
+                          type="button"
+                          disabled={!questionReply.trim()}
+                          onClick={() => {
+                            const q = pendingQuestion;
+                            const ans = questionReply.trim();
+                            setPendingQuestion(null);
+                            setQuestionReply("");
+                            dispatchPrompt(q.session_id, ans, []);
+                          }}
+                          className="rounded-md bg-accent-600 px-2.5 py-1 text-[10.5px] font-semibold text-white hover:bg-accent-500 disabled:opacity-40"
+                        >
+                          Reply
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setPendingQuestion(null)}
+                          className="rounded-md px-2 py-1 text-[10.5px] text-zinc-500 hover:text-zinc-200"
+                        >
+                          Dismiss
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
                   {pendingPerm && pendingPerm.session_id === activeSession.id && (
                     <div className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200">
                       <span className="min-w-0 truncate">
@@ -2814,6 +2921,102 @@ export default function App() {
             )}
           </section>
         )}
+
+        {/* Extra Parallel Panes (3P / 4P) */}
+        {splitMode &&
+          paneCount > 2 &&
+          sessions
+            .filter((s) => s.id !== activeId && s.id !== secondarySession?.id)
+            .slice(0, paneCount - 2)
+            .map((ps) => {
+              const pDraft = extraDrafts[ps.id] ?? "";
+              return (
+                <section
+                  key={ps.id}
+                  className="hidden min-h-0 min-w-0 flex-1 flex-col border-l border-zinc-800/70 bg-zinc-950 xl:flex"
+                >
+                  <div className="flex h-[42px] shrink-0 items-center justify-between gap-2 border-b border-zinc-800/70 bg-zinc-900/30 px-3">
+                    <div className="flex min-w-0 items-center gap-2">
+                      <span
+                        className={`h-2 w-2 shrink-0 rounded-full ${
+                          ps.status === "running"
+                            ? "animate-pulse bg-accent-400"
+                            : getProviderMeta(ps.provider).dot
+                        }`}
+                      />
+                      <span className="truncate text-[11.5px] font-medium text-zinc-200">
+                        {ps.title}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setActiveId(ps.id)}
+                      className="rounded-md px-1.5 py-0.5 text-[10px] text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
+                    >
+                      Focus
+                    </button>
+                  </div>
+                  <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4 space-y-4">
+                    {ps.messages.map((m) =>
+                      m.role === "user" ? (
+                        <div key={m.id} className="flex justify-end">
+                          <div className="max-w-[85%] rounded-2xl bg-zinc-900 px-3 py-1.5 text-[12px] text-zinc-100 ring-1 ring-zinc-800/80">
+                            {m.text}
+                          </div>
+                        </div>
+                      ) : (
+                        <div key={m.id} className="text-[12px] text-zinc-200">
+                          {m.text ? (
+                            <MarkdownView text={m.text} />
+                          ) : ps.status === "running" ? (
+                            <Loader2 size={12} className="animate-spin text-accent-400" />
+                          ) : null}
+                        </div>
+                      )
+                    )}
+                  </div>
+                  <div className="shrink-0 border-t border-zinc-800/70 px-3 py-2">
+                    <div className="flex items-center gap-1.5 rounded-xl border border-zinc-800 bg-zinc-900/90 px-2.5 py-1.5">
+                      <input
+                        value={pDraft}
+                        onChange={(e) =>
+                          setExtraDrafts((prev) => ({ ...prev, [ps.id]: e.target.value }))
+                        }
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" && !e.shiftKey && pDraft.trim()) {
+                            e.preventDefault();
+                            setExtraDrafts((prev) => ({ ...prev, [ps.id]: "" }));
+                            dispatchPrompt(ps.id, pDraft.trim(), []);
+                          }
+                        }}
+                        placeholder={`Message ${getProviderMeta(ps.provider).label}…`}
+                        className="min-w-0 flex-1 bg-transparent text-[11.5px] text-zinc-100 outline-none placeholder:text-zinc-500"
+                      />
+                      {ps.status === "running" && (
+                        <button
+                          type="button"
+                          onClick={() => invoke("stop_session", { sessionId: ps.id }).catch(() => {})}
+                          className="flex h-5 w-5 items-center justify-center rounded-full bg-rose-500/20 text-rose-300"
+                        >
+                          <Square size={8} fill="currentColor" />
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        disabled={!pDraft.trim()}
+                        onClick={() => {
+                          setExtraDrafts((prev) => ({ ...prev, [ps.id]: "" }));
+                          dispatchPrompt(ps.id, pDraft.trim(), []);
+                        }}
+                        className="flex h-5 w-5 items-center justify-center rounded-full bg-zinc-100 text-zinc-950 disabled:bg-zinc-800 disabled:text-zinc-500"
+                      >
+                        <ArrowUp size={11} strokeWidth={2.5} />
+                      </button>
+                    </div>
+                  </div>
+                </section>
+              );
+            })}
 
         {/* Right Collapsible Inspector with live colored DiffView */}
         {inspectorOpen && activeSession && (
