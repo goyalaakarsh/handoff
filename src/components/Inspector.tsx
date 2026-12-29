@@ -7,11 +7,14 @@ import {
   ChevronRight,
   Coins,
   Copy,
+  ExternalLink,
   FileCode2,
+  FileText,
   Folder,
   FolderGit2,
   FolderOpen,
   GitBranch,
+  Globe,
   Loader2,
   Minus,
   Plus,
@@ -24,10 +27,18 @@ import {
 } from "lucide-react";
 import { estimateCostUsd, formatUsd } from "../cost";
 import { DiffView } from "./DiffView";
+import { MarkdownView } from "./MarkdownView";
 import { ToolCard } from "./ToolCard";
-import type { AgentSession, FileEntry } from "../types";
+import type { AgentSession, FileEntry, ToolCallItem } from "../types";
 
-export type InspectorTab = "files" | "thoughts" | "tools" | "tokens" | "logs";
+export type InspectorTab =
+  | "files"
+  | "thoughts"
+  | "tools"
+  | "artifacts"
+  | "preview"
+  | "tokens"
+  | "logs";
 
 interface WorktreeEntry {
   path: string;
@@ -43,12 +54,13 @@ interface Props {
   toolEditedFiles?: string[];
   diffStat: string;
   allThoughts: string[];
-  allTools: { name: string; input: string }[];
+  allTools: ToolCallItem[];
   totalTokens: number;
   wrapDiffs?: boolean;
   onIsolateWorktree: () => void;
   onOpenFile: (path: string) => void;
   onRefreshGit: () => void;
+  onRunInTerminal?: (command: string) => void;
   notify: (msg: string) => void;
 }
 
@@ -74,9 +86,12 @@ export const Inspector: React.FC<Props> = ({
   onIsolateWorktree,
   onOpenFile,
   onRefreshGit,
+  onRunInTerminal,
   notify,
 }) => {
   const [filesMode, setFilesMode] = useState<"changes" | "tree">("changes");
+  const [previewUrl, setPreviewUrl] = useState("http://localhost:5173");
+  const [previewFrameKey, setPreviewFrameKey] = useState(0);
   const [selectedFile, setSelectedFile] = useState<string | null>(null);
   const [fileDiff, setFileDiff] = useState("");
   const [loadingDiff, setLoadingDiff] = useState(false);
@@ -305,12 +320,14 @@ export const Inspector: React.FC<Props> = ({
       )}
       {!previewPath && (
       <>
-      <div className="flex shrink-0 border-b border-zinc-800/80 px-1 text-[10px]">
+      <div className="flex shrink-0 overflow-x-auto border-b border-zinc-800/80 px-1 text-[10px]">
         {(
           [
             ["files", "Files", FolderGit2],
-            ["thoughts", "Think", Brain],
             ["tools", "Tools", Wrench],
+            ["artifacts", "Plans", FileText],
+            ["preview", "Web", Globe],
+            ["thoughts", "Think", Brain],
             ["tokens", "Usage", Coins],
             ["logs", "Logs", Terminal],
           ] as const
@@ -657,10 +674,119 @@ export const Inspector: React.FC<Props> = ({
           ) : (
             <div className="space-y-1.5">
               {allTools.map((t, i) => (
-                <ToolCard key={i} name={t.name} input={t.input} />
+                <ToolCard
+                  key={t.id ?? i}
+                  name={t.name}
+                  input={t.input}
+                  output={t.output}
+                  status={t.status}
+                  exitCode={t.exitCode}
+                  durationMs={t.durationMs}
+                  diff={t.diff}
+                  isSubagent={t.isSubagent}
+                  subagentRole={t.subagentRole}
+                  onRunInTerminal={onRunInTerminal}
+                />
               ))}
             </div>
           ))}
+
+        {inspectorTab === "artifacts" && (() => {
+          const artifacts = session.messages
+            .filter(
+              (m) =>
+                m.role === "assistant" &&
+                m.text &&
+                (m.text.includes("# ") || m.text.includes("## ") || m.text.length > 500)
+            )
+            .map((m, idx) => {
+              const heading =
+                m.text
+                  .split("\n")
+                  .find((l) => l.trim().startsWith("#"))
+                  ?.replace(/^#+\s*/, "")
+                  .trim() || `Artifact #${idx + 1}`;
+              return { id: m.id, title: heading, text: m.text, ts: m.ts };
+            });
+          return artifacts.length === 0 ? (
+            <div className="text-zinc-500">
+              No plans, walkthroughs, or markdown artifacts captured in this session yet.
+            </div>
+          ) : (
+            <div className="space-y-2.5">
+              {artifacts.map((art) => (
+                <div
+                  key={art.id}
+                  className="overflow-hidden rounded-xl border border-zinc-800/80 bg-zinc-950/80"
+                >
+                  <div className="flex items-center justify-between gap-2 border-b border-zinc-800/70 bg-zinc-900/50 px-3 py-1.5">
+                    <span className="min-w-0 truncate text-[11px] font-semibold text-zinc-100">
+                      {art.title}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        navigator.clipboard.writeText(art.text);
+                        notify("Copied artifact markdown");
+                      }}
+                      className="inline-flex shrink-0 items-center gap-1 rounded bg-zinc-800 px-1.5 py-0.5 text-[10px] text-zinc-300 hover:bg-zinc-700"
+                    >
+                      <Copy size={9} /> Copy
+                    </button>
+                  </div>
+                  <div className="max-h-72 overflow-y-auto p-3 text-[11px]">
+                    <MarkdownView text={art.text} />
+                  </div>
+                </div>
+              ))}
+            </div>
+          );
+        })()}
+
+        {inspectorTab === "preview" && (
+          <div className="flex h-full min-h-[420px] flex-col gap-2">
+            <div className="flex items-center gap-1.5">
+              <input
+                value={previewUrl}
+                onChange={(e) => setPreviewUrl(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") setPreviewFrameKey((k) => k + 1);
+                }}
+                placeholder="http://localhost:5173"
+                className="min-w-0 flex-1 rounded-md border border-zinc-800 bg-zinc-950 px-2 py-1 font-mono text-[10.5px] text-zinc-200 outline-none focus:border-accent-500"
+              />
+              <button
+                type="button"
+                onClick={() => setPreviewFrameKey((k) => k + 1)}
+                className="rounded-md border border-zinc-800 bg-zinc-900 p-1 text-zinc-400 hover:text-zinc-100"
+                title="Reload preview"
+              >
+                <RefreshCw size={11} />
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  invoke("open_target", { target: previewUrl, kind: "browser" }).catch((e) =>
+                    notify(String(e))
+                  )
+                }
+                className="rounded-md border border-zinc-800 bg-zinc-900 p-1 text-zinc-400 hover:text-zinc-100"
+                title="Open in default browser"
+              >
+                <ExternalLink size={11} />
+              </button>
+            </div>
+            <iframe
+              key={previewFrameKey}
+              src={previewUrl}
+              title="Localhost preview"
+              className="min-h-[360px] w-full flex-1 rounded-lg border border-zinc-800 bg-white"
+            />
+            <div className="text-[10px] text-zinc-500">
+              Sites that send X-Frame-Options can be opened via the browser button above.
+            </div>
+          </div>
+        )}
 
         {inspectorTab === "tokens" && (
           <div className="space-y-1.5">

@@ -55,6 +55,22 @@ interface ByokProvider {
   enabled: boolean;
 }
 
+interface DiagnosticCheck {
+  name: string;
+  ok: boolean;
+  detail: string;
+  remediation?: string | null;
+}
+
+interface ProviderDiagnosticReport {
+  provider: string;
+  installed: boolean;
+  resolved_path?: string | null;
+  version?: string | null;
+  healthy: boolean;
+  checks: DiagnosticCheck[];
+}
+
 export const AccountsView: React.FC<Props> = ({
   agents,
   cfg,
@@ -77,6 +93,23 @@ export const AccountsView: React.FC<Props> = ({
   const [byokModel, setByokModel] = useState("qwen2.5-coder:7b");
   const [byokKey, setByokKey] = useState("");
   const [autoWatching, setAutoWatching] = useState<string | null>(null);
+  const [diagReports, setDiagReports] = useState<ProviderDiagnosticReport[] | null>(null);
+  const [diagRunning, setDiagRunning] = useState(false);
+
+  const runDiagnostics = useCallback(async () => {
+    setDiagRunning(true);
+    try {
+      const list = await invoke<ProviderDiagnosticReport[]>("diagnose_all_providers");
+      setDiagReports(list);
+      const healthyCount = list.filter((r) => r.healthy).length;
+      const installedCount = list.filter((r) => r.installed).length;
+      notify(`Diagnostics complete: ${healthyCount}/${installedCount} installed CLIs healthy`);
+    } catch (e) {
+      notify(`Diagnostics failed: ${String(e)}`);
+    } finally {
+      setDiagRunning(false);
+    }
+  }, [notify]);
 
   // Auto-poll after 1-click Install / Sign-in so user never has to manually click Re-detect
   useEffect(() => {
@@ -179,6 +212,14 @@ export const AccountsView: React.FC<Props> = ({
           </div>
           <div className="flex items-center gap-2">
             <button
+              onClick={runDiagnostics}
+              disabled={diagRunning}
+              className="flex items-center gap-1.5 rounded-lg border border-accent-500/40 bg-accent-500/10 px-3 py-1.5 text-[11.5px] font-medium text-accent-300 hover:bg-accent-500/20 disabled:opacity-50"
+            >
+              {diagRunning ? <Loader2 size={12} className="animate-spin" /> : <ShieldCheck size={12} />}
+              Run Diagnostics
+            </button>
+            <button
               onClick={() => {
                 checkAll();
                 notify("Checking account auth status…");
@@ -195,6 +236,68 @@ export const AccountsView: React.FC<Props> = ({
             </button>
           </div>
         </div>
+
+        {diagReports && (
+          <div className="rounded-xl border border-zinc-800 bg-zinc-900/40 p-4">
+            <div className="mb-2.5 flex items-center justify-between">
+              <span className="text-[12px] font-semibold text-zinc-100">
+                Provider Diagnostics Report
+              </span>
+              <button
+                type="button"
+                onClick={() => setDiagReports(null)}
+                className="text-[10.5px] text-zinc-500 hover:text-zinc-200"
+              >
+                Dismiss
+              </button>
+            </div>
+            <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
+              {diagReports
+                .filter((r) => r.installed)
+                .map((r) => (
+                  <div
+                    key={r.provider}
+                    className={`rounded-lg border p-2.5 text-[11px] ${
+                      r.healthy
+                        ? "border-emerald-500/30 bg-emerald-500/5"
+                        : "border-amber-500/30 bg-amber-500/5"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="font-mono font-semibold text-zinc-100">{r.provider}</span>
+                      <span
+                        className={`rounded px-1.5 py-0.5 font-mono text-[9.5px] ${
+                          r.healthy
+                            ? "bg-emerald-500/15 text-emerald-300"
+                            : "bg-amber-500/15 text-amber-300"
+                        }`}
+                      >
+                        {r.healthy ? "Healthy" : "Needs attention"}
+                      </span>
+                    </div>
+                    <div className="mt-1.5 space-y-1">
+                      {r.checks.map((c) => (
+                        <div key={c.name} className="flex items-start gap-1.5 text-[10.5px]">
+                          {c.ok ? (
+                            <CheckCircle2 size={11} className="mt-0.5 shrink-0 text-emerald-400" />
+                          ) : (
+                            <XCircle size={11} className="mt-0.5 shrink-0 text-rose-400" />
+                          )}
+                          <div className="min-w-0">
+                            <span className="font-medium text-zinc-200">{c.name}:</span>{" "}
+                            <span className="text-zinc-400">{c.detail}</span>
+                            {c.remediation && (
+                              <div className="text-[10px] text-amber-200/80">{c.remediation}</div>
+                            )}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+            </div>
+          </div>
+        )}
 
         {/* Detected Agent CLIs */}
         <div className="grid grid-cols-1 gap-3 md:grid-cols-2">

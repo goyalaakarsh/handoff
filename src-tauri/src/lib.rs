@@ -1,20 +1,27 @@
 mod acp;
+mod acp_pool;
 mod agents;
 mod byok;
+mod capabilities;
+mod diagnostics;
 mod extensions;
+mod pty;
 mod store;
 mod window_state;
 
+use acp_pool::{is_acp_provider, AcpPool, AcpRunOutcome};
 use agents::{
-    AccountAuthStatus, AcpPermissionBus, AgentStatus, DiffNumStat, FileEntry, HandoffConfig,
-    PromptRequest, QuotaItem, RunningProcesses, WorktreeEntry,
+    AccountAuthStatus, AcpPermissionBus, AgentStatus, AgentStreamEvent, DiffNumStat, FileEntry,
+    HandoffConfig, PromptRequest, QuotaItem, RunningProcesses, WorktreeEntry,
 };
 use byok::{ByokMessage, ByokProvider};
+use diagnostics::ProviderDiagnosticReport;
 use extensions::{ExtensionsSnapshot, McpPingResult};
+use pty::PtyManager;
 use serde_json::Value;
 use std::sync::atomic::Ordering;
 use store::SearchHit;
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 #[tauri::command]
 fn show_main_window(app: AppHandle) {
@@ -63,6 +70,28 @@ async fn check_account_auth(
         method: "error".into(),
         detail: e.to_string(),
     })
+}
+
+#[derive(Default)]
+pub struct AskQuestionBus {
+    pub waiters: std::sync::Arc<
+        tokio::sync::Mutex<std::collections::HashMap<String, tokio::sync::oneshot::Sender<String>>>,
+    >,
+}
+
+#[tauri::command]
+async fn respond_question(
+    bus: State<'_, AskQuestionBus>,
+    request_id: String,
+    answer: String,
+) -> Result<bool, String> {
+    let tx = bus.waiters.lock().await.remove(&request_id);
+    if let Some(sender) = tx {
+        let _ = sender.send(answer);
+        Ok(true)
+    } else {
+        Ok(false)
+    }
 }
 
 #[tauri::command]
@@ -121,20 +150,147 @@ async fn git_merge_branch(repo_path: String, branch_name: String) -> Result<Stri
 async fn send_prompt(
     app: AppHandle,
     procs: State<'_, RunningProcesses>,
+    acp_pool: State<'_, AcpPool>,
+    bus: State<'_, AcpPermissionBus>,
+    q_bus: State<'_, AskQuestionBus>,
     req: PromptRequest,
 ) -> Result<(), String> {
     let cfg = tauri::async_runtime::spawn_blocking(agents::load_config)
         .await
         .unwrap_or_default();
+
+    // Phase 1: Prefer warm persistent bidirectional ACP for ACP-capable providers
+    if is_acp_provider(&req.provider) {
+        let ov = cfg.binary_overrides.get(&req.provider).map(String::as_str);
+        let bin = agents::provider_bin_name(&req.provider);
+        if let Some(exe) = agents::find_command_path(bin, ov) {
+            match acp_pool
+                .run_prompt(
+                    app.clone(),
+                    bus.waiters.clone(),
+                    q_bus.waiters.clone(),
+                    &req,
+                    &cfg,
+                    &exe,
+                )
+                .await?
+            {
+                AcpRunOutcome::RanViaAcp => return Ok(()),
+                AcpRunOutcome::InitFailed(reason) => {
+                    let mut ev = AgentStreamEvent::simple(&req.session_id, "mode", "One-Shot");
+                    ev.runtime_mode = Some("oneshot".into());
+                    ev.runtime_note = Some(format!("ACP fallback: {reason}"));
+                    let _ = app.emit("handoff-event", ev);
+                }
+            }
+        }
+    } else {
+        let mut ev = AgentStreamEvent::simple(&req.session_id, "mode", "One-Shot");
+        ev.runtime_mode = Some("oneshot".into());
+        let _ = app.emit("handoff-event", ev);
+    }
+
     let children = procs.children.clone();
     agents::run_agent_prompt(app, children, req, cfg).await
 }
 
 #[tauri::command]
+async fn diagnose_provider(provider: String) -> ProviderDiagnosticReport {
+    tauri::async_runtime::spawn_blocking(move || {
+        let cfg = agents::load_config();
+        diagnostics::diagnose_provider(&provider, &cfg)
+    })
+    .await
+    .unwrap_or_else(|e| ProviderDiagnosticReport {
+        provider: String::new(),
+        installed: false,
+        resolved_path: None,
+        version: None,
+        healthy: false,
+        checks: vec![diagnostics::DiagnosticCheck {
+            name: "Task".into(),
+            ok: false,
+            detail: e.to_string(),
+            remediation: None,
+        }],
+    })
+}
+
+#[tauri::command]
+async fn diagnose_all_providers() -> Vec<ProviderDiagnosticReport> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let cfg = agents::load_config();
+        diagnostics::diagnose_all_providers(&cfg)
+    })
+    .await
+    .unwrap_or_default()
+}
+
+#[tauri::command]
+async fn pty_spawn(
+    app: AppHandle,
+    pty: State<'_, PtyManager>,
+    cwd: String,
+    cols: u16,
+    rows: u16,
+    initial_cmd: Option<String>,
+) -> Result<String, String> {
+    let mgr = pty.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        mgr.spawn(app, &cwd, cols, rows, initial_cmd.as_deref())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn pty_write(
+    pty: State<'_, PtyManager>,
+    tab_id: String,
+    data: String,
+) -> Result<(), String> {
+    let mgr = pty.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || mgr.write(&tab_id, &data))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn pty_resize(
+    pty: State<'_, PtyManager>,
+    tab_id: String,
+    cols: u16,
+    rows: u16,
+) -> Result<(), String> {
+    let mgr = pty.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || mgr.resize(&tab_id, cols, rows))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn pty_kill(pty: State<'_, PtyManager>, tab_id: String) -> Result<bool, String> {
+    let mgr = pty.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || mgr.kill(&tab_id))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn restart_acp_session(
+    acp_pool: State<'_, AcpPool>,
+    session_id: String,
+) -> Result<bool, String> {
+    Ok(acp_pool.restart(&session_id).await)
+}
+
+#[tauri::command]
 async fn stop_session(
     procs: State<'_, RunningProcesses>,
+    acp_pool: State<'_, AcpPool>,
     session_id: String,
 ) -> Result<(), String> {
+    let acp_cancelled = acp_pool.cancel(&session_id).await;
     let entry = {
         let mut map = procs.children.lock().await;
         map.remove(&session_id)
@@ -145,6 +301,9 @@ async fn stop_session(
             let _ = tauri::async_runtime::spawn_blocking(move || agents::kill_process_tree(pid)).await;
         }
         let _ = rs.child.kill().await;
+    } else if !acp_cancelled {
+        // Ensure no stale ACP worker lingers
+        let _ = acp_pool.restart(&session_id).await;
     }
     Ok(())
 }
@@ -582,11 +741,15 @@ async fn pick_files() -> Vec<String> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .manage(RunningProcesses::default())
+        .manage(AcpPool::default())
         .manage(AcpPermissionBus::default())
+        .manage(AskQuestionBus::default())
+        .manage(PtyManager::default())
         .setup(|app| {
             window_state::restore_and_track(app.handle());
+            app.state::<AcpPool>().start_idle_reaper();
             // Safety fallback: never leave main window hidden if JS throws before show_main_window
             let handle = app.handle().clone();
             std::thread::spawn(move || {
@@ -607,8 +770,16 @@ pub fn run() {
             check_account_auth,
             send_prompt,
             send_acp_prompt,
+            restart_acp_session,
             git_merge_branch,
             respond_permission,
+            respond_question,
+            diagnose_provider,
+            diagnose_all_providers,
+            pty_spawn,
+            pty_write,
+            pty_resize,
+            pty_kill,
             stop_session,
             db_list_sessions,
             db_save_session,
@@ -653,6 +824,21 @@ pub fn run() {
             pick_folder,
             pick_files,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Handoff");
+        .build(tauri::generate_context!())
+        .expect("error while building Handoff");
+
+    app.run(|app_handle, event| {
+        if let tauri::RunEvent::Exit = event {
+            app_handle.state::<AcpPool>().shutdown_all_blocking();
+            app_handle.state::<PtyManager>().shutdown_all();
+            if let Ok(mut map) = app_handle.state::<RunningProcesses>().children.try_lock() {
+                for (_, rs) in map.drain() {
+                    rs.cancelled.store(true, Ordering::SeqCst);
+                    if let Some(pid) = rs.pid {
+                        agents::kill_process_tree(pid);
+                    }
+                }
+            }
+        }
+    });
 }

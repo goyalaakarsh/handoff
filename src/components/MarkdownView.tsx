@@ -28,27 +28,31 @@ function renderInline(line: string, keyPrefix: string): React.ReactNode[] {
         </code>
       );
     } else if (tok.startsWith("***") && tok.endsWith("***")) {
+      const inner = tok.slice(3, -3);
       nodes.push(
         <strong key={`${keyPrefix}-bi-${idx++}`} className="font-semibold italic text-zinc-100">
-          {tok.slice(3, -3)}
+          {renderInline(inner, `${keyPrefix}-bi-${idx}`)}
         </strong>
       );
     } else if (tok.startsWith("**") && tok.endsWith("**")) {
+      const inner = tok.slice(2, -2);
       nodes.push(
         <strong key={`${keyPrefix}-b-${idx++}`} className="font-semibold text-zinc-100">
-          {tok.slice(2, -2)}
+          {renderInline(inner, `${keyPrefix}-b-${idx}`)}
         </strong>
       );
     } else if (tok.startsWith("*") && tok.endsWith("*")) {
+      const inner = tok.slice(1, -1);
       nodes.push(
         <em key={`${keyPrefix}-i-${idx++}`} className="italic text-zinc-200">
-          {tok.slice(1, -1)}
+          {renderInline(inner, `${keyPrefix}-i-${idx}`)}
         </em>
       );
     } else if (tok.startsWith("~~") && tok.endsWith("~~")) {
+      const inner = tok.slice(2, -2);
       nodes.push(
         <del key={`${keyPrefix}-s-${idx++}`} className="text-zinc-500 line-through">
-          {tok.slice(2, -2)}
+          {renderInline(inner, `${keyPrefix}-s-${idx}`)}
         </del>
       );
     } else if (tok.startsWith("[")) {

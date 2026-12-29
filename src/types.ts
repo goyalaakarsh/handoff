@@ -11,6 +11,16 @@ export type ProviderId =
 export type PermissionMode = "ask" | "auto-edit" | "full-auto";
 export type EffortLevel = "low" | "medium" | "high" | "xhigh" | "max";
 
+export interface ProviderCapabilities {
+  acp_support: boolean;
+  supports_images: boolean;
+  supports_effort: boolean;
+  live_permissions: boolean;
+  model_discovery: boolean;
+  quota_tracking: boolean;
+  resume_session: boolean;
+}
+
 export interface AgentStatus {
   id: ProviderId;
   name: string;
@@ -20,6 +30,7 @@ export interface AgentStatus {
   version: string | null;
   protocol: string;
   supports_images: boolean;
+  capabilities?: ProviderCapabilities;
   install_hint: string;
   models: string[];
 }
@@ -49,12 +60,32 @@ export interface HandoffConfig {
   default_effort: string;
 }
 
+export interface AcpPermissionOption {
+  option_id: string;
+  name: string;
+  kind: string;
+}
+
+export interface ToolCallItem {
+  id?: string;
+  name: string;
+  input: string;
+  output?: string;
+  status?: "running" | "done" | "error";
+  exitCode?: number;
+  durationMs?: number;
+  diff?: string;
+  isSubagent?: boolean;
+  subagentRole?: string;
+}
+
 export interface AgentStreamEvent {
   session_id: string;
   kind:
     | "text"
     | "thought"
     | "tool"
+    | "tool_update"
     | "usage"
     | "error"
     | "auth_error"
@@ -63,9 +94,18 @@ export interface AgentStreamEvent {
     | "meta"
     | "done"
     | "status"
-    | "session";
+    | "session"
+    | "mode";
   content: string;
   tool_name?: string | null;
+  tool_id?: string | null;
+  tool_status?: string | null;
+  exit_code?: number | null;
+  diff?: string | null;
+  is_subagent?: boolean | null;
+  subagent_role?: string | null;
+  runtime_mode?: "acp" | "oneshot" | null;
+  runtime_note?: string | null;
   input_tokens?: number | null;
   output_tokens?: number | null;
   cached_tokens?: number | null;
@@ -81,7 +121,7 @@ export interface ChatMessage {
   text: string;
   attachments?: string[];
   thoughts?: string[];
-  tools?: { name: string; input: string }[];
+  tools?: ToolCallItem[];
   error?: boolean;
   authError?: boolean;
   quotaError?: boolean;
@@ -157,6 +197,8 @@ export interface AgentSession {
   providerSessionId?: string | null;
   providerSessionIds?: Partial<Record<string, string>>;
   providerLastMsgCount?: Partial<Record<string, number>>;
+  runtimeMode?: "acp" | "oneshot";
+  runtimeNote?: string;
   archived?: boolean;
   model: string;
   effort: EffortLevel;

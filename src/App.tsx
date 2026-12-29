@@ -32,6 +32,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
+import { AskQuestionCard, type AskQuestionPayload } from "./components/AskQuestionCard";
 import { AttachmentChip } from "./components/AttachmentChip";
 import { CommandPalette } from "./components/CommandPalette";
 import { CustomSelect } from "./components/CustomSelect";
@@ -44,8 +45,12 @@ import {
   ManageModelsModal,
 } from "./components/ManageModelsModal";
 import { MarkdownView } from "./components/MarkdownView";
+import { ParallelGrid } from "./components/ParallelGrid";
+import { PermissionCard, type PermissionRequestPayload } from "./components/PermissionCard";
+import { QueueBar } from "./components/QueueBar";
 import { SettingsView, type AppPreferences, type SettingsTab } from "./components/SettingsView";
 import { getProviderMeta, PROVIDER_META, Sidebar } from "./components/Sidebar";
+import { TerminalPanel } from "./components/TerminalPanel";
 import { ToolCard } from "./components/ToolCard";
 import { TooltipHost } from "./components/TooltipHost";
 import { getCurrentZoom, resetZoom } from "./zoom";
@@ -271,6 +276,12 @@ export default function App() {
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [inspectorOpen, setInspectorOpen] = useState(false);
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>("files");
+  const [terminalOpen, setTerminalOpen] = useState(false);
+  const [pendingTermCmd, setPendingTermCmd] = useState<{ id: number; command: string } | null>(null);
+  const runInTerminal = useCallback((command: string) => {
+    setTerminalOpen(true);
+    setPendingTermCmd({ id: Date.now(), command });
+  }, []);
   const [splitMode, setSplitMode] = useState(false);
   const [secondaryId, setSecondaryId] = useState<string | null>(null);
   const [draftMap, setDraftMap] = useState<Record<string, string>>({});
@@ -351,17 +362,8 @@ export default function App() {
   >([]);
   const [discoveredSkills, setDiscoveredSkills] = useState<{ name: string; description: string }[]>([]);
   const [slashMapBySession, setSlashMapBySession] = useState<Record<string, string[]>>({});
-  const [pendingPerm, setPendingPerm] = useState<{
-    session_id: string;
-    request_id: string;
-    description: string;
-  } | null>(null);
-  const [pendingQuestion, setPendingQuestion] = useState<{
-    session_id: string;
-    question: string;
-    options: string[];
-  } | null>(null);
-  const [questionReply, setQuestionReply] = useState("");
+  const [pendingPerm, setPendingPerm] = useState<PermissionRequestPayload | null>(null);
+  const [pendingQuestion, setPendingQuestion] = useState<AskQuestionPayload | null>(null);
   const [extOpen, setExtOpen] = useState(false);
   const [extCounts, setExtCounts] = useState<{ mcp: number; plugins: number; skills: number }>({
     mcp: 0,
@@ -835,6 +837,13 @@ export default function App() {
         let nextPrompt: { sid: string; text: string; attachments: string[] } | null = null;
         const updated = prev.map((s) => {
           if (s.id !== p.session_id) return s;
+          if (p.kind === "mode") {
+            return {
+              ...s,
+              runtimeMode: p.runtime_mode ?? (p.content.toLowerCase().includes("acp") ? "acp" : "oneshot"),
+              runtimeNote: p.runtime_note ?? undefined,
+            };
+          }
           if (p.kind === "session" && p.provider_session_id) {
             return {
               ...s,
@@ -972,8 +981,40 @@ export default function App() {
           } else if (p.kind === "tool") {
             msgs[msgs.length - 1] = {
               ...last,
-              tools: [...(last.tools ?? []), { name: p.tool_name || "tool", input: p.content }],
+              tools: [
+                ...(last.tools ?? []),
+                {
+                  id: p.tool_id ?? undefined,
+                  name: p.tool_name || "tool",
+                  input: p.content,
+                  status: (p.tool_status as "running" | "done" | "error") ?? "done",
+                  isSubagent: Boolean(p.is_subagent),
+                  subagentRole: p.subagent_role ?? undefined,
+                },
+              ],
             };
+          } else if (p.kind === "tool_update") {
+            const tools = [...(last.tools ?? [])];
+            const idx = p.tool_id
+              ? tools.findIndex((t) => t.id === p.tool_id)
+              : tools.length - 1;
+            if (idx >= 0) {
+              const cur = tools[idx];
+              const mappedStatus: "running" | "done" | "error" =
+                p.tool_status === "failed" || p.tool_status === "error"
+                  ? "error"
+                  : p.tool_status === "completed" || p.tool_status === "done"
+                    ? "done"
+                    : "running";
+              tools[idx] = {
+                ...cur,
+                output: p.content ? (cur.output ? `${cur.output}\n${p.content}` : p.content) : cur.output,
+                status: mappedStatus,
+                exitCode: p.exit_code ?? cur.exitCode,
+                diff: p.diff ?? cur.diff,
+              };
+              msgs[msgs.length - 1] = { ...last, tools };
+            }
           } else if (p.kind === "auth_error") {
             const clean = formatReadableError(p.content);
             if (clean && last.text.includes(clean)) return s;
@@ -1065,7 +1106,7 @@ export default function App() {
   useEffect(() => {
     let unlistenPerm: (() => void) | null = null;
     let unlistenQ: (() => void) | null = null;
-    listen<{ session_id: string; request_id: string; description: string }>(
+    listen<PermissionRequestPayload>(
       "handoff-permission",
       (ev) => {
         setPendingPerm(ev.payload);
@@ -1073,15 +1114,16 @@ export default function App() {
     ).then((fn) => {
       unlistenPerm = fn;
     });
-    listen<{ session_id: string; question: string; options?: string[] }>(
+    listen<AskQuestionPayload>(
       "handoff-question",
       (ev) => {
+        if (!ev.payload.request_id) return;
         setPendingQuestion({
           session_id: ev.payload.session_id,
+          request_id: ev.payload.request_id,
           question: ev.payload.question,
           options: Array.isArray(ev.payload.options) ? ev.payload.options : [],
         });
-        setQuestionReply("");
       }
     ).then((fn) => {
       unlistenQ = fn;
@@ -1199,6 +1241,9 @@ export default function App() {
             notify(String(err))
           );
         }
+      } else if ((e.ctrlKey || e.metaKey) && e.key === "`") {
+        e.preventDefault();
+        setTerminalOpen((v) => !v);
       } else if (e.ctrlKey && e.altKey && e.key.toLowerCase() === "t") {
         e.preventDefault();
         if (activeSession) {
@@ -1610,6 +1655,35 @@ export default function App() {
                   Resumed
                 </span>
               )}
+              {activeSession.runtimeMode && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (activeSession.runtimeMode === "acp") {
+                      invoke("restart_acp_session", { sessionId: activeSession.id })
+                        .then(() => notify("Restarted warm ACP process"))
+                        .catch(() => {});
+                    }
+                  }}
+                  className={`hidden items-center gap-1 rounded-full px-2 py-0.5 font-mono text-[9.5px] ring-1 transition lg:inline-flex ${
+                    activeSession.runtimeMode === "acp"
+                      ? "bg-emerald-500/10 text-emerald-300 ring-emerald-500/30 hover:bg-emerald-500/20"
+                      : "bg-zinc-900/80 text-zinc-400 ring-zinc-800"
+                  }`}
+                  title={
+                    activeSession.runtimeMode === "acp"
+                      ? "Warm persistent ACP session active — click to restart process"
+                      : activeSession.runtimeNote || "Running in one-shot CLI fallback mode"
+                  }
+                >
+                  <span
+                    className={`h-1.5 w-1.5 rounded-full ${
+                      activeSession.runtimeMode === "acp" ? "bg-emerald-400" : "bg-zinc-500"
+                    }`}
+                  />
+                  {activeSession.runtimeMode === "acp" ? "Live ACP" : "One-Shot"}
+                </button>
+              )}
             </>
           )}
         </div>
@@ -1973,7 +2047,19 @@ export default function App() {
                       {m.tools && m.tools.length > 0 && (
                         <div className="space-y-1.5">
                           {m.tools.map((t, i) => (
-                            <ToolCard key={i} name={t.name} input={t.input} />
+                            <ToolCard
+                              key={t.id ?? i}
+                              name={t.name}
+                              input={t.input}
+                              output={t.output}
+                              status={t.status}
+                              exitCode={t.exitCode}
+                              durationMs={t.durationMs}
+                              diff={t.diff}
+                              isSubagent={t.isSubagent}
+                              subagentRole={t.subagentRole}
+                              onRunInTerminal={runInTerminal}
+                            />
                           ))}
                         </div>
                       )}
@@ -2197,143 +2283,49 @@ export default function App() {
           {activeSession && (
             <div className="shrink-0 px-6 pb-4 pt-2">
               <div className="mx-auto max-w-[740px]">
-                {activeSession.queue.length > 0 && (
-                  <div className="mb-2 overflow-hidden rounded-xl border border-zinc-800 bg-zinc-900/90 text-[11px] shadow-lg">
-                    <div className="flex items-center justify-between border-b border-zinc-800/80 px-3 py-1.5">
-                      <span className="flex items-center gap-2 font-medium text-amber-300">
-                        Queued ({activeSession.queue.length})
-                        {activeSession.status === "error" && (
-                          <span className="rounded bg-rose-500/15 px-1.5 py-0.5 text-[9.5px] text-rose-300">
-                            Paused on error
-                          </span>
-                        )}
-                      </span>
-                      <div className="flex items-center gap-1.5">
-                        {activeSession.status !== "running" && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const head = activeSession.queue[0];
-                              if (!head) return;
-                              updateActiveSession({ queue: activeSession.queue.slice(1) });
-                              dispatchPrompt(activeSession.id, head.text, head.attachments);
-                            }}
-                            className="rounded bg-accent-600 px-2 py-0.5 text-[10px] font-semibold text-white hover:bg-accent-500"
-                          >
-                            Resume
-                          </button>
-                        )}
-                        {activeSession.queue.length > 1 && (
-                          <button
-                            type="button"
-                            onClick={() => updateActiveSession({ queue: [] })}
-                            className="rounded px-1.5 py-0.5 text-[10px] text-zinc-400 hover:bg-zinc-800 hover:text-rose-300"
-                          >
-                            Clear all
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                    <div className="max-h-40 divide-y divide-zinc-800/60 overflow-y-auto">
-                      {activeSession.queue.map((q, idx) => (
-                        <div
-                          key={q.id}
-                          className="flex items-center gap-2 px-3 py-1.5 hover:bg-zinc-800/40"
-                        >
-                          <span className="w-5 shrink-0 font-mono text-[10px] text-zinc-500">
-                            #{idx + 1}
-                          </span>
-                          <div className="min-w-0 flex-1">
-                            <div className="truncate text-zinc-200">{q.text}</div>
-                            {q.attachments.length > 0 && (
-                              <div className="text-[9.5px] text-zinc-500">
-                                {q.attachments.length} attachment{q.attachments.length === 1 ? "" : "s"}
-                              </div>
-                            )}
-                          </div>
-                          <div className="flex shrink-0 items-center gap-0.5">
-                            {idx > 0 && (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  const next = [...activeSession.queue];
-                                  [next[idx - 1], next[idx]] = [next[idx], next[idx - 1]];
-                                  updateActiveSession({ queue: next });
-                                }}
-                                className="rounded px-1 py-0.5 text-[10px] text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
-                                title="Move up"
-                              >
-                                ↑
-                              </button>
-                            )}
-                            {idx < activeSession.queue.length - 1 && (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  const next = [...activeSession.queue];
-                                  [next[idx + 1], next[idx]] = [next[idx], next[idx + 1]];
-                                  updateActiveSession({ queue: next });
-                                }}
-                                className="rounded px-1 py-0.5 text-[10px] text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
-                                title="Move down"
-                              >
-                                ↓
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setDraft(q.text);
-                                setAttachments(q.attachments);
-                                updateActiveSession({
-                                  queue: activeSession.queue.filter((x) => x.id !== q.id),
-                                });
-                              }}
-                              className="rounded p-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
-                              title="Edit in composer"
-                            >
-                              <Pencil size={10} />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                updateActiveSession({
-                                  queue: activeSession.queue.filter((x) => x.id !== q.id),
-                                });
-                                if (activeSession.status === "running") {
-                                  pendingSteerRef.current[activeSession.id] = {
-                                    text: q.text,
-                                    attachments: q.attachments,
-                                  };
-                                  invoke("stop_session", { sessionId: activeSession.id }).catch(() => {});
-                                  notify("Steering to queued prompt…");
-                                } else {
-                                  dispatchPrompt(activeSession.id, q.text, q.attachments);
-                                }
-                              }}
-                              className="rounded px-1.5 py-0.5 text-[10px] font-medium text-accent-300 hover:bg-zinc-800"
-                              title="Send now"
-                            >
-                              Now
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                updateActiveSession({
-                                  queue: activeSession.queue.filter((x) => x.id !== q.id),
-                                })
-                              }
-                              className="rounded p-1 text-zinc-500 hover:bg-zinc-800 hover:text-rose-400"
-                              title="Remove from queue"
-                            >
-                              <X size={10} />
-                            </button>
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
+                <QueueBar
+                  queue={activeSession.queue}
+                  status={activeSession.status}
+                  onResume={() => {
+                    const head = activeSession.queue[0];
+                    if (!head) return;
+                    updateActiveSession({ queue: activeSession.queue.slice(1) });
+                    dispatchPrompt(activeSession.id, head.text, head.attachments);
+                  }}
+                  onClearAll={() => updateActiveSession({ queue: [] })}
+                  onMove={(fromIdx, toIdx) => {
+                    const next = [...activeSession.queue];
+                    [next[fromIdx], next[toIdx]] = [next[toIdx], next[fromIdx]];
+                    updateActiveSession({ queue: next });
+                  }}
+                  onEdit={(q) => {
+                    setDraft(q.text);
+                    setAttachments(q.attachments);
+                    updateActiveSession({
+                      queue: activeSession.queue.filter((x) => x.id !== q.id),
+                    });
+                  }}
+                  onSendNow={(q) => {
+                    updateActiveSession({
+                      queue: activeSession.queue.filter((x) => x.id !== q.id),
+                    });
+                    if (activeSession.status === "running") {
+                      pendingSteerRef.current[activeSession.id] = {
+                        text: q.text,
+                        attachments: q.attachments,
+                      };
+                      invoke("stop_session", { sessionId: activeSession.id }).catch(() => {});
+                      notify("Steering to queued prompt…");
+                    } else {
+                      dispatchPrompt(activeSession.id, q.text, q.attachments);
+                    }
+                  }}
+                  onRemove={(id) =>
+                    updateActiveSession({
+                      queue: activeSession.queue.filter((x) => x.id !== id),
+                    })
+                  }
+                />
 
                 {(() => {
                   const toolEdited = extractEditedFiles(
@@ -2418,101 +2410,41 @@ export default function App() {
 
                 <div className="relative rounded-2xl border border-zinc-800 bg-zinc-900/90 px-3.5 py-2.5 shadow-2xl focus-within:border-zinc-600">
                   {pendingQuestion && pendingQuestion.session_id === activeSession.id && (
-                    <div className="mb-2 space-y-2 rounded-xl border border-accent-500/40 bg-zinc-950/90 p-3 text-[11.5px]">
-                      <div className="font-medium text-zinc-100">{pendingQuestion.question}</div>
-                      {pendingQuestion.options.length > 0 && (
-                        <div className="flex flex-wrap gap-1.5">
-                          {pendingQuestion.options.map((opt) => (
-                            <button
-                              key={opt}
-                              type="button"
-                              onClick={() => {
-                                const q = pendingQuestion;
-                                setPendingQuestion(null);
-                                dispatchPrompt(q.session_id, opt, []);
-                              }}
-                              className="rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1 text-[11px] text-zinc-200 transition hover:border-accent-500 hover:bg-accent-500/15"
-                            >
-                              {opt}
-                            </button>
-                          ))}
-                        </div>
-                      )}
-                      <div className="flex items-center gap-1.5">
-                        <input
-                          value={questionReply}
-                          onChange={(e) => setQuestionReply(e.target.value)}
-                          onKeyDown={(e) => {
-                            if (e.key === "Enter" && questionReply.trim()) {
-                              const q = pendingQuestion;
-                              const ans = questionReply.trim();
-                              setPendingQuestion(null);
-                              setQuestionReply("");
-                              dispatchPrompt(q.session_id, ans, []);
-                            }
-                          }}
-                          placeholder="Type your answer…"
-                          className="min-w-0 flex-1 rounded-md border border-zinc-800 bg-zinc-900 px-2.5 py-1 text-[11px] text-zinc-100 outline-none focus:border-accent-500"
-                        />
-                        <button
-                          type="button"
-                          disabled={!questionReply.trim()}
-                          onClick={() => {
-                            const q = pendingQuestion;
-                            const ans = questionReply.trim();
-                            setPendingQuestion(null);
-                            setQuestionReply("");
-                            dispatchPrompt(q.session_id, ans, []);
-                          }}
-                          className="rounded-md bg-accent-600 px-2.5 py-1 text-[10.5px] font-semibold text-white hover:bg-accent-500 disabled:opacity-40"
-                        >
-                          Reply
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setPendingQuestion(null)}
-                          className="rounded-md px-2 py-1 text-[10.5px] text-zinc-500 hover:text-zinc-200"
-                        >
-                          Dismiss
-                        </button>
-                      </div>
-                    </div>
+                    <AskQuestionCard
+                      payload={pendingQuestion}
+                      onAnswer={(ans) => {
+                        const q = pendingQuestion;
+                        setPendingQuestion(null);
+                        if (q.request_id.startsWith("followup::")) {
+                          dispatchPrompt(q.session_id, ans, []);
+                        } else {
+                          invoke("respond_question", {
+                            requestId: q.request_id,
+                            answer: ans,
+                          }).catch(() => {});
+                        }
+                      }}
+                      onDismiss={() => {
+                        const q = pendingQuestion;
+                        setPendingQuestion(null);
+                        if (!q.request_id.startsWith("followup::")) {
+                          invoke("respond_question", {
+                            requestId: q.request_id,
+                            answer: "",
+                          }).catch(() => {});
+                        }
+                      }}
+                    />
                   )}
 
                   {pendingPerm && pendingPerm.session_id === activeSession.id && (
-                    <div className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200">
-                      <span className="min-w-0 truncate">
-                        <strong>Approval requested:</strong> {pendingPerm.description}
-                      </span>
-                      <div className="flex shrink-0 items-center gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            invoke("respond_permission", {
-                              requestId: pendingPerm.request_id,
-                              optionId: "allow_once",
-                            }).catch(() => {});
-                            setPendingPerm(null);
-                          }}
-                          className="rounded-md bg-emerald-600 px-2.5 py-1 text-[10.5px] font-semibold text-white hover:bg-emerald-500"
-                        >
-                          Allow
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            invoke("respond_permission", {
-                              requestId: pendingPerm.request_id,
-                              optionId: "reject_once",
-                            }).catch(() => {});
-                            setPendingPerm(null);
-                          }}
-                          className="rounded-md bg-rose-600 px-2.5 py-1 text-[10.5px] font-semibold text-white hover:bg-rose-500"
-                        >
-                          Deny
-                        </button>
-                      </div>
-                    </div>
+                    <PermissionCard
+                      request={pendingPerm}
+                      onRespond={(requestId, optionId) => {
+                        invoke("respond_permission", { requestId, optionId }).catch(() => {});
+                        setPendingPerm(null);
+                      }}
+                    />
                   )}
 
                   {/@([^\s@]*)$/.test(draft) && cwdFiles.length > 0 && (() => {
@@ -2741,6 +2673,7 @@ export default function App() {
                         })()}
                       />
 
+                      {activeAgentMeta?.capabilities?.supports_effort !== false && (
                       <div className="hidden items-center sm:flex">
                         <CustomSelect
                           ariaLabel="Thinking effort"
@@ -2759,6 +2692,7 @@ export default function App() {
                           ]}
                         />
                       </div>
+                      )}
 
                       <div className="hidden items-center md:flex">
                         <CustomSelect
@@ -2770,7 +2704,14 @@ export default function App() {
                           }
                           menuClassName="min-w-[180px]"
                           options={[
-                            { value: "ask", label: "Ask", sub: "Confirm edits & commands" },
+                            {
+                              value: "ask",
+                              label: "Ask",
+                              sub:
+                                activeAgentMeta?.capabilities?.live_permissions === false
+                                  ? "CLI runs non-interactively (no live ACP approval)"
+                                  : "Confirm edits & commands",
+                            },
                             {
                               value: "auto-edit",
                               label: "Auto-Edit",
@@ -2853,173 +2794,25 @@ export default function App() {
 
         {/* Optional Side-by-Side Split View Pane */}
         {splitMode && (
-          <section className="hidden min-h-0 min-w-0 flex-1 flex-col border-l border-zinc-800/70 bg-zinc-950 lg:flex">
-            <div className="flex h-[42px] shrink-0 items-center justify-between gap-2 border-b border-zinc-800/70 bg-zinc-900/30 px-3">
-              <div className="flex min-w-0 items-center gap-2">
-                {secondarySession && (
-                  <span
-                    className={`h-2 w-2 shrink-0 rounded-full ${
-                      secondarySession.status === "running"
-                        ? "animate-pulse bg-accent-400"
-                        : getProviderMeta(secondarySession.provider).dot
-                    }`}
-                  />
-                )}
-                <CustomSelect
-                  ariaLabel="Secondary session"
-                  placement="down"
-                  value={secondarySession?.id ?? ""}
-                  onChange={(v) => setSecondaryId(v)}
-                  menuClassName="min-w-[240px]"
-                  options={sessions
-                    .filter((s) => s.id !== activeId)
-                    .map((s) => ({
-                      value: s.id,
-                      label: s.title,
-                      sub: getProviderMeta(s.provider).label,
-                    }))}
-                />
-              </div>
-              <div className="flex shrink-0 items-center gap-1">
-                {secondarySession && secondarySession.branch && activeSession && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (!window.confirm(`Merge winning Arena branch "${secondarySession.branch}" into "${activeSession.cwd}"?`)) return;
-                      invoke("git_merge_branch", {
-                        repoPath: activeSession.cwd,
-                        branchName: secondarySession.branch,
-                      })
-                        .then(() => notify(`Merged winner "${secondarySession.branch}"!`))
-                        .catch((e) => notify(`Merge failed: ${String(e)}`));
-                    }}
-                    className="rounded-md border border-accent-500/40 bg-accent-500/10 px-2 py-1 text-[10.5px] font-medium text-accent-300 transition hover:bg-accent-500/20"
-                    title="Merge this Arena branch as winner"
-                  >
-                    Keep Winner
-                  </button>
-                )}
-                {secondarySession && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const prevActive = activeId;
-                      setActiveId(secondarySession.id);
-                      setSecondaryId(prevActive);
-                    }}
-                    className="rounded-md px-2 py-1 text-[10.5px] font-medium text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-100"
-                    title="Swap with primary pane"
-                  >
-                    Focus
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => setSplitMode(false)}
-                  className="rounded-md p-1 text-zinc-500 transition hover:bg-zinc-800 hover:text-zinc-200"
-                  title="Close split pane"
-                >
-                  <X size={12} />
-                </button>
-              </div>
-            </div>
-
-            <div className="min-h-0 flex-1 overflow-y-auto px-5 py-5">
-              {!secondarySession ? (
-                <div className="flex h-full flex-col items-center justify-center text-center text-xs text-zinc-500">
-                  <div>Open another session to watch two agents side by side.</div>
-                  <button
-                    type="button"
-                    onClick={() => spawnSession("codex")}
-                    className="mt-3 rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-1.5 text-[11px] text-zinc-200 hover:bg-zinc-800"
-                  >
-                    + Start parallel session
-                  </button>
-                </div>
-              ) : (
-                <div className="mx-auto max-w-[680px] space-y-5">
-                  {secondarySession.messages.map((m) =>
-                    m.role === "user" ? (
-                      <div key={m.id} className="flex justify-end">
-                        <div className="max-w-[85%] rounded-2xl bg-zinc-900 px-3.5 py-2 text-[12.5px] leading-relaxed text-zinc-100 ring-1 ring-zinc-800/80">
-                          {m.text}
-                        </div>
-                      </div>
-                    ) : (
-                      <div key={m.id} className="space-y-2 text-[12.5px] leading-relaxed text-zinc-200">
-                        {m.tools && m.tools.length > 0 && (
-                          <div className="space-y-1">
-                            {m.tools.map((t, i) => (
-                              <ToolCard key={i} name={t.name} input={t.input} />
-                            ))}
-                          </div>
-                        )}
-                        {m.text ? (
-                          <MarkdownView text={m.text} />
-                        ) : secondarySession.status === "running" ? (
-                          <div className="inline-flex items-center gap-2 text-xs text-zinc-500">
-                            <Loader2 size={12} className="animate-spin text-accent-400" />
-                            Working…
-                          </div>
-                        ) : null}
-                        {m.cancelled && (
-                          <div className="inline-flex items-center rounded bg-zinc-900 px-2 py-0.5 text-[10px] text-zinc-400 ring-1 ring-zinc-800">
-                            Stopped
-                          </div>
-                        )}
-                      </div>
-                    )
-                  )}
-                </div>
-              )}
-            </div>
-
-            {secondarySession && (
-              <div className="shrink-0 border-t border-zinc-800/70 bg-zinc-950 px-4 py-2.5">
-                <div className="flex items-center gap-2 rounded-xl border border-zinc-800 bg-zinc-900/90 px-3 py-1.5 focus-within:border-zinc-600">
-                  <input
-                    value={secondaryDraft}
-                    onChange={(e) => setSecondaryDraft(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter" && !e.shiftKey && secondaryDraft.trim()) {
-                        e.preventDefault();
-                        const txt = secondaryDraft.trim();
-                        setSecondaryDraft("");
-                        dispatchPrompt(secondarySession.id, txt, []);
-                      }
-                    }}
-                    placeholder={`Message ${getProviderMeta(secondarySession.provider).label}…`}
-                    className="min-w-0 flex-1 bg-transparent text-[12px] text-zinc-100 outline-none placeholder:text-zinc-500"
-                  />
-                  {secondarySession.status === "running" && (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        invoke("stop_session", { sessionId: secondarySession.id }).catch(() => {})
-                      }
-                      className="flex h-6 w-6 items-center justify-center rounded-full bg-rose-500/20 text-rose-300 hover:bg-rose-500/35"
-                      title="Stop secondary agent"
-                    >
-                      <Square size={9} fill="currentColor" />
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    disabled={!secondaryDraft.trim()}
-                    onClick={() => {
-                      const txt = secondaryDraft.trim();
-                      setSecondaryDraft("");
-                      dispatchPrompt(secondarySession.id, txt, []);
-                    }}
-                    className="flex h-6 w-6 items-center justify-center rounded-full bg-zinc-100 text-zinc-950 hover:bg-white disabled:bg-zinc-800 disabled:text-zinc-500"
-                    title="Send to secondary agent"
-                  >
-                    <ArrowUp size={12} strokeWidth={2.5} />
-                  </button>
-                </div>
-              </div>
-            )}
-          </section>
+          <ParallelGrid
+            activeSession={activeSession}
+            secondarySession={secondarySession}
+            sessions={sessions}
+            activeId={activeId}
+            secondaryDraft={secondaryDraft}
+            onDraftChange={setSecondaryDraft}
+            onSelectSecondary={setSecondaryId}
+            onSwapWithPrimary={(secId) => {
+              const prevActive = activeId;
+              setActiveId(secId);
+              setSecondaryId(prevActive);
+            }}
+            onClose={() => setSplitMode(false)}
+            onSpawnSession={spawnSession}
+            onDispatchPrompt={dispatchPrompt}
+            onRunInTerminal={runInTerminal}
+            notify={notify}
+          />
         )}
 
         {/* Right Collapsible Inspector with live colored DiffView */}
@@ -3042,10 +2835,22 @@ export default function App() {
               setInspectorOpen(true);
             }}
             onRefreshGit={() => refreshGitInfo(activeSession.cwd)}
+            onRunInTerminal={runInTerminal}
             notify={notify}
           />
         )}
       </div>
+
+      {/* Toggleable Embedded PTY Terminal Drawer (Ctrl+`) */}
+      {terminalOpen && activeSession && (
+        <TerminalPanel
+          cwd={activeSession.cwd}
+          pendingCommand={pendingTermCmd}
+          onPendingConsumed={() => setPendingTermCmd(null)}
+          onOpenFile={(path) => setEditingFile(path)}
+          onClose={() => setTerminalOpen(false)}
+        />
+      )}
 
       {/* Unified Full-Height Settings Hub (all pages stay inside Settings shell) */}
       {overlay === "settings" && (
@@ -3123,10 +2928,11 @@ export default function App() {
                 <Copy size={9} className="shrink-0" />
               </button>
               <button
-                onClick={() =>
-                  invoke("open_target", { target: activeSession.cwd, kind: "terminal" })
-                }
-                className="hidden items-center gap-1 hover:text-zinc-200 sm:flex"
+                onClick={() => setTerminalOpen((v) => !v)}
+                className={`hidden items-center gap-1 rounded px-1.5 py-0.5 sm:flex ${
+                  terminalOpen ? "bg-zinc-800 text-accent-300" : "hover:text-zinc-200"
+                }`}
+                title="Toggle embedded terminal (Ctrl+`)"
               >
                 <Terminal size={10} /> Terminal
               </button>
