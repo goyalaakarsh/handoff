@@ -15,8 +15,9 @@ import {
   LogIn,
   Moon,
   MoreVertical,
-  PanelLeft,
-  PanelRight,
+  PanelLeftOpen,
+  PanelRightClose,
+  PanelRightOpen,
   Paperclip,
   Pencil,
   Pin,
@@ -44,7 +45,7 @@ import {
   ManageModelsModal,
 } from "./components/ManageModelsModal";
 import { MarkdownView } from "./components/MarkdownView";
-import { SettingsView, type AppPreferences } from "./components/SettingsView";
+import { SettingsView, type AppPreferences, type SettingsTab } from "./components/SettingsView";
 import { getProviderMeta, PROVIDER_META, Sidebar } from "./components/Sidebar";
 import { ToolCard } from "./components/ToolCard";
 import { TooltipHost } from "./components/TooltipHost";
@@ -267,6 +268,7 @@ export default function App() {
   const activeIdRef = useRef<string | null>(activeId);
   activeIdRef.current = activeId;
   const [overlay, setOverlay] = useState<OverlayView>("none");
+  const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTab>("general");
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [inspectorOpen, setInspectorOpen] = useState(false);
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>("files");
@@ -361,7 +363,7 @@ export default function App() {
     options: string[];
   } | null>(null);
   const [questionReply, setQuestionReply] = useState("");
-  const [paneCount, setPaneCount] = useState<1 | 2 | 3 | 4>(1);
+  const [paneCount] = useState<1 | 2 | 3 | 4>(1);
   const [extraDrafts, setExtraDrafts] = useState<Record<string, string>>({});
   const [hiddenModels, setHiddenModels] = useState<string[]>(() => {
     try {
@@ -1408,13 +1410,15 @@ export default function App() {
           <div className="ho-progress-track pointer-events-none absolute inset-x-0 bottom-0 h-[2px]" />
         )}
         <div className="flex min-w-0 items-center gap-2">
-          <button
-            onClick={() => setSidebarOpen((v) => !v)}
-            className="rounded-md p-1.5 text-zinc-400 transition hover:bg-zinc-900 hover:text-zinc-100"
-            title="Toggle sidebar"
-          >
-            <PanelLeft size={14} />
-          </button>
+          {!sidebarOpen && (
+            <button
+              onClick={() => setSidebarOpen(true)}
+              className="rounded-md p-1.5 text-zinc-400 transition hover:bg-zinc-900 hover:text-zinc-100"
+              title="Open sidebar"
+            >
+              <PanelLeftOpen size={14} />
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setOverlay("none")}
@@ -1585,10 +1589,7 @@ export default function App() {
             </div>
           )}
           <button
-            onClick={() => {
-              setSplitMode((v) => !v);
-              setPaneCount((c) => (c === 1 ? 2 : 1));
-            }}
+            onClick={() => setSplitMode((v) => !v)}
             className={`rounded-md p-1.5 transition ${
               splitMode
                 ? "bg-zinc-800 text-accent-400"
@@ -1598,25 +1599,6 @@ export default function App() {
           >
             <Columns2 size={14} />
           </button>
-          {splitMode && (
-            <div className="hidden items-center rounded-md bg-zinc-900 p-0.5 text-[10px] lg:flex">
-              {([2, 3, 4] as const).map((cnt) => (
-                <button
-                  key={cnt}
-                  type="button"
-                  onClick={() => setPaneCount(cnt)}
-                  className={`rounded px-1.5 py-0.5 font-mono transition ${
-                    paneCount === cnt
-                      ? "bg-zinc-700 text-zinc-100"
-                      : "text-zinc-500 hover:text-zinc-200"
-                  }`}
-                  title={`Show ${cnt} parallel panes`}
-                >
-                  {cnt}P
-                </button>
-              ))}
-            </div>
-          )}
           <button
             onClick={() => setInspectorOpen((v) => !v)}
             className={`rounded-md p-1.5 transition ${
@@ -1624,9 +1606,9 @@ export default function App() {
                 ? "bg-zinc-800 text-zinc-100"
                 : "text-zinc-400 hover:bg-zinc-900 hover:text-zinc-100"
             }`}
-            title="Toggle inspector"
+            title={inspectorOpen ? "Close right panel" : "Open right panel"}
           >
-            <PanelRight size={14} />
+            {inspectorOpen ? <PanelRightClose size={14} /> : <PanelRightOpen size={14} />}
           </button>
         </div>
       </header>
@@ -1654,6 +1636,10 @@ export default function App() {
               setActiveId(id);
               setOverlay("none");
             }}
+            onRenameStart={(id, curTitle) => {
+              setRenamingId(id);
+              setRenameDraft(curTitle);
+            }}
             onRenameChange={setRenameDraft}
             onRenameCommit={(id, nextTitle) => {
               setSessions((prev) =>
@@ -1662,6 +1648,7 @@ export default function App() {
               setRenamingId(null);
             }}
             onRenameCancel={() => setRenamingId(null)}
+            onCollapseSidebar={() => setSidebarOpen(false)}
             onCloseSession={(id) => {
               const target = sessions.find((x) => x.id === id);
               if (target) closedStackRef.current.push(target);
@@ -1987,7 +1974,19 @@ export default function App() {
                       })()}
 
                       {appPrefs.showTelemetry && (
-                      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 pt-1 font-mono text-[10px] text-zinc-500">
+                      <div
+                        className="flex flex-wrap items-center gap-x-2 gap-y-1 pt-1 font-mono text-[10px] text-zinc-500"
+                        title={[
+                          m.cachedTokens ? `${m.cachedTokens.toLocaleString()} cached` : null,
+                          m.thinkingTokens ? `${m.thinkingTokens.toLocaleString()} thinking` : null,
+                          m.effort ? `Effort: ${m.effort}` : null,
+                          m.tools?.length ? `${m.tools.length} tool(s)` : null,
+                          m.thoughts?.length ? `${m.thoughts.length} thought(s)` : null,
+                          new Date(m.ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+                        ]
+                          .filter(Boolean)
+                          .join(" · ")}
+                      >
                         {m.durationMs != null ? (
                           <span className="text-zinc-400">{(m.durationMs / 1000).toFixed(1)}s</span>
                         ) : m.startedAt &&
@@ -1999,68 +1998,17 @@ export default function App() {
                         ) : null}
                         {(m.inputTokens ?? 0) > 0 || (m.outputTokens ?? 0) > 0 ? (
                           <span className="text-zinc-400">
-                            ↑ {(m.inputTokens ?? 0).toLocaleString()} ↓{" "}
-                            {(m.outputTokens ?? 0).toLocaleString()}{" "}
-                            <span className="text-zinc-600">
-                              ({((m.inputTokens ?? 0) + (m.outputTokens ?? 0)).toLocaleString()} tok)
-                            </span>
-                            {(m.cachedTokens ?? 0) > 0 && (m.inputTokens ?? 0) > 0 && (
-                              <span
-                                className="ml-1.5 rounded bg-zinc-900 px-1.5 py-0.5 text-[9.5px] text-emerald-400/90"
-                                title={`${(m.cachedTokens ?? 0).toLocaleString()} input tokens served from prompt cache`}
-                              >
-                                {Math.min(
-                                  100,
-                                  Math.round(((m.cachedTokens ?? 0) / (m.inputTokens ?? 1)) * 100)
-                                )}
-                                % cached
-                              </span>
-                            )}
-                            {(m.thinkingTokens ?? 0) > 0 && (
-                              <span
-                                className="ml-1 rounded bg-zinc-900 px-1.5 py-0.5 text-[9.5px] text-zinc-400"
-                                title="Internal thinking / reasoning output tokens"
-                              >
-                                {(m.thinkingTokens ?? 0).toLocaleString()} think
-                              </span>
-                            )}
-                          </span>
-                        ) : m.text && !m.error ? (
-                          <span title="Estimated from response length (CLI did not report exact usage)">
-                            ~{Math.max(1, Math.round(m.text.length / 4)).toLocaleString()} tok (est)
+                            {((m.inputTokens ?? 0) + (m.outputTokens ?? 0)) >= 1000
+                              ? `${(((m.inputTokens ?? 0) + (m.outputTokens ?? 0)) / 1000).toFixed(1)}k tok`
+                              : `${(m.inputTokens ?? 0) + (m.outputTokens ?? 0)} tok`}
                           </span>
                         ) : null}
                         {m.provider && (
-                          <span className="text-zinc-500">
-                            {getProviderMeta(m.provider).label}
-                          </span>
+                          <span className="text-zinc-500">{getProviderMeta(m.provider).label}</span>
                         )}
                         {m.model && (
-                          <span className="truncate text-zinc-600">
-                            {formatModelName(m.model)}
-                          </span>
+                          <span className="truncate text-zinc-600">{formatModelName(m.model)}</span>
                         )}
-                        {m.effort && (
-                          <span className="rounded bg-zinc-900 px-1.5 py-0.5 text-[9.5px] uppercase text-zinc-500">
-                            {m.effort}
-                          </span>
-                        )}
-                        {m.tools && m.tools.length > 0 && (
-                          <span>
-                            {m.tools.length} tool{m.tools.length === 1 ? "" : "s"}
-                          </span>
-                        )}
-                        {m.thoughts && m.thoughts.length > 0 && (
-                          <span>
-                            {m.thoughts.length} thought{m.thoughts.length === 1 ? "" : "s"}
-                          </span>
-                        )}
-                        <span className="text-zinc-600">
-                          {new Date(m.ts).toLocaleTimeString([], {
-                            hour: "2-digit",
-                            minute: "2-digit",
-                          })}
-                        </span>
                         {m.text && (
                           <button
                             onClick={() => {
@@ -3029,7 +2977,9 @@ export default function App() {
             totalTokens={totalTokens}
             wrapDiffs={appPrefs.wrapDiffs}
             onIsolateWorktree={isolateInWorktree}
-            onOpenFile={(path) => setEditingFile(path)}
+            onOpenFile={() => {
+              setInspectorOpen(true);
+            }}
             onRefreshGit={() => refreshGitInfo(activeSession.cwd)}
             notify={notify}
           />
@@ -3082,6 +3032,11 @@ export default function App() {
           onSidebarModeChange={setSidebarMode}
           prefs={appPrefs}
           onPrefsChange={setAppPrefs}
+          sessions={sessions}
+          agyQuota={agyQuota}
+          onRefreshQuota={refreshAgyQuota}
+          initialTab={settingsInitialTab}
+          onOpenOverlayTab={(target) => setOverlay(target)}
           onClearSessions={() => {
             invoke("db_clear_sessions").catch(() => {});
             try {
@@ -3139,27 +3094,17 @@ export default function App() {
           )}
         </div>
         <div className="flex shrink-0 items-center gap-2.5">
-          {agyQuota.length > 0 && (
-            <button
-              type="button"
-              onClick={() => {
-                refreshAgyQuota();
-                notify("Refreshing Antigravity quota…");
-              }}
-              className="hidden items-center gap-1.5 rounded bg-zinc-900 px-1.5 py-0.5 font-mono text-[10px] text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200 md:inline-flex"
-              title={agyQuota.map((q) => `${q.label}: ${q.remaining_pct}% (resets ${q.resets_at})`).join("\n")}
-            >
-              <span>AGY:</span>
-              {agyQuota.map((q) => (
-                <span
-                  key={q.label}
-                  className={q.remaining_pct < 25 ? "text-amber-300" : "text-emerald-400"}
-                >
-                  {q.label.toLowerCase().includes("five") ? "5h" : "Wk"} {q.remaining_pct}%
-                </span>
-              ))}
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={() => {
+              setSettingsInitialTab("usage");
+              setOverlay("settings");
+            }}
+            className="hidden items-center gap-1.5 rounded bg-zinc-900 px-2 py-0.5 font-mono text-[10px] text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200 md:inline-flex"
+            title="View Usage & Quotas infographic for all providers"
+          >
+            Usage & Quotas
+          </button>
           {(() => {
             const runCount = sessions.filter((s) => s.status === "running").length;
             if (runCount === 0) return null;

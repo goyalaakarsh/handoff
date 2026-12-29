@@ -2,6 +2,9 @@ import React, { useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import {
   ArrowLeft,
+  BarChart3,
+  Blocks,
+  BookOpen,
   Check,
   ExternalLink,
   FolderOpen,
@@ -16,11 +19,13 @@ import {
   Sparkles,
   Sun,
   Trash2,
+  Users,
   X,
 } from "lucide-react";
 import { CustomSelect } from "./CustomSelect";
+import { UsageView, type AgyQuotaItem } from "./UsageView";
 import { applyZoom } from "../zoom";
-import type { HandoffConfig } from "../types";
+import type { AgentSession, HandoffConfig } from "../types";
 
 const ACCENTS = [
   { key: "emerald", label: "Emerald", hex: "#05a864" },
@@ -31,7 +36,17 @@ const ACCENTS = [
   { key: "cyan", label: "Cyan", hex: "#06b6d4" },
 ] as const;
 
-type SettingsTab = "general" | "appearance" | "agent" | "workspaces" | "shortcuts" | "about";
+export type SettingsTab =
+  | "general"
+  | "appearance"
+  | "shortcuts"
+  | "usage"
+  | "providers"
+  | "extensions"
+  | "guide"
+  | "agent"
+  | "workspaces"
+  | "about";
 
 export interface AppPreferences {
   spellcheck: boolean;
@@ -56,6 +71,11 @@ interface Props {
   onSidebarModeChange: (m: "status" | "project") => void;
   prefs: AppPreferences;
   onPrefsChange: (next: AppPreferences) => void;
+  sessions: AgentSession[];
+  agyQuota: AgyQuotaItem[];
+  onRefreshQuota: () => void;
+  initialTab?: SettingsTab;
+  onOpenOverlayTab: (target: "accounts" | "extensions" | "guide") => void;
   onClearSessions: () => void;
   onClose: () => void;
   notify: (msg: string) => void;
@@ -79,6 +99,15 @@ const NAV_GROUPS: {
     ],
   },
   {
+    heading: "Providers & Hub",
+    items: [
+      { id: "providers", label: "Providers & Auth", keywords: "accounts login install byok ollama api keys", icon: Users },
+      { id: "extensions", label: "MCP & Skills", keywords: "mcp servers plugins skills rules hooks", icon: Blocks },
+      { id: "usage", label: "Usage & Quotas", keywords: "tokens cost spend quota limit antigravity", icon: BarChart3 },
+      { id: "guide", label: "Prompts & Guide", keywords: "templates prompts shortcuts help", icon: BookOpen },
+    ],
+  },
+  {
     heading: "Agent",
     items: [
       { id: "agent", label: "Defaults & Binaries", keywords: "provider model effort permission cli path override", icon: Sparkles },
@@ -88,7 +117,7 @@ const NAV_GROUPS: {
   {
     heading: "System",
     items: [
-      { id: "about", label: "About & Diagnostics", keywords: "version logs config clear reset sessions", icon: Info },
+      { id: "about", label: "About & Backups", keywords: "version logs config backup clear reset sessions", icon: Info },
     ],
   },
 ];
@@ -190,11 +219,16 @@ export const SettingsView: React.FC<Props> = ({
   onSidebarModeChange,
   prefs,
   onPrefsChange,
+  sessions,
+  agyQuota,
+  onRefreshQuota,
+  initialTab = "general",
+  onOpenOverlayTab,
   onClearSessions,
   onClose,
   notify,
 }) => {
-  const [tab, setTab] = useState<SettingsTab>("general");
+  const [tab, setTab] = useState<SettingsTab>(initialTab);
   const [search, setSearch] = useState("");
   const [confirmClear, setConfirmClear] = useState(false);
 
@@ -250,7 +284,12 @@ export const SettingsView: React.FC<Props> = ({
                   <button
                     key={it.id}
                     type="button"
-                    onClick={() => setTab(it.id)}
+                    onClick={() => {
+                      if (it.id === "providers") onOpenOverlayTab("accounts");
+                      else if (it.id === "extensions") onOpenOverlayTab("extensions");
+                      else if (it.id === "guide") onOpenOverlayTab("guide");
+                      else setTab(it.id);
+                    }}
                     className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[11.5px] font-medium transition ${
                       active
                         ? "bg-zinc-800 text-zinc-100"
@@ -270,6 +309,14 @@ export const SettingsView: React.FC<Props> = ({
       {/* Main Settings Content */}
       <div className="min-w-0 flex-1 overflow-y-auto p-6 sm:p-8">
         <div className="mx-auto max-w-3xl space-y-6">
+          {tab === "usage" && (
+            <UsageView
+              sessions={sessions}
+              agyQuota={agyQuota}
+              onRefreshQuota={onRefreshQuota}
+            />
+          )}
+
           {tab === "general" && (
             <>
               <div>

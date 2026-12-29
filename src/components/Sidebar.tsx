@@ -1,17 +1,16 @@
 import React from "react";
 import { invoke } from "@tauri-apps/api/core";
 import {
-  Blocks,
-  BookOpen,
   Folder,
   FolderOpen,
   GitBranch,
   Loader2,
+  PanelLeftClose,
+  Pencil,
   Pin,
   Plus,
   Search,
   Settings,
-  Users,
   X,
 } from "lucide-react";
 import type { AgentSession, AgentStatus, ProviderId } from "../types";
@@ -69,10 +68,12 @@ interface Props {
   onModeChange: (m: "status" | "project") => void;
   onNewSession: (provider: ProviderId, cwdOverride?: string) => void;
   onSelectSession: (id: string) => void;
+  onRenameStart: (id: string, currentTitle: string) => void;
   onRenameChange: (v: string) => void;
   onRenameCommit: (id: string, nextTitle: string) => void;
   onRenameCancel: () => void;
   onCloseSession: (id: string) => void;
+  onCollapseSidebar: () => void;
   onSelectWorkspace: (path: string) => void;
   onAddWorkspace: () => void;
   onIsolateWorktree: () => void;
@@ -80,7 +81,6 @@ interface Props {
 }
 
 export const Sidebar: React.FC<Props> = ({
-  agents,
   workspaces,
   activeSession,
   activeId,
@@ -95,16 +95,19 @@ export const Sidebar: React.FC<Props> = ({
   onModeChange,
   onNewSession,
   onSelectSession,
+  onRenameStart,
   onRenameChange,
   onRenameCommit,
   onRenameCancel,
   onCloseSession,
+  onCollapseSidebar,
   onSelectWorkspace,
   onAddWorkspace,
   onIsolateWorktree,
   onToggleOverlay,
 }) => {
   const [wsOpen, setWsOpen] = React.useState(false);
+  const [expandedProjects, setExpandedProjects] = React.useState<Record<string, boolean>>({});
   const renderRow = (s: AgentSession) => {
     const isActive = s.id === activeId;
     const isRenaming = renamingId === s.id;
@@ -114,11 +117,16 @@ export const Sidebar: React.FC<Props> = ({
         onClick={() => {
           onSelectSession(s.id);
         }}
+        onDoubleClick={(e) => {
+          e.stopPropagation();
+          onRenameStart(s.id, s.title);
+        }}
         className={`group flex cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-[11.5px] transition ${
           isActive
             ? "bg-zinc-800/90 text-zinc-100"
             : "text-zinc-400 hover:bg-zinc-900 hover:text-zinc-200"
         }`}
+        title="Double-click to rename"
       >
         {s.status === "running" ? (
           <Loader2 size={11} className="shrink-0 animate-spin text-accent-400" />
@@ -157,24 +165,53 @@ export const Sidebar: React.FC<Props> = ({
           </span>
         )}
         {!isRenaming && (
-          <button
-            onClick={(e) => {
-              e.stopPropagation();
-              invoke("stop_session", { sessionId: s.id }).catch(() => {});
-              onCloseSession(s.id);
-            }}
-            className="hidden shrink-0 text-zinc-500 transition hover:text-rose-400 group-hover:inline-flex"
-            aria-label="Close session"
-          >
-            <X size={11} />
-          </button>
+          <div className="hidden shrink-0 items-center gap-0.5 group-hover:flex">
+            <button
+              onClick={(e) => {
+                e.stopPropagation();
+                onRenameStart(s.id, s.title);
+              }}
+              className="rounded p-0.5 text-zinc-500 transition hover:text-zinc-200"
+              aria-label="Rename session"
+              title="Rename"
+            >
+              <Pencil size={10} />
+            </button>
+            <button
+              onClick={(e) => {
+                e.stopPropagation();
+                invoke("stop_session", { sessionId: s.id }).catch(() => {});
+                onCloseSession(s.id);
+              }}
+              className="rounded p-0.5 text-zinc-500 transition hover:text-rose-400"
+              aria-label="Close session"
+              title="Close"
+            >
+              <X size={11} />
+            </button>
+          </div>
         )}
       </div>
     );
   };
 
   return (
-    <aside className="flex w-60 shrink-0 flex-col border-r border-zinc-800/70 bg-zinc-900/35 select-none">
+    <aside className="flex h-full w-60 shrink-0 flex-col border-r border-zinc-800/70 bg-zinc-900/35 select-none">
+      {/* Full-height Sidebar Brand Header (starts from very top!) */}
+      <div className="flex h-[48px] shrink-0 items-center justify-between border-b border-zinc-800/70 px-3">
+        <span className="text-[13.5px] font-semibold tracking-tight text-zinc-100">
+          Handoff
+        </span>
+        <button
+          type="button"
+          onClick={onCollapseSidebar}
+          className="rounded-md p-1.5 text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-100"
+          title="Close sidebar"
+        >
+          <PanelLeftClose size={14} />
+        </button>
+      </div>
+
       <div className="space-y-2 p-2.5">
         <button
           onClick={() => onNewSession(activeSession?.provider ?? "claude")}
@@ -182,54 +219,6 @@ export const Sidebar: React.FC<Props> = ({
         >
           <Plus size={13} strokeWidth={2.5} /> New session
         </button>
-
-        {/* Quick-launch pills (installed CLIs first, clean compact grid) */}
-        <div className="flex flex-wrap gap-1">
-          {(() => {
-            const allPids: ProviderId[] = [
-              "claude",
-              "opencode",
-              "codex",
-              "agy",
-              "gemini",
-              "aider",
-              "cursor",
-              "copilot",
-              "kiro",
-            ];
-            const installed = allPids.filter((id) => agents.find((a) => a.id === id)?.installed);
-            const shown = installed.length >= 2 ? installed : allPids.slice(0, 6);
-            const shortMap: Record<ProviderId, string> = {
-              claude: "CC",
-              opencode: "OC",
-              codex: "CX",
-              agy: "AG",
-              gemini: "GM",
-              aider: "AI",
-              cursor: "CR",
-              copilot: "GH",
-              kiro: "KR",
-            };
-            return shown.map((pid) => {
-              const st = agents.find((a) => a.id === pid);
-              return (
-                <button
-                  key={pid}
-                  onClick={() => onNewSession(pid)}
-                  className="flex min-w-[44px] flex-1 items-center justify-center gap-1 rounded-md border border-zinc-800/90 bg-zinc-950/70 px-1.5 py-1 text-[10px] font-medium text-zinc-300 transition hover:border-zinc-700 hover:bg-zinc-900 hover:text-zinc-100"
-                  title={`New ${PROVIDER_META[pid].label} session (${st?.installed ? "Installed" : "Not installed"})`}
-                >
-                  <span
-                    className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                      st?.installed ? PROVIDER_META[pid].dot : "bg-zinc-700"
-                    }`}
-                  />
-                  {shortMap[pid]}
-                </button>
-              );
-            });
-          })()}
-        </div>
 
         {/* Search + group toggle */}
         <div className="flex items-center gap-1 rounded-lg border border-zinc-800/80 bg-zinc-950 px-2 py-1">
@@ -307,13 +296,46 @@ export const Sidebar: React.FC<Props> = ({
                         <Plus size={11} />
                       </button>
                     </div>
-                    {list.length > 0 ? (
-                      list.map(renderRow)
-                    ) : (
-                      <div className="px-6 py-1 text-[10.5px] text-zinc-600">
-                        No sessions yet
-                      </div>
-                    )}
+                    {(() => {
+                      if (list.length === 0) {
+                        return (
+                          <div className="px-6 py-1 text-[10.5px] text-zinc-600">
+                            No sessions yet
+                          </div>
+                        );
+                      }
+                      const LIMIT = 5;
+                      const isExpanded = Boolean(expandedProjects[cwd]) || Boolean(sessionQuery.trim());
+                      const shown = isExpanded ? list : list.slice(0, LIMIT);
+                      const hiddenCount = list.length - shown.length;
+                      return (
+                        <>
+                          {shown.map(renderRow)}
+                          {hiddenCount > 0 && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setExpandedProjects((p) => ({ ...p, [cwd]: true }))
+                              }
+                              className="w-full rounded-md px-6 py-1 text-left text-[10.5px] font-medium text-zinc-500 transition hover:bg-zinc-900 hover:text-zinc-200"
+                            >
+                              Show {hiddenCount} More
+                            </button>
+                          )}
+                          {isExpanded && list.length > LIMIT && !sessionQuery.trim() && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setExpandedProjects((p) => ({ ...p, [cwd]: false }))
+                              }
+                              className="w-full rounded-md px-6 py-1 text-left text-[10.5px] text-zinc-600 transition hover:bg-zinc-900 hover:text-zinc-300"
+                            >
+                              Show less
+                            </button>
+                          )}
+                        </>
+                      );
+                    })()}
                   </div>
                 );
               });
@@ -397,39 +419,12 @@ export const Sidebar: React.FC<Props> = ({
           </div>
         )}
         <button
-          onClick={() => onToggleOverlay("accounts")}
-          className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 transition ${
-            overlay === "accounts"
-              ? "bg-zinc-800 text-zinc-100"
-              : "text-zinc-400 hover:bg-zinc-800/50 hover:text-zinc-200"
-          }`}
-        >
-          <Users size={13} /> Accounts & Auth
-        </button>
-        <button
-          onClick={() => onToggleOverlay("extensions")}
-          className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 transition ${
-            overlay === "extensions"
-              ? "bg-zinc-800 text-zinc-100"
-              : "text-zinc-400 hover:bg-zinc-800/50 hover:text-zinc-200"
-          }`}
-        >
-          <Blocks size={13} /> MCP & Skills
-        </button>
-        <button
-          onClick={() => onToggleOverlay("guide")}
-          className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 transition ${
-            overlay === "guide"
-              ? "bg-zinc-800 text-zinc-100"
-              : "text-zinc-400 hover:bg-zinc-800/50 hover:text-zinc-200"
-          }`}
-        >
-          <BookOpen size={13} /> Prompts & Guide
-        </button>
-        <button
           onClick={() => onToggleOverlay("settings")}
           className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 transition ${
-            overlay === "settings"
+            overlay === "settings" ||
+            overlay === "accounts" ||
+            overlay === "extensions" ||
+            overlay === "guide"
               ? "bg-zinc-800 text-zinc-100"
               : "text-zinc-400 hover:bg-zinc-800/50 hover:text-zinc-200"
           }`}

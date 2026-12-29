@@ -1,19 +1,23 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import {
+  ArrowLeft,
   Brain,
   Check,
   ChevronRight,
   Coins,
+  Copy,
   FileCode2,
   Folder,
   FolderGit2,
   FolderOpen,
   GitBranch,
+  Loader2,
   Minus,
   Plus,
   RefreshCw,
   RotateCcw,
+  Save,
   Terminal,
   Trash2,
   Wrench,
@@ -80,6 +84,40 @@ export const Inspector: React.FC<Props> = ({
   const [committing, setCommitting] = useState(false);
   const [rawLog, setRawLog] = useState("");
   const [worktrees, setWorktrees] = useState<WorktreeEntry[]>([]);
+  const [previewPath, setPreviewPath] = useState<string | null>(null);
+  const [previewText, setPreviewText] = useState("");
+  const [previewSaved, setPreviewSaved] = useState("");
+  const [previewImg, setPreviewImg] = useState<string | null>(null);
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [previewError, setPreviewError] = useState<string | null>(null);
+
+  const openInlinePreview = useCallback(
+    (fullPath: string) => {
+      setPreviewPath(fullPath);
+      setPreviewLoading(true);
+      setPreviewError(null);
+      setPreviewImg(null);
+      setPreviewText("");
+      setPreviewSaved("");
+      const isImg = /\.(png|jpe?g|webp|gif|svg|bmp)$/i.test(fullPath);
+      if (isImg) {
+        invoke<string>("read_image_data_url", { path: fullPath })
+          .then((url) => setPreviewImg(url))
+          .catch((e) => setPreviewError(String(e)))
+          .finally(() => setPreviewLoading(false));
+      } else {
+        invoke<string>("read_file_text", { path: fullPath })
+          .then((txt) => {
+            setPreviewText(txt);
+            setPreviewSaved(txt);
+          })
+          .catch((e) => setPreviewError(String(e)))
+          .finally(() => setPreviewLoading(false));
+      }
+      onOpenFile(fullPath);
+    },
+    [onOpenFile]
+  );
 
   useEffect(() => {
     if (inspectorTab === "logs") {
@@ -147,7 +185,7 @@ export const Inspector: React.FC<Props> = ({
         <div key={entry.path}>
           <button
             type="button"
-            onClick={() => (entry.is_dir ? toggleDir(entry.path) : onOpenFile(entry.path))}
+            onClick={() => (entry.is_dir ? toggleDir(entry.path) : openInlinePreview(entry.path))}
             style={{ paddingLeft: `${depth * 12 + 6}px` }}
             className="flex w-full items-center gap-1.5 rounded-md py-1 pr-2 text-left font-mono text-[10.5px] text-zinc-300 transition hover:bg-zinc-900 hover:text-zinc-100"
             title={entry.path}
@@ -194,8 +232,80 @@ export const Inspector: React.FC<Props> = ({
   };
 
   return (
-    <aside className="flex w-80 shrink-0 flex-col border-l border-zinc-800/70 bg-zinc-900/35 text-xs">
-      <div className="flex shrink-0 border-b border-zinc-800/80 text-[10.5px]">
+    <aside className="flex w-[380px] shrink-0 flex-col border-l border-zinc-800/70 bg-zinc-900/35 text-xs">
+      {previewPath && (
+        <div className="flex min-h-0 flex-1 flex-col bg-zinc-950">
+          <div className="flex h-[44px] shrink-0 items-center justify-between gap-2 border-b border-zinc-800 bg-zinc-900/60 px-3">
+            <button
+              type="button"
+              onClick={() => setPreviewPath(null)}
+              className="inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-1 text-[11px] font-medium text-zinc-300 hover:bg-zinc-800 hover:text-zinc-100"
+            >
+              <ArrowLeft size={12} /> Back
+            </button>
+            <span className="min-w-0 flex-1 truncate font-mono text-[11px] font-semibold text-zinc-100" title={previewPath}>
+              {previewPath.split(/[\\/]/).pop()}
+            </span>
+            <div className="flex shrink-0 items-center gap-1">
+              <button
+                type="button"
+                onClick={() => {
+                  navigator.clipboard.writeText(previewPath);
+                  notify("Copied path");
+                }}
+                className="rounded p-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
+                title="Copy path"
+              >
+                <Copy size={12} />
+              </button>
+              {!previewImg && !previewError && previewText !== previewSaved && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    invoke("write_file_text", { path: previewPath, content: previewText })
+                      .then(() => {
+                        setPreviewSaved(previewText);
+                        onRefreshGit();
+                        notify("Saved file");
+                      })
+                      .catch((e) => notify(String(e)));
+                  }}
+                  className="inline-flex items-center gap-1 rounded bg-accent-600 px-2 py-1 text-[10.5px] font-medium text-white hover:bg-accent-500"
+                >
+                  <Save size={11} /> Save
+                </button>
+              )}
+            </div>
+          </div>
+          <div className="min-h-0 flex-1 overflow-auto">
+            {previewLoading ? (
+              <div className="flex h-full items-center justify-center gap-2 text-zinc-400">
+                <Loader2 size={13} className="animate-spin text-accent-400" /> Loading…
+              </div>
+            ) : previewError ? (
+              <div className="p-4 text-[11px] text-rose-300">{previewError}</div>
+            ) : previewImg ? (
+              <div className="flex h-full items-center justify-center p-4">
+                <img
+                  src={previewImg}
+                  alt={previewPath}
+                  className="max-h-full max-w-full rounded-lg border border-zinc-800 object-contain"
+                />
+              </div>
+            ) : (
+              <textarea
+                value={previewText}
+                onChange={(e) => setPreviewText(e.target.value)}
+                spellCheck={false}
+                className="h-full min-h-[400px] w-full resize-none bg-zinc-950 p-3 font-mono text-[11px] leading-[1.6] text-zinc-200 outline-none"
+              />
+            )}
+          </div>
+        </div>
+      )}
+      {!previewPath && (
+      <>
+      <div className="flex shrink-0 border-b border-zinc-800/80 text-[10px]">
         {(
           [
             ["files", "Files", FolderGit2],
@@ -344,7 +454,7 @@ export const Inspector: React.FC<Props> = ({
                           <button
                             key={fp}
                             type="button"
-                            onClick={() => onOpenFile(fp)}
+                            onClick={() => openInlinePreview(fp)}
                             className="flex w-full items-center justify-between gap-2 rounded-md bg-zinc-950 px-2 py-1.5 text-left text-zinc-300 hover:bg-zinc-900"
                             title={fp}
                           >
@@ -460,7 +570,7 @@ export const Inspector: React.FC<Props> = ({
                             onClick={() => {
                               const sep = session.cwd.includes("\\") ? "\\" : "/";
                               const full = `${session.cwd.replace(/[\\/]+$/, "")}${sep}${rel.replace(/\//g, sep)}`;
-                              onOpenFile(full);
+                              openInlinePreview(full);
                             }}
                             className="shrink-0 rounded p-1 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-100"
                             title="Open in inline editor"
@@ -698,6 +808,8 @@ export const Inspector: React.FC<Props> = ({
           </div>
         )}
       </div>
+      </>
+      )}
     </aside>
   );
 };
