@@ -46,7 +46,7 @@ export const PromptDotsNav: React.FC<Props> = ({ messages, activeIndex, onJump }
 
   return (
     <div
-      className="pointer-events-auto absolute left-2.5 top-1/2 z-20 hidden -translate-y-1/2 sm:block"
+      className="pointer-events-auto absolute left-2.5 top-1/2 z-20 hidden -translate-y-1/2 @[880px]:block"
       onMouseLeave={() => setHoveredIdx(null)}
     >
       <div className="flex flex-col items-center gap-1 py-1.5 px-1">

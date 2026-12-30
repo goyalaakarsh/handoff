@@ -1,21 +1,21 @@
 import { useEffect, useState } from "react";
 import { getCurrentZoom } from "../zoom";
 
-export const DEFAULT_SIDEBAR_W = 240;
+export const DEFAULT_SIDEBAR_W = 230;
 export const MIN_SIDEBAR_W = 190;
-export const MAX_SIDEBAR_W = 360;
+export const MAX_SIDEBAR_W = 340;
 
-export const DEFAULT_INSPECTOR_W = 380;
-export const MIN_INSPECTOR_W = 280;
-export const MAX_INSPECTOR_W = 680;
+export const DEFAULT_INSPECTOR_W = 250;
+export const MIN_INSPECTOR_W = 200;
+export const MAX_INSPECTOR_W = 520;
 
 export const DEFAULT_TERMINAL_H = 240;
 export const MIN_TERMINAL_H = 120;
 export const MAX_TERMINAL_H = 520;
 
-export const MIN_CENTER_W = 420;
+export const MIN_CENTER_W = 440;
 export const MIN_MAIN_H = 240;
-export const CHROME_VERTICAL_H = 78; // 34px tabs + 44px topbar
+export const CHROME_VERTICAL_H = 78; // 38px topbar + 40px chat header
 
 export interface EffectiveViewport {
   vw: number;

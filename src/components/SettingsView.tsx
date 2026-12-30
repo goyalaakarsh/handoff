@@ -246,7 +246,8 @@ export const SettingsView: React.FC<Props> = ({
   }, [search]);
 
   return (
-    <div className="@container fixed inset-0 z-40 flex flex-col overflow-hidden bg-zinc-950 text-xs @[720px]:flex-row">
+    <div className="@container fixed inset-0 z-40 overflow-hidden bg-zinc-950 text-xs">
+      <div className="flex h-full w-full flex-col overflow-hidden @[720px]:flex-row">
       {/* Compact Top Bar for narrow / high-zoom viewports */}
       <div className="flex shrink-0 items-center gap-2 overflow-x-auto border-b border-zinc-800/80 bg-zinc-900/50 px-3 py-2 @[720px]:hidden">
         <button
@@ -1296,6 +1297,7 @@ export const SettingsView: React.FC<Props> = ({
             </div>
           )}
         </div>
+      </div>
       </div>
     </div>
   );

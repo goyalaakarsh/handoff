@@ -12,7 +12,6 @@ import {
   Loader2,
   MessageSquare,
   MoreHorizontal,
-  PanelLeftClose,
   Pencil,
   Pin,
   Plus,
@@ -133,7 +132,6 @@ export const Sidebar: React.FC<Props> = React.memo(({
   onForkSession,
   showArchived = false,
   onToggleShowArchived,
-  onCollapseSidebar,
   onAddWorkspace,
   onRemoveWorkspace,
   onReorderWorkspaces,
@@ -452,22 +450,7 @@ export const Sidebar: React.FC<Props> = React.memo(({
       >
         <span className="h-full w-[1px] bg-transparent transition-colors group-hover/sbres:w-[2px] group-hover/sbres:bg-zinc-500/70" />
       </div>
-      {/* Full-height Sidebar Brand Header (toggle pinned on left for zero cursor jump!) */}
-      <div className="flex h-[48px] shrink-0 items-center gap-2 border-b border-zinc-800/70 px-3">
-        <button
-          type="button"
-          onClick={onCollapseSidebar}
-          className="rounded-md p-1.5 text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-100"
-          title="Close sidebar (Ctrl+Shift+B)"
-          aria-label="Close sidebar"
-        >
-          <PanelLeftClose size={14} />
-        </button>
-        <span className="text-[13.5px] font-semibold tracking-tight text-zinc-100">
-          Handoff
-        </span>
-      </div>
-
+      {/* Prominent New Session + Search + Group toggle */}
       <div className="space-y-2 p-2.5">
         <button
           onClick={() => onNewSession(activeSession?.provider ?? "claude")}

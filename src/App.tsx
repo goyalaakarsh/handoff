@@ -13,16 +13,15 @@ import {
   Download,
   Folder,
   FolderSearch,
+  FolderTree,
   GitBranch,
   Link2,
   ListChecks,
   Loader2,
   LogIn,
+  MessageSquare,
   Moon,
   MoreVertical,
-  PanelLeftOpen,
-  PanelRightClose,
-  PanelRightOpen,
   Paperclip,
   Pencil,
   Pin,
@@ -541,15 +540,11 @@ export default function App() {
       return false;
     }
   });
-  const [inspectorTab, setInspectorTab] = useState<InspectorTab>(() => {
-    try {
-      const v = localStorage.getItem("ho_inspector_tab_v1");
-      if (v === "activity" || v === "tools" || v === "thoughts") return "activity";
-      return "files";
-    } catch {
-      return "files";
-    }
-  });
+  const [inspectorTab, setInspectorTab] = useState<InspectorTab>("files");
+  const [filesModeSignal, setFilesModeSignal] = useState<{
+    id: number;
+    mode: "tree" | "changes";
+  } | null>(null);
   const [usagePopoverOpen, setUsagePopoverOpen] = useState(false);
   const usagePopoverRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
@@ -661,7 +656,7 @@ export default function App() {
   const [activeWorkspaceTabId, setActiveWorkspaceTabId] = useState<string>("");
   const [confirmDiscardAll, setConfirmDiscardAll] = useState(false);
   const [discardFileTarget, setDiscardFileTarget] = useState<string | null>(null);
-  const [externalDiffFile] = useState<{ id: number; path: string } | null>(null);
+  const [externalDiffFile, setExternalDiffFile] = useState<{ id: number; path: string } | null>(null);
   const [quotaPopoverOpen, setQuotaPopoverOpen] = useState(false);
   const quotaPopoverRef = useRef<HTMLDivElement | null>(null);
   const [diffStat, setDiffStat] = useState("");
@@ -688,6 +683,15 @@ export default function App() {
     sidebarPrefW,
     inspectorPrefW
   );
+  // Auto-collapse Files panel when viewport narrows with Chats panel open
+  const prevVwRef = useRef<number>(layoutBudget.vw);
+  useEffect(() => {
+    const prevVw = prevVwRef.current;
+    prevVwRef.current = layoutBudget.vw;
+    if (prevVw >= 1040 && layoutBudget.vw < 1040 && sidebarOpen && inspectorOpen) {
+      setInspectorOpen(false);
+    }
+  }, [layoutBudget.vw, sidebarOpen, inspectorOpen]);
   const [theme, setTheme] = useState<"dark" | "light">(() => {
     try {
       return localStorage.getItem("ho_theme") === "light" ? "light" : "dark";
@@ -1202,13 +1206,11 @@ export default function App() {
 
   const openWorkspaceDiff = useCallback((relPath: string) => {
     const clean = relPath.replace(/\\/g, "/");
-    const title = clean.split("/").pop() || clean;
-    const id = `diff:${clean.toLowerCase()}`;
-    setWorkspaceTabs((prev) => {
-      if (prev.some((t) => t.id === id)) return prev;
-      return [...prev, { id, kind: "diff", title, filePath: clean }];
-    });
-    setActiveWorkspaceTabId(id);
+    const now = Date.now();
+    setInspectorTab("files");
+    setFilesModeSignal({ id: now, mode: "changes" });
+    setExternalDiffFile({ id: now, path: clean });
+    setInspectorOpen(true);
   }, []);
 
   const refreshGitInfo = useCallback((cwd: string, includeDiffStat = false) => {
@@ -3004,7 +3006,7 @@ export default function App() {
 
   return (
     <div
-      className="relative flex h-full w-full flex-row overflow-hidden bg-zinc-950 text-zinc-100"
+      className="relative flex h-full w-full flex-col overflow-hidden bg-zinc-950 text-zinc-100"
       onDragOver={(e) => {
         const types = Array.from(e.dataTransfer?.types ?? []);
         if (types.includes("Files") || types.includes("application/x-handoff-file")) {
@@ -3029,127 +3031,6 @@ export default function App() {
         </div>
       )}
 
-      {/* Full-Height Sidebar (starts from top: 0 to bottom: 0) */}
-      {sidebarOpen && (
-        <Sidebar
-          agents={agents}
-          workspaces={cfg.workspaces}
-          sessions={sessions}
-          activeSession={activeSession}
-          activeId={activeId}
-          overlay={overlay}
-          sessionQuery={sessionQuery}
-          sidebarMode={sidebarMode}
-          renamingId={renamingId}
-          renameDraft={renameDraft}
-          statusBuckets={statusBuckets}
-          groupedSessions={groupedSessions}
-          onQueryChange={setSessionQuery}
-          onModeChange={setSidebarMode}
-          onNewSession={spawnSession}
-          onSelectSession={(id) => {
-            setActiveId(id);
-            setOverlay("none");
-          }}
-          onRenameStart={(id, curTitle) => {
-            setRenamingId(id);
-            setRenameDraft(curTitle);
-          }}
-          onRenameChange={setRenameDraft}
-          onRenameCommit={(id, nextTitle) => {
-            setSessions((prev) =>
-              prev.map((s) =>
-                s.id === id
-                  ? {
-                      ...s,
-                      title: nextTitle,
-                      titleSource:
-                        nextTitle.trim() && nextTitle !== s.title
-                          ? "manual"
-                          : s.titleSource,
-                    }
-                  : s
-              )
-            );
-            setRenamingId(null);
-          }}
-          onRenameCancel={() => setRenamingId(null)}
-          onCollapseSidebar={() => setSidebarOpen(false)}
-          onCloseSession={(id) => {
-            const target = sessions.find((x) => x.id === id);
-            if (target) closedStackRef.current.push(target);
-            invoke("db_delete_session", { id }).catch(() => {});
-            setSessions((prev) => {
-              const next = prev.filter((x) => x.id !== id);
-              if (activeId === id) setActiveId(next[0]?.id ?? null);
-              return next;
-            });
-          }}
-          onArchiveSession={(id) => {
-            setSessions((prev) =>
-              prev.map((x) => (x.id === id ? { ...x, archived: !x.archived } : x))
-            );
-            const target = sessions.find((x) => x.id === id);
-            if (target && !target.archived) {
-              setOpenTabIds((prev) => prev.filter((tid) => tid !== id));
-            }
-          }}
-          showArchived={showArchived}
-          onToggleShowArchived={() => setShowArchived((v) => !v)}
-          onTogglePin={(id) => {
-            setSessions((prev) =>
-              prev.map((x) => (x.id === id ? { ...x, pinned: !x.pinned } : x))
-            );
-          }}
-          onForkSession={(src) => forkSession(src)}
-          onSelectWorkspace={(path) => {
-            if (activeSession && activeSession.messages.length === 0) {
-              updateActiveSession({ cwd: path });
-              notify(`Workspace: ${folderLabel(path)}`);
-            } else {
-              spawnSession(activeSession?.provider ?? "agy", path);
-              notify(`Started new session in ${folderLabel(path)}`);
-            }
-          }}
-          onAddWorkspace={async () => {
-            const picked = await invoke<string | null>("pick_folder", {
-              title: "Add Project / Workspace Folder",
-            });
-            if (picked) {
-              if (!cfg.workspaces.includes(picked)) {
-                persistConfig({ ...cfg, workspaces: [picked, ...cfg.workspaces] });
-              }
-              spawnSession(activeSession?.provider ?? "agy", picked);
-            }
-          }}
-          onReorderWorkspaces={(next) => {
-            persistConfig({ ...cfg, workspaces: next });
-          }}
-          onRemoveWorkspace={(path) => {
-            persistConfig({
-              ...cfg,
-              workspaces: cfg.workspaces.filter((w) => w !== path),
-            });
-          }}
-          onIsolateWorktree={isolateInWorktree}
-          isOverlayDrawer={layoutBudget.sidebarOverlay}
-          maxAllowedWidth={layoutBudget.maxSidebarW}
-          onWidthChange={setSidebarPrefW}
-          onToggleOverlay={(view) => {
-            if (view === "accounts") {
-              setSettingsInitialTab("providers");
-              setOverlay("settings");
-            } else if (view === "extensions") {
-              setSettingsInitialTab("extensions");
-              setOverlay("settings");
-            } else {
-              setSettingsInitialTab("general");
-              setOverlay((o) => (o === "settings" ? "none" : "settings"));
-            }
-          }}
-        />
-      )}
-
       {/* Subtle backdrop when Sidebar floats as an overlay drawer */}
       {sidebarOpen && layoutBudget.sidebarOverlay && (
         <div
@@ -3159,7 +3040,7 @@ export default function App() {
         />
       )}
 
-      {/* Subtle backdrop when Inspector floats as an overlay drawer */}
+      {/* Subtle backdrop when Files panel floats as an overlay drawer */}
       {inspectorOpen && layoutBudget.inspectorOverlay && (
         <div
           aria-hidden="true"
@@ -3168,149 +3049,10 @@ export default function App() {
         />
       )}
 
-      {/* Right Column: Session Tabs Bar + TopBar + Main Workspace + Slim StatusBar */}
-      <div className="@container flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-      {/* Session Tabs Bar (above topbar, uniform width, starts right of sidebar) */}
-      {openTabIds.length > 0 && (
-        <div
-          role="tablist"
-          aria-label="Open sessions"
-          className="flex h-[34px] shrink-0 items-center gap-1 overflow-x-auto border-b border-zinc-800/80 bg-zinc-950 px-2 select-none"
-        >
-          {openTabIds.map((tid) => {
-            const tabSession = sessions.find((s) => s.id === tid);
-            if (!tabSession) return null;
-            const isTabActive = tid === activeId;
-            const folderName = folderLabel(tabSession.cwd);
-            const initial = (folderName[0] || "C").toUpperCase();
-            return (
-              <div
-                key={tid}
-                data-tab-id={tid}
-                role="tab"
-                title={`${tabSession.title}\n${getProviderMeta(tabSession.provider).label} · ${folderName}`}
-                draggable
-                onDragStart={() => setDragTabId(tid)}
-                onDragOver={(e) => {
-                  if (dragTabId && dragTabId !== tid) e.preventDefault();
-                }}
-                onDrop={(e) => {
-                  e.preventDefault();
-                  if (!dragTabId || dragTabId === tid) return;
-                  setOpenTabIds((prev) => {
-                    const next = prev.filter((id) => id !== dragTabId);
-                    const idx = next.indexOf(tid);
-                    if (idx >= 0) next.splice(idx, 0, dragTabId);
-                    else next.push(dragTabId);
-                    try {
-                      localStorage.setItem("ho_open_tabs_v1", JSON.stringify(next));
-                    } catch {
-                      /* ignore */
-                    }
-                    return next;
-                  });
-                  setDragTabId(null);
-                }}
-                onDragEnd={() => setDragTabId(null)}
-                onContextMenu={(e) => {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  const z = getCurrentZoom() || 1;
-                  const vw = window.innerWidth / z;
-                  const vh = window.innerHeight / z;
-                  setTabCtxMenu({
-                    tid,
-                    x: Math.min(e.clientX / z, vw - 190),
-                    y: Math.min(e.clientY / z, vh - 170),
-                  });
-                }}
-                onAuxClick={(e) => {
-                  if (e.button === 1) {
-                    e.preventDefault();
-                    setOpenTabIds((prev) => {
-                      const idx = prev.indexOf(tid);
-                      const next = prev.filter((id) => id !== tid);
-                      try {
-                        localStorage.setItem("ho_open_tabs_v1", JSON.stringify(next));
-                      } catch {
-                        /* ignore */
-                      }
-                      if (tid === activeId && next.length > 0) {
-                        setActiveId(next[Math.min(idx, next.length - 1)]);
-                      }
-                      return next;
-                    });
-                  }
-                }}
-                aria-selected={isTabActive}
-                onClick={() => {
-                  setActiveId(tid);
-                  setOverlay("none");
-                }}
-                className={`group/tab relative flex h-[25px] min-w-[96px] max-w-[176px] flex-1 cursor-pointer items-center gap-1.5 rounded-md px-2 text-[11px] transition-colors ${
-                  isTabActive
-                    ? "bg-zinc-800/95 text-zinc-100"
-                    : "text-zinc-400 hover:bg-zinc-900 hover:text-zinc-200"
-                } ${dragTabId === tid ? "opacity-50" : ""}`}
-              >
-                <span className="flex h-4 w-4 shrink-0 items-center justify-center rounded bg-zinc-800/90 text-[9px] font-semibold text-zinc-300 ring-1 ring-zinc-700/60">
-                  {initial}
-                </span>
-                <span className="min-w-0 flex-1 truncate">{tabSession.title}</span>
-                {tabSession.status === "running" && (
-                  <span className="inline-flex shrink-0 items-center gap-1 font-mono text-[9.5px] text-accent-400">
-                    <Loader2 size={9} className="animate-spin" />
-                  </span>
-                )}
-                {tabSession.status === "error" && (
-                  <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-rose-400" />
-                )}
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setOpenTabIds((prev) => {
-                      const idx = prev.indexOf(tid);
-                      const next = prev.filter((id) => id !== tid);
-                      try {
-                        localStorage.setItem("ho_open_tabs_v1", JSON.stringify(next));
-                      } catch {
-                        /* ignore */
-                      }
-                      if (tid === activeId && next.length > 0) {
-                        setActiveId(next[Math.min(idx, next.length - 1)]);
-                      }
-                      return next;
-                    });
-                  }}
-                  aria-label={`Close tab ${tabSession.title}`}
-                  className={`flex h-4 w-4 shrink-0 items-center justify-center rounded text-zinc-500 transition-colors hover:bg-zinc-700 hover:text-zinc-100 ${
-                    isTabActive ? "opacity-100" : "opacity-0 group-hover/tab:opacity-100"
-                  }`}
-                >
-                  <X size={10} />
-                </button>
-              </div>
-            );
-          })}
-          <button
-            type="button"
-            onClick={() => spawnSession(activeSession?.provider ?? "agy")}
-            aria-label="New session tab"
-            title="New tab (Ctrl+Shift+N)"
-            className="ml-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-zinc-500 transition-colors hover:bg-zinc-800 hover:text-zinc-200"
-          >
-            <Plus size={13} />
-          </button>
-        </div>
-      )}
-
-      {/* Calm Minimal TopBar */}
-      <header className="relative z-30 flex h-[44px] shrink-0 items-center justify-between gap-2 border-b border-zinc-800/80 bg-zinc-950 px-3 select-none">
-        {activeSession?.status === "running" && (
-          <div className="ho-progress-track pointer-events-none absolute inset-x-0 bottom-0 h-[2px]" />
-        )}
-        <div className="flex min-w-0 items-center gap-2">
+      {/* Global Top Bar: [Hamburger + Panel Toggles] | [Tabs +] | [Global Actions] */}
+      <div className="relative z-40 flex h-[38px] shrink-0 items-center justify-between gap-2 border-b border-zinc-800/80 bg-zinc-950 px-2 select-none">
+        {/* Left: Hamburger Menu + Toggle Files + Toggle Chats */}
+        <div className="flex shrink-0 items-center gap-0.5">
           <AppMenu
             groups={[
               {
@@ -3348,14 +3090,14 @@ export default function App() {
                 label: "View",
                 items: [
                   {
-                    label: sidebarOpen ? "Hide Sidebar" : "Show Sidebar",
-                    shortcut: "Ctrl+Shift+B",
-                    onClick: () => setSidebarOpen((v) => !v),
-                  },
-                  {
-                    label: inspectorOpen ? "Hide Right Panel" : "Show Right Panel",
+                    label: inspectorOpen ? "Hide Files Panel" : "Show Files Panel",
                     shortcut: "Ctrl+Shift+E",
                     onClick: () => setInspectorOpen((v) => !v),
+                  },
+                  {
+                    label: sidebarOpen ? "Hide Chats Panel" : "Show Chats Panel",
+                    shortcut: "Ctrl+Shift+B",
+                    onClick: () => setSidebarOpen((v) => !v),
                   },
                   {
                     label: "Files & Diff",
@@ -3436,93 +3178,171 @@ export default function App() {
               },
             ]}
           />
-          {!sidebarOpen && (
-            <>
-              <button
-                onClick={() => setSidebarOpen(true)}
-                className="rounded-md p-1.5 text-zinc-400 transition hover:bg-zinc-900 hover:text-zinc-100"
-                title="Open sidebar"
-              >
-                <PanelLeftOpen size={14} />
-              </button>
-              <button
-                type="button"
-                onClick={() => setOverlay("none")}
-                className="text-[13px] font-semibold tracking-tight text-zinc-100 transition hover:text-accent-400"
-              >
-                Handoff
-              </button>
-              {activeSession && <span className="text-zinc-700">/</span>}
-            </>
-          )}
-          {activeSession && (
-            <>
-              {headerRenaming ? (
-                <input
-                  autoFocus
-                  value={headerRenameDraft}
-                  onChange={(e) => setHeaderRenameDraft(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter") {
-                      const trimmed = headerRenameDraft.trim();
-                      updateActiveSession({
-                        title: trimmed || activeSession.title,
-                        titleSource:
-                          trimmed && trimmed !== activeSession.title
-                            ? "manual"
-                            : activeSession.titleSource,
-                      });
-                      setHeaderRenaming(false);
-                    } else if (e.key === "Escape") {
-                      setHeaderRenaming(false);
-                    }
-                  }}
-                  onBlur={() => {
-                    const trimmed = headerRenameDraft.trim();
-                    updateActiveSession({
-                      title: trimmed || activeSession.title,
-                      titleSource:
-                        trimmed && trimmed !== activeSession.title
-                          ? "manual"
-                          : activeSession.titleSource,
-                    });
-                    setHeaderRenaming(false);
-                  }}
-                  className="w-full min-w-[120px] max-w-64 rounded-md border border-zinc-600 bg-zinc-900 px-2 py-0.5 text-[12.5px] font-medium text-zinc-100"
-                />
-              ) : (
-                <span
-                  onDoubleClick={() => {
-                    setHeaderRenameDraft(activeSession.title);
-                    setHeaderRenaming(true);
-                  }}
-                  title="Double-click to rename"
-                  className="cursor-text truncate text-[12.5px] font-medium text-zinc-200"
-                >
-                  {activeSession.title}
-                </span>
-              )}
-              {activeSession.branch && (
-                <span className="hidden items-center gap-1 rounded-full bg-zinc-900 px-2 py-0.5 font-mono text-[10px] text-accent-300 @[560px]:inline-flex">
-                  <GitBranch size={10} /> {activeSession.branch}
-                </span>
-              )}
-            </>
-          )}
+          <button
+            type="button"
+            onClick={() => setInspectorOpen((v) => !v)}
+            className={`rounded-md p-1.5 transition ${
+              inspectorOpen
+                ? "bg-zinc-800 text-zinc-100"
+                : "text-zinc-400 hover:bg-zinc-800/70 hover:text-zinc-100"
+            }`}
+            title={inspectorOpen ? "Collapse files panel (Ctrl+Shift+E)" : "Expand files panel (Ctrl+Shift+E)"}
+            aria-label={inspectorOpen ? "Collapse files panel" : "Expand files panel"}
+          >
+            <FolderTree size={14} />
+          </button>
+          <button
+            type="button"
+            onClick={() => setSidebarOpen((v) => !v)}
+            className={`rounded-md p-1.5 transition ${
+              sidebarOpen
+                ? "bg-zinc-800 text-zinc-100"
+                : "text-zinc-400 hover:bg-zinc-800/70 hover:text-zinc-100"
+            }`}
+            title={sidebarOpen ? "Collapse chats panel (Ctrl+Shift+B)" : "Expand chats panel (Ctrl+Shift+B)"}
+            aria-label={sidebarOpen ? "Collapse chats panel" : "Expand chats panel"}
+          >
+            <MessageSquare size={14} />
+          </button>
         </div>
 
-        <div className="flex shrink-0 items-center gap-1">
-          {changedFiles.length > 0 && (
-            <button
-              onClick={() => {
-                setInspectorTab("files");
-                setInspectorOpen(true);
-              }}
-              className="rounded-md bg-zinc-900 px-2 py-1 text-[11px] font-medium text-amber-300 ring-1 ring-zinc-800 transition hover:bg-zinc-800"
-            >
-              {changedFiles.length} changed
-            </button>
-          )}
+        {/* Center: Existing Session Tabs Bar */}
+        <div className="mx-0.5 h-4 w-px shrink-0 bg-zinc-800" aria-hidden="true" />
+        <div
+          role="tablist"
+          aria-label="Open sessions"
+          className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto px-1"
+        >
+          {openTabIds.map((tid) => {
+            const tabSession = sessions.find((s) => s.id === tid);
+            if (!tabSession) return null;
+            const isTabActive = tid === activeId;
+            const folderName = folderLabel(tabSession.cwd);
+            const initial = (folderName[0] || "C").toUpperCase();
+            return (
+              <div
+                key={tid}
+                data-tab-id={tid}
+                role="tab"
+                title={`${tabSession.title}\n${getProviderMeta(tabSession.provider).label} · ${folderName}`}
+                draggable
+                onDragStart={() => setDragTabId(tid)}
+                onDragOver={(e) => {
+                  if (dragTabId && dragTabId !== tid) e.preventDefault();
+                }}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  if (!dragTabId || dragTabId === tid) return;
+                  setOpenTabIds((prev) => {
+                    const next = prev.filter((id) => id !== dragTabId);
+                    const idx = next.indexOf(tid);
+                    if (idx >= 0) next.splice(idx, 0, dragTabId);
+                    else next.push(dragTabId);
+                    try {
+                      localStorage.setItem("ho_open_tabs_v1", JSON.stringify(next));
+                    } catch {
+                      /* ignore */
+                    }
+                    return next;
+                  });
+                  setDragTabId(null);
+                }}
+                onDragEnd={() => setDragTabId(null)}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  const z = getCurrentZoom() || 1;
+                  const vw = window.innerWidth / z;
+                  const vh = window.innerHeight / z;
+                  setTabCtxMenu({
+                    tid,
+                    x: Math.min(e.clientX / z, vw - 190),
+                    y: Math.min(e.clientY / z, vh - 170),
+                  });
+                }}
+                onAuxClick={(e) => {
+                  if (e.button === 1) {
+                    e.preventDefault();
+                    setOpenTabIds((prev) => {
+                      const idx = prev.indexOf(tid);
+                      const next = prev.filter((id) => id !== tid);
+                      try {
+                        localStorage.setItem("ho_open_tabs_v1", JSON.stringify(next));
+                      } catch {
+                        /* ignore */
+                      }
+                      if (tid === activeId && next.length > 0) {
+                        setActiveId(next[Math.min(idx, next.length - 1)]);
+                      }
+                      return next;
+                    });
+                  }
+                }}
+                aria-selected={isTabActive}
+                onClick={() => {
+                  setActiveId(tid);
+                  setOverlay("none");
+                }}
+                className={`group/tab relative flex h-[26px] min-w-[96px] max-w-[184px] flex-1 cursor-pointer items-center gap-1.5 rounded-md px-2 text-[11px] transition-colors ${
+                  isTabActive
+                    ? "bg-zinc-800/95 text-zinc-100"
+                    : "text-zinc-400 hover:bg-zinc-900 hover:text-zinc-200"
+                } ${dragTabId === tid ? "opacity-50" : ""}`}
+              >
+                <span className="flex h-4 w-4 shrink-0 items-center justify-center rounded bg-zinc-800/90 text-[9px] font-semibold text-zinc-300 ring-1 ring-zinc-700/60">
+                  {initial}
+                </span>
+                <span className="min-w-0 flex-1 truncate">{tabSession.title}</span>
+                {tabSession.status === "running" && (
+                  <span className="inline-flex shrink-0 items-center gap-1 font-mono text-[9.5px] text-accent-400">
+                    <Loader2 size={9} className="animate-spin" />
+                  </span>
+                )}
+                {tabSession.status === "error" && (
+                  <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-rose-400" />
+                )}
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setOpenTabIds((prev) => {
+                      const idx = prev.indexOf(tid);
+                      const next = prev.filter((id) => id !== tid);
+                      try {
+                        localStorage.setItem("ho_open_tabs_v1", JSON.stringify(next));
+                      } catch {
+                        /* ignore */
+                      }
+                      if (tid === activeId && next.length > 0) {
+                        setActiveId(next[Math.min(idx, next.length - 1)]);
+                      }
+                      return next;
+                    });
+                  }}
+                  aria-label={`Close tab ${tabSession.title}`}
+                  className={`flex h-4 w-4 shrink-0 items-center justify-center rounded text-zinc-500 transition-colors hover:bg-zinc-700 hover:text-zinc-100 ${
+                    isTabActive ? "opacity-100" : "opacity-0 group-hover/tab:opacity-100"
+                  }`}
+                >
+                  <X size={10} />
+                </button>
+              </div>
+            );
+          })}
+          <button
+            type="button"
+            onClick={() => spawnSession(activeSession?.provider ?? "agy")}
+            aria-label="New session tab"
+            title="New tab (Ctrl+Shift+N)"
+            className="ml-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-zinc-500 transition-colors hover:bg-zinc-800 hover:text-zinc-200"
+          >
+            <Plus size={13} />
+          </button>
+        </div>
+
+        {/* Right: Global Actions / Navigation */}
+        <div className="mx-0.5 h-4 w-px shrink-0 bg-zinc-800" aria-hidden="true" />
+        <div className="flex shrink-0 items-center gap-0.5">
           <div ref={extMenuRef} className="relative">
             <button
               type="button"
@@ -3530,7 +3350,7 @@ export default function App() {
               className={`rounded-md p-1.5 transition ${
                 extOpen
                   ? "bg-zinc-800 text-zinc-100"
-                  : "text-zinc-400 hover:bg-zinc-900 hover:text-zinc-100"
+                  : "text-zinc-400 hover:bg-zinc-800/70 hover:text-zinc-100"
               }`}
               title="Extensions (MCP, Plugins, Skills)"
               aria-label="Extensions"
@@ -3660,16 +3480,12 @@ export default function App() {
           </div>
           <button
             type="button"
-            onClick={() => setInspectorOpen((v) => !v)}
-            className={`rounded-md p-1.5 transition ${
-              inspectorOpen
-                ? "bg-zinc-800 text-zinc-100"
-                : "text-zinc-400 hover:bg-zinc-900 hover:text-zinc-100"
-            }`}
-            title={inspectorOpen ? "Close panel (Ctrl+Shift+E)" : "Open panel (Ctrl+Shift+E)"}
-            aria-label={inspectorOpen ? "Close right panel" : "Open right panel"}
+            onClick={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
+            className="rounded-md p-1.5 text-zinc-400 transition hover:bg-zinc-800/70 hover:text-zinc-100"
+            title={theme === "dark" ? "Switch to light mode" : "Switch to dark mode"}
+            aria-label="Toggle theme"
           >
-            {inspectorOpen ? <PanelRightClose size={14} /> : <PanelRightOpen size={14} />}
+            {theme === "dark" ? <Sun size={14} /> : <Moon size={14} />}
           </button>
           <button
             type="button"
@@ -3680,12 +3496,259 @@ export default function App() {
             className={`rounded-md p-1.5 transition ${
               overlay === "settings"
                 ? "bg-zinc-800 text-zinc-100"
-                : "text-zinc-400 hover:bg-zinc-900 hover:text-zinc-100"
+                : "text-zinc-400 hover:bg-zinc-800/70 hover:text-zinc-100"
             }`}
             title="Settings (Ctrl+,)"
             aria-label="Settings"
           >
             <Settings size={14} />
+          </button>
+        </div>
+      </div>
+
+      {/* Main 3-Column Row: [Files Panel] | [Chats Panel] | [Active Chat Column] */}
+      <div className="relative flex min-h-0 min-w-0 flex-1 flex-row overflow-hidden">
+      {/* Column 1: Files Panel (Explorer default | Changes) */}
+      {inspectorOpen && activeSession && (
+        <Inspector
+          session={activeSession}
+          inspectorTab={inspectorTab}
+          onTabChange={setInspectorTab}
+          changedFiles={changedFiles}
+          toolEditedFiles={extractEditedFiles(
+            activeSession.messages.flatMap((m) => m.tools ?? [])
+          )}
+          diffStat={diffStat}
+          externalDiffFile={externalDiffFile}
+          modeSignal={filesModeSignal}
+          allThoughts={allThoughts}
+          allTools={allTools}
+          wrapDiffs={appPrefs.wrapDiffs}
+          onIsolateWorktree={isolateInWorktree}
+          onOpenFile={(path) => {
+            setEditingFile(path);
+          }}
+          onRefreshGit={() => refreshGitInfo(activeSession.cwd)}
+          onRunInTerminal={runInTerminal}
+          isOverlayDrawer={layoutBudget.inspectorOverlay}
+          maxAllowedWidth={layoutBudget.maxInspectorW}
+          onWidthChange={setInspectorPrefW}
+          notify={notify}
+        />
+      )}
+
+      {/* Column 2: Chats Panel (New button at top + session list) */}
+      {sidebarOpen && (
+        <Sidebar
+          agents={agents}
+          workspaces={cfg.workspaces}
+          sessions={sessions}
+          activeSession={activeSession}
+          activeId={activeId}
+          overlay={overlay}
+          sessionQuery={sessionQuery}
+          sidebarMode={sidebarMode}
+          renamingId={renamingId}
+          renameDraft={renameDraft}
+          statusBuckets={statusBuckets}
+          groupedSessions={groupedSessions}
+          onQueryChange={setSessionQuery}
+          onModeChange={setSidebarMode}
+          onNewSession={spawnSession}
+          onSelectSession={(id) => {
+            setActiveId(id);
+            setOverlay("none");
+          }}
+          onRenameStart={(id, curTitle) => {
+            setRenamingId(id);
+            setRenameDraft(curTitle);
+          }}
+          onRenameChange={setRenameDraft}
+          onRenameCommit={(id, nextTitle) => {
+            setSessions((prev) =>
+              prev.map((s) =>
+                s.id === id
+                  ? {
+                      ...s,
+                      title: nextTitle,
+                      titleSource:
+                        nextTitle.trim() && nextTitle !== s.title
+                          ? "manual"
+                          : s.titleSource,
+                    }
+                  : s
+              )
+            );
+            setRenamingId(null);
+          }}
+          onRenameCancel={() => setRenamingId(null)}
+          onCollapseSidebar={() => setSidebarOpen(false)}
+          onCloseSession={(id) => {
+            const target = sessions.find((x) => x.id === id);
+            if (target) closedStackRef.current.push(target);
+            invoke("db_delete_session", { id }).catch(() => {});
+            setSessions((prev) => {
+              const next = prev.filter((x) => x.id !== id);
+              if (activeId === id) setActiveId(next[0]?.id ?? null);
+              return next;
+            });
+          }}
+          onArchiveSession={(id) => {
+            setSessions((prev) =>
+              prev.map((x) => (x.id === id ? { ...x, archived: !x.archived } : x))
+            );
+            const target = sessions.find((x) => x.id === id);
+            if (target && !target.archived) {
+              setOpenTabIds((prev) => prev.filter((tid) => tid !== id));
+            }
+          }}
+          showArchived={showArchived}
+          onToggleShowArchived={() => setShowArchived((v) => !v)}
+          onTogglePin={(id) => {
+            setSessions((prev) =>
+              prev.map((x) => (x.id === id ? { ...x, pinned: !x.pinned } : x))
+            );
+          }}
+          onForkSession={(src) => forkSession(src)}
+          onSelectWorkspace={(path) => {
+            if (activeSession && activeSession.messages.length === 0) {
+              updateActiveSession({ cwd: path });
+              notify(`Workspace: ${folderLabel(path)}`);
+            } else {
+              spawnSession(activeSession?.provider ?? "agy", path);
+              notify(`Started new session in ${folderLabel(path)}`);
+            }
+          }}
+          onAddWorkspace={async () => {
+            const picked = await invoke<string | null>("pick_folder", {
+              title: "Add Project / Workspace Folder",
+            });
+            if (picked) {
+              if (!cfg.workspaces.includes(picked)) {
+                persistConfig({ ...cfg, workspaces: [picked, ...cfg.workspaces] });
+              }
+              spawnSession(activeSession?.provider ?? "agy", picked);
+            }
+          }}
+          onReorderWorkspaces={(next) => {
+            persistConfig({ ...cfg, workspaces: next });
+          }}
+          onRemoveWorkspace={(path) => {
+            persistConfig({
+              ...cfg,
+              workspaces: cfg.workspaces.filter((w) => w !== path),
+            });
+          }}
+          onIsolateWorktree={isolateInWorktree}
+          isOverlayDrawer={layoutBudget.sidebarOverlay}
+          maxAllowedWidth={layoutBudget.maxSidebarW}
+          onWidthChange={setSidebarPrefW}
+          onToggleOverlay={(view) => {
+            if (view === "accounts") {
+              setSettingsInitialTab("providers");
+              setOverlay("settings");
+            } else if (view === "extensions") {
+              setSettingsInitialTab("extensions");
+              setOverlay("settings");
+            } else {
+              setSettingsInitialTab("general");
+              setOverlay((o) => (o === "settings" ? "none" : "settings"));
+            }
+          }}
+        />
+      )}
+
+      {/* Column 3: Active Chat Header + Message Stream + Composer */}
+      <div className="@container flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+      {/* Chat Title Bar with per-chat action buttons */}
+      <header className="relative z-30 flex h-[40px] shrink-0 items-center justify-between gap-2 border-b border-zinc-800/80 bg-zinc-950 px-3 select-none">
+        {activeSession?.status === "running" && (
+          <div className="ho-progress-track pointer-events-none absolute inset-x-0 bottom-0 h-[2px]" />
+        )}
+        <div className="flex min-w-0 items-center gap-2">
+          {activeSession && (
+            <>
+              {headerRenaming ? (
+                <input
+                  autoFocus
+                  value={headerRenameDraft}
+                  onChange={(e) => setHeaderRenameDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      const trimmed = headerRenameDraft.trim();
+                      updateActiveSession({
+                        title: trimmed || activeSession.title,
+                        titleSource:
+                          trimmed && trimmed !== activeSession.title
+                            ? "manual"
+                            : activeSession.titleSource,
+                      });
+                      setHeaderRenaming(false);
+                    } else if (e.key === "Escape") {
+                      setHeaderRenaming(false);
+                    }
+                  }}
+                  onBlur={() => {
+                    const trimmed = headerRenameDraft.trim();
+                    updateActiveSession({
+                      title: trimmed || activeSession.title,
+                      titleSource:
+                        trimmed && trimmed !== activeSession.title
+                          ? "manual"
+                          : activeSession.titleSource,
+                    });
+                    setHeaderRenaming(false);
+                  }}
+                  className="w-full min-w-[120px] max-w-64 rounded-md border border-zinc-600 bg-zinc-900 px-2 py-0.5 text-[12.5px] font-medium text-zinc-100"
+                />
+              ) : (
+                <span
+                  onDoubleClick={() => {
+                    setHeaderRenameDraft(activeSession.title);
+                    setHeaderRenaming(true);
+                  }}
+                  title="Double-click to rename"
+                  className="cursor-text truncate text-[12.5px] font-medium text-zinc-200"
+                >
+                  {activeSession.title}
+                </span>
+              )}
+              {activeSession.branch && (
+                <span className="hidden items-center gap-1 rounded-full bg-zinc-900 px-2 py-0.5 font-mono text-[10px] text-accent-300 @[560px]:inline-flex">
+                  <GitBranch size={10} /> {activeSession.branch}
+                </span>
+              )}
+            </>
+          )}
+        </div>
+
+        {/* Per-Chat Action Buttons */}
+        <div className="flex shrink-0 items-center gap-1">
+          {changedFiles.length > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                setInspectorTab("files");
+                setFilesModeSignal({ id: Date.now(), mode: "changes" });
+                setInspectorOpen(true);
+              }}
+              className="rounded-md bg-zinc-900 px-2 py-1 text-[11px] font-medium text-amber-300 ring-1 ring-zinc-800 transition hover:bg-zinc-800"
+            >
+              {changedFiles.length} changed
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setTerminalOpen((v) => !v)}
+            className={`rounded-md p-1.5 transition ${
+              terminalOpen
+                ? "bg-zinc-800 text-zinc-100"
+                : "text-zinc-400 hover:bg-zinc-900 hover:text-zinc-100"
+            }`}
+            title={terminalOpen ? "Hide terminal (Ctrl+`)" : "Toggle terminal (Ctrl+`)"}
+            aria-label="Toggle terminal"
+          >
+            <Terminal size={14} />
           </button>
           {activeSession && (
             <div ref={menuRef} className="relative">
@@ -3802,10 +3865,7 @@ export default function App() {
         </div>
       </header>
 
-      {/* Main Chat + Right Inspector */}
-      <div className="flex min-h-0 flex-1 overflow-hidden">
-
-        {/* Center Reading Column & Floating Pill Composer */}
+      {/* Center Reading Column & Floating Pill Composer */}
         <main
           className={`relative flex min-h-0 min-w-0 flex-1 flex-col bg-zinc-950 ${
             !activeSession || activeSession.messages.length === 0 ? "justify-center" : ""
@@ -4586,7 +4646,7 @@ export default function App() {
                                 className="group flex w-full items-center gap-2 px-3 py-1.5 transition hover:bg-zinc-800/50"
                               >
                                 <span
-                                  className={`flex h-4 min-w-[20px] shrink-0 items-center justify-center rounded border px-1 font-mono text-[9px] font-semibold ${statusCls}`}
+                                  className={`flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-[5px] border font-sans text-[10.5px] font-semibold leading-none ${statusCls}`}
                                 >
                                   {status}
                                 </span>
@@ -4657,7 +4717,12 @@ export default function App() {
                                     <>
                                       <button
                                         type="button"
-                                        onClick={() => openWorkspaceFile(relPath)}
+                                        onClick={() => {
+                                          const cwd = activeSession.cwd.replace(/[\\/]+$/, "");
+                                          const sep = cwd.includes("\\") ? "\\" : "/";
+                                          const full = `${cwd}${sep}${relPath.replace(/[\\/]+/g, sep)}`;
+                                          setEditingFile(full);
+                                        }}
                                         className="rounded px-1.5 py-0.5 text-[10px] text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
                                         title="Open file in editor"
                                       >
@@ -4685,9 +4750,9 @@ export default function App() {
                                               .catch((e) => notify(String(e)))
                                           }
                                           className="rounded px-1.5 py-0.5 text-[10px] text-emerald-300 hover:bg-zinc-800"
-                                          title="Stage / accept file"
+                                          title="Accept / stage file"
                                         >
-                                          Stage
+                                          Accept
                                         </button>
                                       )}
                                       <button
@@ -4793,12 +4858,12 @@ export default function App() {
                               ).then(() => {
                                 refreshGitInfo(activeSession.cwd, inspectorOpen);
                                 setSessionGitTick((n) => n + 1);
-                                notify("Staged session files");
+                                notify("Accepted session files");
                               });
                             }}
                             className="whitespace-nowrap rounded-md bg-zinc-100 px-2 py-0.5 text-[10.5px] font-semibold text-zinc-950 hover:opacity-90"
                           >
-                            Stage All
+                            Accept All
                           </button>
                           <button
                             type="button"
@@ -5562,35 +5627,6 @@ export default function App() {
           )}
         </main>
 
-        {/* Right Collapsible Inspector with live colored DiffView */}
-        {inspectorOpen && activeSession && (
-          <Inspector
-            session={activeSession}
-            inspectorTab={inspectorTab}
-            onTabChange={setInspectorTab}
-            changedFiles={changedFiles}
-            toolEditedFiles={extractEditedFiles(
-              activeSession.messages.flatMap((m) => m.tools ?? [])
-            )}
-            diffStat={diffStat}
-            externalDiffFile={externalDiffFile}
-            allThoughts={allThoughts}
-            allTools={allTools}
-            wrapDiffs={appPrefs.wrapDiffs}
-            onIsolateWorktree={isolateInWorktree}
-            onOpenFile={() => {
-              setInspectorOpen(true);
-            }}
-            onRefreshGit={() => refreshGitInfo(activeSession.cwd)}
-            onRunInTerminal={runInTerminal}
-            isOverlayDrawer={layoutBudget.inspectorOverlay}
-            maxAllowedWidth={layoutBudget.maxInspectorW}
-            onWidthChange={setInspectorPrefW}
-            notify={notify}
-          />
-        )}
-      </div>
-
       {/* Toggleable Embedded PTY Terminal Drawer (Ctrl+`) */}
       {terminalOpen && activeSession && (
         <Suspense fallback={null}>
@@ -5605,6 +5641,8 @@ export default function App() {
           />
         </Suspense>
       )}
+      </div> {/* Close Active Chat Column */}
+      </div> {/* Close Main 3-Column Row */}
 
       {/* Unified Full-Height Settings Hub (all pages stay inside Settings shell) */}
       {overlay === "settings" && (
@@ -6043,6 +6081,10 @@ export default function App() {
         <Suspense fallback={null}>
           <FileEditorModal
             filePath={editingFile}
+            cwd={activeSession?.cwd}
+            onSaved={() => {
+              if (activeSession) refreshGitInfo(activeSession.cwd);
+            }}
             onClose={() => setEditingFile(null)}
             notify={notify}
           />
@@ -6188,7 +6230,6 @@ export default function App() {
       />
 
       <TooltipHost />
-      </div>
     </div>
   );
 }

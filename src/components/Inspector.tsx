@@ -3,7 +3,6 @@ import { invoke } from "@tauri-apps/api/core";
 import { ConfirmButton } from "./ui";
 import {
   ArrowLeft,
-  Brain,
   Check,
   ChevronRight,
   Copy,
@@ -18,7 +17,6 @@ import {
   RotateCcw,
   Terminal,
   Trash2,
-  Wrench,
 } from "lucide-react";
 import { copyText } from "../clipboard";
 import { getCurrentZoom } from "../zoom";
@@ -29,10 +27,9 @@ import {
 } from "../hooks/useLayoutBudget";
 import { DiffView } from "./DiffView";
 import { FilePreview } from "./FilePreview";
-import { ToolCard } from "./ToolCard";
 import type { AgentSession, FileEntry, ToolCallItem } from "../types";
 
-export type InspectorTab = "files" | "activity";
+export type InspectorTab = "files";
 
 interface WorktreeEntry {
   path: string;
@@ -48,6 +45,7 @@ interface Props {
   toolEditedFiles?: string[];
   diffStat: string;
   externalDiffFile?: { id: number; path: string } | null;
+  modeSignal?: { id: number; mode: "tree" | "changes" } | null;
   allThoughts: string[];
   allTools: ToolCallItem[];
   wrapDiffs?: boolean;
@@ -71,25 +69,21 @@ function parsePorcelainPath(line: string): string {
 
 export const Inspector: React.FC<Props> = React.memo(({
   session,
-  inspectorTab,
-  onTabChange,
   changedFiles,
   toolEditedFiles = [],
   diffStat,
   externalDiffFile,
-  allThoughts,
-  allTools,
+  modeSignal,
   wrapDiffs = false,
   onIsolateWorktree,
+  onOpenFile,
   onRefreshGit,
-  onRunInTerminal,
   isOverlayDrawer = false,
   maxAllowedWidth = MAX_INSPECTOR_W,
   onWidthChange,
   notify,
 }) => {
-  const [filesMode, setFilesMode] = useState<"changes" | "tree">("changes");
-  const [activityMode, setActivityMode] = useState<"tools" | "think">("tools");
+  const [filesMode, setFilesMode] = useState<"changes" | "tree">("tree");
   const [panelWidth, setPanelWidth] = useState<number>(() => {
     try {
       const n = parseInt(localStorage.getItem("ho_inspector_w_v1") || String(DEFAULT_INSPECTOR_W), 10);
@@ -112,17 +106,14 @@ export const Inspector: React.FC<Props> = React.memo(({
   const [copiedPreviewPath, setCopiedPreviewPath] = useState(false);
 
   const openInlinePreview = useCallback((fullPath: string) => {
-    setPreviewDirty(false);
-    setPreviewPath(fullPath);
-  }, []);
+    onOpenFile(fullPath);
+  }, [onOpenFile]);
 
   useEffect(() => {
-    if (inspectorTab === "files") {
-      invoke<WorktreeEntry[]>("git_list_worktrees", { repoPath: session.cwd })
-        .then(setWorktrees)
-        .catch(() => setWorktrees([]));
-    }
-  }, [inspectorTab, session.cwd, session.status]);
+    invoke<WorktreeEntry[]>("git_list_worktrees", { repoPath: session.cwd })
+      .then(setWorktrees)
+      .catch(() => setWorktrees([]));
+  }, [session.cwd, session.status]);
 
   // File tree state
   const [treeCache, setTreeCache] = useState<Record<string, FileEntry[]>>({});
@@ -160,11 +151,17 @@ export const Inspector: React.FC<Props> = React.memo(({
   }, [externalDiffFile?.id, session.cwd]);
 
   useEffect(() => {
-    if (inspectorTab === "files" && filesMode === "tree" && !treeCache[session.cwd]) {
+    if (!modeSignal) return;
+    setPreviewPath(null);
+    setFilesMode(modeSignal.mode);
+  }, [modeSignal?.id]);
+
+  useEffect(() => {
+    if (filesMode === "tree" && !treeCache[session.cwd]) {
       setLoadingTree(true);
       loadFolder(session.cwd).finally(() => setLoadingTree(false));
     }
-  }, [inspectorTab, filesMode, session.cwd, treeCache, loadFolder]);
+  }, [filesMode, session.cwd, treeCache, loadFolder]);
 
   const toggleDir = async (dirPath: string) => {
     const next = !expanded[dirPath];
@@ -272,7 +269,7 @@ export const Inspector: React.FC<Props> = React.memo(({
     const startW = effectivePanelW;
     let latest = startW;
     const onMove = (ev: MouseEvent) => {
-      const delta = (startX - ev.clientX) / z;
+      const delta = (ev.clientX - startX) / z;
       latest = Math.min(maxAllowedWidth, Math.max(MIN_INSPECTOR_W, Math.round(startW + delta)));
       setPanelWidth(latest);
       onWidthChange?.(latest);
@@ -303,26 +300,26 @@ export const Inspector: React.FC<Props> = React.memo(({
   return (
     <aside
       style={{ width: effectivePanelW }}
-      className={`@container flex shrink-0 flex-col border-l border-zinc-800/70 text-xs ${
+      className={`@container flex h-full shrink-0 flex-col border-r border-zinc-800/70 text-xs select-none ${
         isOverlayDrawer
-          ? "fixed inset-y-0 right-0 z-[60] h-full bg-zinc-950/98 shadow-2xl backdrop-blur-sm"
+          ? "fixed inset-y-0 left-0 z-[60] h-full bg-zinc-950/98 shadow-2xl backdrop-blur-sm"
           : "relative bg-zinc-900/35"
       }`}
     >
       <div
         role="separator"
         aria-orientation="vertical"
-        aria-label="Resize inspector panel (double-click to reset)"
+        aria-label="Resize files panel (double-click to reset)"
         title="Drag to resize · Double-click to reset"
         onMouseDown={startResize}
         onDoubleClick={resetPanelWidth}
-        className="group/resizer absolute inset-y-0 -left-1 z-20 flex w-2 cursor-col-resize items-center justify-center"
+        className="group/resizer absolute inset-y-0 -right-1 z-20 flex w-2 cursor-col-resize items-center justify-center"
       >
         <span className="h-full w-[1px] bg-transparent transition-colors group-hover/resizer:w-[2px] group-hover/resizer:bg-zinc-500/70" />
       </div>
       {previewPath && (
         <div className="flex min-h-0 flex-1 flex-col bg-zinc-950">
-          <div className="flex h-[44px] shrink-0 items-center justify-between gap-2 border-b border-zinc-800 bg-zinc-900/60 px-3">
+          <div className="flex h-[38px] shrink-0 items-center justify-between gap-2 border-b border-zinc-800 bg-zinc-900/60 px-3">
             {previewDirty ? (
               <ConfirmButton
                 confirmLabel="Discard"
@@ -374,69 +371,41 @@ export const Inspector: React.FC<Props> = React.memo(({
       <>
       <div
         role="tablist"
-        aria-label="Inspector tabs"
-        className="flex h-[36px] shrink-0 items-center gap-1 border-b border-zinc-800/80 bg-zinc-950/90 px-2 text-[11px]"
+        aria-label="Files panel mode"
+        className="flex h-[40px] shrink-0 items-center gap-1 border-b border-zinc-800/80 bg-zinc-950/70 px-2.5 text-[11px]"
       >
-        {(
-          [
-            ["files", "Files", FolderGit2, changedFiles.length > 0 ? changedFiles.length : toolEditedFiles.length],
-            ["activity", "Activity", Wrench, allTools.length],
-          ] as const
-        ).map(([id, lbl, Icon, count]) => (
+        <div className="flex w-full items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-950/90 p-0.5">
           <button
-            key={id}
             type="button"
             role="tab"
-            title={lbl}
-            aria-label={lbl}
-            aria-selected={inspectorTab === id}
-            onClick={() => onTabChange(id)}
-            className={`inline-flex h-[26px] min-w-0 flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-md px-2 font-medium transition-colors ${
-              inspectorTab === id
-                ? "bg-zinc-800/90 text-zinc-100"
-                : "text-zinc-400 hover:bg-zinc-900 hover:text-zinc-200"
+            aria-selected={filesMode === "tree"}
+            onClick={() => setFilesMode("tree")}
+            className={`flex-1 rounded-md py-1 font-medium transition ${
+              filesMode === "tree"
+                ? "bg-zinc-700/90 text-zinc-100 shadow-sm ring-1 ring-zinc-600/50"
+                : "text-zinc-400 hover:text-zinc-200"
             }`}
           >
-            <Icon size={12} className="shrink-0" />
-            <span className="truncate">{lbl}</span>
-            {count > 0 && (
-              <span className="rounded bg-zinc-950/70 px-1 py-0 font-mono text-[9.5px] text-zinc-400">
-                {count}
-              </span>
-            )}
+            Explorer
           </button>
-        ))}
+          <button
+            type="button"
+            role="tab"
+            aria-selected={filesMode === "changes"}
+            onClick={() => setFilesMode("changes")}
+            className={`flex-1 rounded-md py-1 font-medium transition ${
+              filesMode === "changes"
+                ? "bg-zinc-700/90 text-zinc-100 shadow-sm ring-1 ring-zinc-600/50"
+                : "text-zinc-400 hover:text-zinc-200"
+            }`}
+          >
+            Changes ({changedFiles.length > 0 ? changedFiles.length : toolEditedFiles.length})
+          </button>
+        </div>
       </div>
 
-      <div className="min-h-0 flex-1 overflow-y-auto p-3.5">
-        {inspectorTab === "files" && (
-          <div className="space-y-3.5">
-            {/* Sub-toggle: Changes | File Tree */}
-            <div className="flex items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-950/80 p-0.5 text-[11px]">
-              <button
-                type="button"
-                onClick={() => setFilesMode("changes")}
-                className={`flex-1 rounded-md py-1.5 font-medium transition ${
-                  filesMode === "changes"
-                    ? "bg-zinc-700/90 text-zinc-100 shadow-sm ring-1 ring-zinc-600/50"
-                    : "text-zinc-400 hover:text-zinc-200"
-                }`}
-              >
-                Changes ({changedFiles.length > 0 ? changedFiles.length : toolEditedFiles.length})
-              </button>
-              <button
-                type="button"
-                onClick={() => setFilesMode("tree")}
-                className={`flex-1 rounded-md py-1.5 font-medium transition ${
-                  filesMode === "tree"
-                    ? "bg-zinc-700/90 text-zinc-100 shadow-sm ring-1 ring-zinc-600/50"
-                    : "text-zinc-400 hover:text-zinc-200"
-                }`}
-              >
-                Explore
-              </button>
-            </div>
-
+      <div className="min-h-0 flex-1 overflow-y-auto p-3">
+        <div className="space-y-3">
             {filesMode === "tree" ? (
               <div className="space-y-1.5">
                 <input
@@ -505,10 +474,10 @@ export const Inspector: React.FC<Props> = React.memo(({
                         onClick={a.run}
                         title={a.title}
                         aria-label={a.label}
-                        className="flex min-w-0 items-center justify-center gap-1 rounded-lg border border-zinc-800 bg-zinc-950/80 px-2 py-1.5 text-[11px] font-medium text-zinc-300 transition hover:border-zinc-700 hover:bg-zinc-900 hover:text-zinc-100"
+                        className="flex min-w-0 items-center justify-center gap-1 rounded-lg border border-zinc-800 bg-zinc-950/80 px-1.5 py-1.5 text-[10.5px] font-medium text-zinc-300 transition hover:border-zinc-700 hover:bg-zinc-900 hover:text-zinc-100"
                       >
-                        <Icon size={12} className="shrink-0 text-zinc-400" />
-                        <span className="hidden truncate @[320px]:inline">{a.label}</span>
+                        <Icon size={11} className="shrink-0 text-zinc-400" />
+                        <span className="truncate">{a.label}</span>
                       </button>
                     );
                   })}
@@ -584,7 +553,7 @@ export const Inspector: React.FC<Props> = React.memo(({
                             }`}
                             title={`View diff for ${rel}`}
                           >
-                            <span className={`w-4 shrink-0 text-[10px] font-semibold ${statusCls}`}>
+                            <span className={`w-4 shrink-0 text-center font-sans text-[11px] font-semibold leading-none ${statusCls}`}>
                               {status}
                             </span>
                             <span className="min-w-0 truncate">{rel}</span>
@@ -809,77 +778,7 @@ export const Inspector: React.FC<Props> = React.memo(({
                 )}
               </>
             )}
-          </div>
-        )}
-
-        {inspectorTab === "activity" && (
-          <div className="space-y-3">
-            {/* Compact segmented toggle: Tools | Think */}
-            <div className="flex items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-950/80 p-0.5 text-[11px]">
-              <button
-                type="button"
-                onClick={() => setActivityMode("tools")}
-                className={`inline-flex flex-1 items-center justify-center gap-1.5 rounded-md py-1.5 font-medium transition ${
-                  activityMode === "tools"
-                    ? "bg-zinc-700/90 text-zinc-100 shadow-sm ring-1 ring-zinc-600/50"
-                    : "text-zinc-400 hover:text-zinc-200"
-                }`}
-              >
-                <Wrench size={11} />
-                Tools ({allTools.length})
-              </button>
-              <button
-                type="button"
-                onClick={() => setActivityMode("think")}
-                className={`inline-flex flex-1 items-center justify-center gap-1.5 rounded-md py-1.5 font-medium transition ${
-                  activityMode === "think"
-                    ? "bg-zinc-700/90 text-zinc-100 shadow-sm ring-1 ring-zinc-600/50"
-                    : "text-zinc-400 hover:text-zinc-200"
-                }`}
-              >
-                <Brain size={11} />
-                Think ({allThoughts.length})
-              </button>
-            </div>
-
-            {activityMode === "tools" ? (
-              allTools.length === 0 ? (
-                <div className="text-zinc-500">No tool calls yet.</div>
-              ) : (
-                <div className="space-y-1.5">
-                  {allTools.map((t, i) => (
-                    <ToolCard
-                      key={t.id ?? i}
-                      name={t.name}
-                      input={t.input}
-                      output={t.output}
-                      status={t.status}
-                      exitCode={t.exitCode}
-                      durationMs={t.durationMs}
-                      diff={t.diff}
-                      isSubagent={t.isSubagent}
-                      subagentRole={t.subagentRole}
-                      onRunInTerminal={onRunInTerminal}
-                    />
-                  ))}
-                </div>
-              )
-            ) : allThoughts.length === 0 ? (
-              <div className="text-zinc-500">No reasoning yet.</div>
-            ) : (
-              <div className="space-y-2">
-                {allThoughts.map((t, i) => (
-                  <pre
-                    key={i}
-                    className="whitespace-pre-wrap rounded-lg border border-zinc-800/70 bg-zinc-950 p-2.5 font-mono text-[10.5px] leading-5 text-zinc-300"
-                  >
-                    {t}
-                  </pre>
-                ))}
-              </div>
-            )}
-          </div>
-        )}
+        </div>
       </div>
       </>
       )}

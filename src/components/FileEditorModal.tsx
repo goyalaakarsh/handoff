@@ -6,11 +6,13 @@ import { FilePreview } from "./FilePreview";
 
 interface Props {
   filePath: string;
+  cwd?: string;
+  onSaved?: () => void;
   onClose: () => void;
   notify: (msg: string) => void;
 }
 
-export const FileEditorModal: React.FC<Props> = ({ filePath, onClose }) => {
+export const FileEditorModal: React.FC<Props> = ({ filePath, cwd, onSaved, onClose }) => {
   const [dirty, setDirty] = useState(false);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -114,7 +116,7 @@ export const FileEditorModal: React.FC<Props> = ({ filePath, onClose }) => {
           </div>
         </div>
         <div className="min-h-0 flex-1 overflow-hidden">
-          <FilePreview filePath={filePath} onDirtyChange={setDirty} />
+          <FilePreview filePath={filePath} cwd={cwd} onSaved={onSaved} onDirtyChange={setDirty} />
         </div>
       </div>
     </div>
