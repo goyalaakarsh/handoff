@@ -6,16 +6,12 @@ import {
   Brain,
   Check,
   ChevronRight,
-  Coins,
   Copy,
-  ExternalLink,
   FileCode2,
-  FileText,
   Folder,
   FolderGit2,
   FolderOpen,
   GitBranch,
-  Globe,
   Minus,
   Plus,
   RefreshCw,
@@ -25,7 +21,6 @@ import {
   Wrench,
 } from "lucide-react";
 import { copyText } from "../clipboard";
-import { estimateCostUsd, formatUsd } from "../cost";
 import { getCurrentZoom } from "../zoom";
 import {
   DEFAULT_INSPECTOR_W,
@@ -34,18 +29,10 @@ import {
 } from "../hooks/useLayoutBudget";
 import { DiffView } from "./DiffView";
 import { FilePreview } from "./FilePreview";
-import { MarkdownView } from "./MarkdownView";
 import { ToolCard } from "./ToolCard";
 import type { AgentSession, FileEntry, ToolCallItem } from "../types";
 
-export type InspectorTab =
-  | "files"
-  | "thoughts"
-  | "tools"
-  | "artifacts"
-  | "preview"
-  | "tokens"
-  | "logs";
+export type InspectorTab = "files" | "activity";
 
 interface WorktreeEntry {
   path: string;
@@ -63,7 +50,6 @@ interface Props {
   externalDiffFile?: { id: number; path: string } | null;
   allThoughts: string[];
   allTools: ToolCallItem[];
-  totalTokens: number;
   wrapDiffs?: boolean;
   onIsolateWorktree: () => void;
   onOpenFile: (path: string) => void;
@@ -93,7 +79,6 @@ export const Inspector: React.FC<Props> = React.memo(({
   externalDiffFile,
   allThoughts,
   allTools,
-  totalTokens,
   wrapDiffs = false,
   onIsolateWorktree,
   onRefreshGit,
@@ -104,6 +89,7 @@ export const Inspector: React.FC<Props> = React.memo(({
   notify,
 }) => {
   const [filesMode, setFilesMode] = useState<"changes" | "tree">("changes");
+  const [activityMode, setActivityMode] = useState<"tools" | "think">("tools");
   const [panelWidth, setPanelWidth] = useState<number>(() => {
     try {
       const n = parseInt(localStorage.getItem("ho_inspector_w_v1") || String(DEFAULT_INSPECTOR_W), 10);
@@ -115,14 +101,11 @@ export const Inspector: React.FC<Props> = React.memo(({
     }
   });
   const effectivePanelW = Math.min(maxAllowedWidth, Math.max(MIN_INSPECTOR_W, panelWidth));
-  const [previewUrl, setPreviewUrl] = useState("http://localhost:5173");
-  const [previewFrameKey, setPreviewFrameKey] = useState(0);
   const [selectedFile, setSelectedFile] = useState<string | null>(null);
   const [fileDiff, setFileDiff] = useState("");
   const [loadingDiff, setLoadingDiff] = useState(false);
   const [commitMsg, setCommitMsg] = useState("");
   const [committing, setCommitting] = useState(false);
-  const [rawLog, setRawLog] = useState("");
   const [worktrees, setWorktrees] = useState<WorktreeEntry[]>([]);
   const [previewPath, setPreviewPath] = useState<string | null>(null);
   const [previewDirty, setPreviewDirty] = useState(false);
@@ -134,16 +117,12 @@ export const Inspector: React.FC<Props> = React.memo(({
   }, []);
 
   useEffect(() => {
-    if (inspectorTab === "logs") {
-      invoke<string>("read_last_provider_log", { provider: session.provider })
-        .then(setRawLog)
-        .catch(() => setRawLog(""));
-    } else if (inspectorTab === "files") {
+    if (inspectorTab === "files") {
       invoke<WorktreeEntry[]>("git_list_worktrees", { repoPath: session.cwd })
         .then(setWorktrees)
         .catch(() => setWorktrees([]));
     }
-  }, [inspectorTab, session.provider, session.cwd, session.status]);
+  }, [inspectorTab, session.cwd, session.status]);
 
   // File tree state
   const [treeCache, setTreeCache] = useState<Record<string, FileEntry[]>>({});
@@ -286,8 +265,6 @@ export const Inspector: React.FC<Props> = React.memo(({
     }
   };
 
-  const totalTools = session.messages.reduce((acc, m) => acc + (m.tools?.length ?? 0), 0);
-
   const startResize = (e: React.MouseEvent) => {
     e.preventDefault();
     const z = getCurrentZoom() || 1;
@@ -398,19 +375,14 @@ export const Inspector: React.FC<Props> = React.memo(({
       <div
         role="tablist"
         aria-label="Inspector tabs"
-        className="flex h-[34px] shrink-0 items-center justify-between gap-0.5 border-b border-zinc-800/80 bg-zinc-950/90 px-1.5 text-[11px]"
+        className="flex h-[36px] shrink-0 items-center gap-1 border-b border-zinc-800/80 bg-zinc-950/90 px-2 text-[11px]"
       >
         {(
           [
-            ["files", "Files", FolderGit2],
-            ["tools", "Tools", Wrench],
-            ["artifacts", "Plans", FileText],
-            ["preview", "Web", Globe],
-            ["thoughts", "Think", Brain],
-            ["tokens", "Usage", Coins],
-            ["logs", "Logs", Terminal],
+            ["files", "Files", FolderGit2, changedFiles.length > 0 ? changedFiles.length : toolEditedFiles.length],
+            ["activity", "Activity", Wrench, allTools.length],
           ] as const
-        ).map(([id, lbl, Icon]) => (
+        ).map(([id, lbl, Icon, count]) => (
           <button
             key={id}
             type="button"
@@ -419,14 +391,19 @@ export const Inspector: React.FC<Props> = React.memo(({
             aria-label={lbl}
             aria-selected={inspectorTab === id}
             onClick={() => onTabChange(id)}
-            className={`inline-flex h-[25px] min-w-0 flex-1 items-center justify-center gap-1 whitespace-nowrap rounded-md px-1.5 font-medium transition-colors ${
+            className={`inline-flex h-[26px] min-w-0 flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-md px-2 font-medium transition-colors ${
               inspectorTab === id
                 ? "bg-zinc-800/90 text-zinc-100"
                 : "text-zinc-400 hover:bg-zinc-900 hover:text-zinc-200"
             }`}
           >
             <Icon size={12} className="shrink-0" />
-            <span className="hidden truncate @[440px]:inline">{lbl}</span>
+            <span className="truncate">{lbl}</span>
+            {count > 0 && (
+              <span className="rounded bg-zinc-950/70 px-1 py-0 font-mono text-[9.5px] text-zinc-400">
+                {count}
+              </span>
+            )}
           </button>
         ))}
       </div>
@@ -763,354 +740,141 @@ export const Inspector: React.FC<Props> = React.memo(({
                     {diffStat}
                   </pre>
                 ) : null}
+
+                {worktrees.length > 1 && (
+                  <div className="space-y-1.5 border-t border-zinc-800/70 pt-3">
+                    <div className="text-[10.5px] font-medium text-zinc-300">
+                      Active Worktrees ({worktrees.length})
+                    </div>
+                    {worktrees.map((wt) => (
+                      <div
+                        key={wt.path}
+                        className="flex items-center justify-between gap-2 rounded-lg bg-zinc-950 px-2.5 py-1.5"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="truncate font-mono text-[10px] text-accent-300">
+                            {wt.branch || wt.head}
+                          </div>
+                          <div className="truncate font-mono text-[9.5px] text-zinc-500">
+                            {wt.path}
+                          </div>
+                        </div>
+                        {wt.path.toLowerCase() !== session.cwd.toLowerCase() && (
+                          <div className="flex shrink-0 items-center gap-1">
+                            {wt.branch && (
+                              <ConfirmButton
+                                confirmLabel="Merge"
+                                confirmClassName="rounded bg-accent-600 px-1.5 py-0.5 text-[9.5px] font-medium text-white hover:bg-accent-500"
+                                onConfirm={() => {
+                                  invoke("git_merge_branch", {
+                                    repoPath: session.cwd,
+                                    branchName: wt.branch,
+                                  })
+                                    .then(() => {
+                                      onRefreshGit();
+                                      notify(`Merged "${wt.branch}"!`);
+                                    })
+                                    .catch((e) => notify(`Merge failed: ${String(e)}`));
+                                }}
+                                className="rounded border border-accent-500/40 bg-accent-500/10 px-1.5 py-0.5 text-[9.5px] font-medium text-accent-300 hover:bg-accent-500/20"
+                                title="Merge branch into current workspace"
+                              >
+                                Merge
+                              </ConfirmButton>
+                            )}
+                            <ConfirmButton
+                              confirmLabel="Remove"
+                              onConfirm={() => {
+                                invoke("git_remove_worktree", {
+                                  repoPath: session.cwd,
+                                  wtPath: wt.path,
+                                })
+                                  .then(() => {
+                                    setWorktrees((p) => p.filter((x) => x.path !== wt.path));
+                                    notify("Removed worktree");
+                                  })
+                                  .catch((e) => notify(String(e)));
+                              }}
+                              className="rounded p-1 text-zinc-500 hover:bg-zinc-800 hover:text-rose-400"
+                              title="Remove worktree"
+                              ariaLabel={`Remove worktree ${wt.branch || wt.path}`}
+                            >
+                              <Trash2 size={11} />
+                            </ConfirmButton>
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
               </>
             )}
           </div>
         )}
 
-        {inspectorTab === "thoughts" &&
-          (allThoughts.length === 0 ? (
-            <div className="text-zinc-500">No reasoning yet.</div>
-          ) : (
-            <div className="space-y-2">
-              {allThoughts.map((t, i) => (
-                <pre
-                  key={i}
-                  className="whitespace-pre-wrap rounded-lg border border-zinc-800/70 bg-zinc-950 p-2.5 font-mono text-[10.5px] leading-5 text-zinc-300"
-                >
-                  {t}
-                </pre>
-              ))}
-            </div>
-          ))}
-
-        {inspectorTab === "tools" &&
-          (allTools.length === 0 ? (
-            <div className="text-zinc-500">No tool calls yet.</div>
-          ) : (
-            <div className="space-y-1.5">
-              {allTools.map((t, i) => (
-                <ToolCard
-                  key={t.id ?? i}
-                  name={t.name}
-                  input={t.input}
-                  output={t.output}
-                  status={t.status}
-                  exitCode={t.exitCode}
-                  durationMs={t.durationMs}
-                  diff={t.diff}
-                  isSubagent={t.isSubagent}
-                  subagentRole={t.subagentRole}
-                  onRunInTerminal={onRunInTerminal}
-                />
-              ))}
-            </div>
-          ))}
-
-        {inspectorTab === "artifacts" && (() => {
-          const artifacts = session.messages
-            .filter(
-              (m) =>
-                m.role === "assistant" &&
-                m.text &&
-                (m.text.includes("# ") || m.text.includes("## ") || m.text.length > 500)
-            )
-            .map((m, idx) => {
-              const heading =
-                m.text
-                  .split("\n")
-                  .find((l) => l.trim().startsWith("#"))
-                  ?.replace(/^#+\s*/, "")
-                  .trim() || `Artifact #${idx + 1}`;
-              return { id: m.id, title: heading, text: m.text, ts: m.ts };
-            });
-          return artifacts.length === 0 ? (
-            <div className="text-zinc-500">
-              No plans, walkthroughs, or markdown artifacts captured in this session yet.
-            </div>
-          ) : (
-            <div className="space-y-2.5">
-              {artifacts.map((art) => (
-                <div
-                  key={art.id}
-                  className="overflow-hidden rounded-xl border border-zinc-800/80 bg-zinc-950/80"
-                >
-                  <div className="flex items-center justify-between gap-2 border-b border-zinc-800/70 bg-zinc-900/50 px-3 py-1.5">
-                    <span className="min-w-0 truncate text-[11px] font-semibold text-zinc-100">
-                      {art.title}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        copyText(art.text);
-                        notify("Copied artifact markdown");
-                      }}
-                      className="inline-flex shrink-0 items-center gap-1 rounded bg-zinc-800 px-1.5 py-0.5 text-[10px] text-zinc-300 hover:bg-zinc-700"
-                    >
-                      <Copy size={9} /> Copy
-                    </button>
-                  </div>
-                  <div className="max-h-72 overflow-y-auto p-3 text-[11px]">
-                    <MarkdownView text={art.text} />
-                  </div>
-                </div>
-              ))}
-            </div>
-          );
-        })()}
-
-        {inspectorTab === "preview" && (() => {
-          const normalizedUrl = /^https?:\/\//i.test(previewUrl.trim())
-            ? previewUrl.trim()
-            : `http://${previewUrl.trim() || "localhost:5173"}`;
-          return (
-            <div className="flex h-full min-h-[420px] flex-col gap-2.5">
-              <div className="flex items-center gap-1.5">
-                <input
-                  value={previewUrl}
-                  onChange={(e) => setPreviewUrl(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter") setPreviewFrameKey((k) => k + 1);
-                  }}
-                  placeholder="http://localhost:5173"
-                  className="min-w-0 flex-1 rounded-lg border border-zinc-700/80 bg-zinc-950 px-2.5 py-1.5 font-mono text-[11px] text-zinc-200 focus:border-zinc-500"
-                />
-                <button
-                  type="button"
-                  onClick={() => setPreviewFrameKey((k) => k + 1)}
-                  className="rounded-lg border border-zinc-700/80 bg-zinc-900 p-1.5 text-zinc-300 hover:bg-zinc-800 hover:text-zinc-100"
-                  title="Reload"
-                >
-                  <RefreshCw size={12} />
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    invoke("open_target", { target: normalizedUrl, kind: "browser" }).catch((e) =>
-                      notify(String(e))
-                    )
-                  }
-                  className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-accent-600 px-2.5 py-1.5 text-[11px] font-medium text-white hover:bg-accent-500"
-                  title="Open in default browser"
-                >
-                  <ExternalLink size={11} /> Open
-                </button>
-              </div>
-              <div className="flex flex-wrap items-center gap-1">
-                {["localhost:5173", "localhost:3000", "localhost:1420", "localhost:8080"].map((u) => (
-                  <button
-                    key={u}
-                    type="button"
-                    onClick={() => {
-                      setPreviewUrl(`http://${u}`);
-                      setPreviewFrameKey((k) => k + 1);
-                    }}
-                    className={`rounded-md border px-2 py-0.5 font-mono text-[10px] transition ${
-                      normalizedUrl === `http://${u}`
-                        ? "border-accent-500/50 bg-accent-500/15 text-accent-300"
-                        : "border-zinc-800 bg-zinc-950 text-zinc-400 hover:text-zinc-200"
-                    }`}
-                  >
-                    :{u.split(":")[1]}
-                  </button>
-                ))}
-              </div>
-              <div className="relative min-h-[340px] flex-1 overflow-hidden rounded-xl border border-zinc-800 bg-zinc-950">
-                <iframe
-                  key={`${previewFrameKey}-${normalizedUrl}`}
-                  src={normalizedUrl}
-                  aria-label="Web preview"
-                  sandbox="allow-scripts allow-same-origin allow-forms allow-popups"
-                  className="h-full w-full bg-zinc-950"
-                />
-              </div>
-              <div className="rounded-lg border border-zinc-800/80 bg-zinc-900/50 px-3 py-2 text-[10.5px] leading-relaxed text-zinc-400">
-                Blank or blocked icon? Either no dev server is running on{" "}
-                <span className="font-mono text-zinc-300">{normalizedUrl}</span>, or the site sends{" "}
-                <span className="font-mono text-zinc-300">X-Frame-Options</span>. Click{" "}
-                <strong className="text-zinc-200">Open</strong> to launch it directly in your browser.
-              </div>
-            </div>
-          );
-        })()}
-
-        {inspectorTab === "tokens" && (() => {
-          const inp = session.inputTokens || 0;
-          const out = session.outputTokens || 0;
-          const cached = session.cachedTokens ?? 0;
-          const think = session.thinkingTokens ?? 0;
-          const sum = Math.max(1, inp + out + think);
-          const uncachedIn = Math.max(0, inp - cached);
-          const cacheHitPct = inp > 0 ? Math.min(100, Math.round((cached / inp) * 100)) : 0;
-          const estUsd = formatUsd(estimateCostUsd(session.model, inp, out, cached));
-          const cap = 512_000;
-          const capPct = Math.min(100, Math.round((totalTokens / cap) * 100));
-          const rows = [
-            { label: "Input (uncached)", value: uncachedIn, pct: Math.round((uncachedIn / sum) * 100), color: "bg-sky-400" },
-            { label: "Cached input", value: cached, pct: Math.round((cached / sum) * 100), color: "bg-emerald-400" },
-            { label: "Output", value: out, pct: Math.round((out / sum) * 100), color: "bg-indigo-400" },
-            { label: "Thinking", value: think, pct: Math.round((think / sum) * 100), color: "bg-amber-400" },
-          ];
-          return (
-            <div className="space-y-4">
-              <div className="rounded-xl border border-zinc-800 bg-zinc-950/70 p-3.5">
-                <div className="flex items-baseline justify-between">
-                  <span className="text-lg font-semibold text-zinc-100">{capPct}%</span>
-                  <span className="font-mono text-[10.5px] text-zinc-400">
-                    {(totalTokens / 1000).toFixed(1)}k tok · Cache {cacheHitPct}%
-                  </span>
-                </div>
-                <div className="mt-2.5 flex h-2 w-full overflow-hidden rounded-full bg-zinc-800">
-                  {rows.map((r) =>
-                    r.value > 0 ? (
-                      <div
-                        key={r.label}
-                        className={`h-full ${r.color}`}
-                        style={{ width: `${Math.max(2, r.pct)}%` }}
-                      />
-                    ) : null
-                  )}
-                </div>
-                <div className="mt-3 flex items-center justify-between text-[10.5px] text-zinc-400">
-                  <span>Est. Session Cost</span>
-                  <span className="font-mono font-semibold text-zinc-100">{estUsd}</span>
-                </div>
-              </div>
-
-              <div className="space-y-2">
-                <div className="text-[10.5px] font-semibold uppercase tracking-wider text-zinc-500">
-                  Breakdown
-                </div>
-                <div className="divide-y divide-zinc-800/60 overflow-hidden rounded-xl border border-zinc-800 bg-zinc-950/70">
-                  {rows.map((r) => (
-                    <div key={r.label} className="space-y-1 px-3 py-2">
-                      <div className="flex items-center justify-between text-[11px]">
-                        <span className="text-zinc-300">{r.label}</span>
-                        <span className="font-mono text-zinc-200">
-                          {r.value.toLocaleString()}{" "}
-                          <span className="text-zinc-500">({r.pct}%)</span>
-                        </span>
-                      </div>
-                      <div className="h-1 w-full overflow-hidden rounded-full bg-zinc-800/80">
-                        {r.value > 0 && (
-                          <div className={`h-full rounded-full ${r.color}`} style={{ width: `${Math.max(2, r.pct)}%` }} />
-                        )}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-2 text-[10.5px]">
-                <div className="rounded-lg border border-zinc-800 bg-zinc-950/70 px-3 py-2">
-                  <div className="text-zinc-500">Tool calls</div>
-                  <div className="mt-0.5 font-mono font-semibold text-zinc-100">{totalTools}</div>
-                </div>
-                <div className="rounded-lg border border-zinc-800 bg-zinc-950/70 px-3 py-2">
-                  <div className="text-zinc-500">Messages</div>
-                  <div className="mt-0.5 font-mono font-semibold text-zinc-100">{session.messages.length}</div>
-                </div>
-                <div className="rounded-lg border border-zinc-800 bg-zinc-950/70 px-3 py-2">
-                  <div className="text-zinc-500">Last turn</div>
-                  <div className="mt-0.5 font-mono font-semibold text-zinc-100">
-                    {session.lastDurationMs > 0 ? `${(session.lastDurationMs / 1000).toFixed(1)}s` : "—"}
-                  </div>
-                </div>
-                <div className="rounded-lg border border-zinc-800 bg-zinc-950/70 px-3 py-2">
-                  <div className="text-zinc-500">CLI session</div>
-                  <div className="mt-0.5 truncate font-mono font-semibold text-zinc-100">
-                    {session.providerSessionId ? `${session.providerSessionId.slice(0, 8)}…` : "New"}
-                  </div>
-                </div>
-              </div>
-            </div>
-          );
-        })()}
-
-        {inspectorTab === "logs" && (
-          <div className="space-y-2">
-            <div className="flex items-center justify-between">
-              <span className="font-mono text-[10px] text-zinc-400">
-                last_{session.provider}_stdout.log
-              </span>
+        {inspectorTab === "activity" && (
+          <div className="space-y-3">
+            {/* Compact segmented toggle: Tools | Think */}
+            <div className="flex items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-950/80 p-0.5 text-[11px]">
               <button
                 type="button"
-                onClick={() =>
-                  invoke<string>("read_last_provider_log", { provider: session.provider })
-                    .then(setRawLog)
-                    .catch(() => setRawLog(""))
-                }
-                className="rounded px-1.5 py-0.5 text-[10px] text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
+                onClick={() => setActivityMode("tools")}
+                className={`inline-flex flex-1 items-center justify-center gap-1.5 rounded-md py-1.5 font-medium transition ${
+                  activityMode === "tools"
+                    ? "bg-zinc-700/90 text-zinc-100 shadow-sm ring-1 ring-zinc-600/50"
+                    : "text-zinc-400 hover:text-zinc-200"
+                }`}
               >
-                Refresh
+                <Wrench size={11} />
+                Tools ({allTools.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setActivityMode("think")}
+                className={`inline-flex flex-1 items-center justify-center gap-1.5 rounded-md py-1.5 font-medium transition ${
+                  activityMode === "think"
+                    ? "bg-zinc-700/90 text-zinc-100 shadow-sm ring-1 ring-zinc-600/50"
+                    : "text-zinc-400 hover:text-zinc-200"
+                }`}
+              >
+                <Brain size={11} />
+                Think ({allThoughts.length})
               </button>
             </div>
-            <pre className="max-h-[65vh] overflow-auto whitespace-pre-wrap break-all rounded-lg border border-zinc-800 bg-zinc-950 p-2.5 font-mono text-[10px] leading-4 text-zinc-400">
-              {rawLog || "No log output captured yet for this provider."}
-            </pre>
-            {worktrees.length > 1 && (
-              <div className="space-y-1.5 pt-2">
-                <div className="text-[10.5px] font-medium text-zinc-300">
-                  Active Worktrees ({worktrees.length})
+
+            {activityMode === "tools" ? (
+              allTools.length === 0 ? (
+                <div className="text-zinc-500">No tool calls yet.</div>
+              ) : (
+                <div className="space-y-1.5">
+                  {allTools.map((t, i) => (
+                    <ToolCard
+                      key={t.id ?? i}
+                      name={t.name}
+                      input={t.input}
+                      output={t.output}
+                      status={t.status}
+                      exitCode={t.exitCode}
+                      durationMs={t.durationMs}
+                      diff={t.diff}
+                      isSubagent={t.isSubagent}
+                      subagentRole={t.subagentRole}
+                      onRunInTerminal={onRunInTerminal}
+                    />
+                  ))}
                 </div>
-                {worktrees.map((wt) => (
-                  <div
-                    key={wt.path}
-                    className="flex items-center justify-between gap-2 rounded-lg bg-zinc-950 px-2.5 py-1.5"
+              )
+            ) : allThoughts.length === 0 ? (
+              <div className="text-zinc-500">No reasoning yet.</div>
+            ) : (
+              <div className="space-y-2">
+                {allThoughts.map((t, i) => (
+                  <pre
+                    key={i}
+                    className="whitespace-pre-wrap rounded-lg border border-zinc-800/70 bg-zinc-950 p-2.5 font-mono text-[10.5px] leading-5 text-zinc-300"
                   >
-                    <div className="min-w-0 flex-1">
-                      <div className="truncate font-mono text-[10px] text-accent-300">
-                        {wt.branch || wt.head}
-                      </div>
-                      <div className="truncate font-mono text-[9.5px] text-zinc-500">
-                        {wt.path}
-                      </div>
-                    </div>
-                    {wt.path.toLowerCase() !== session.cwd.toLowerCase() && (
-                      <div className="flex shrink-0 items-center gap-1">
-                        {wt.branch && (
-                          <ConfirmButton
-                            confirmLabel="Merge"
-                            confirmClassName="rounded bg-accent-600 px-1.5 py-0.5 text-[9.5px] font-medium text-white hover:bg-accent-500"
-                            onConfirm={() => {
-                              invoke("git_merge_branch", {
-                                repoPath: session.cwd,
-                                branchName: wt.branch,
-                              })
-                                .then(() => {
-                                  onRefreshGit();
-                                  notify(`Merged "${wt.branch}"!`);
-                                })
-                                .catch((e) => notify(`Merge failed: ${String(e)}`));
-                            }}
-                            className="rounded border border-accent-500/40 bg-accent-500/10 px-1.5 py-0.5 text-[9.5px] font-medium text-accent-300 hover:bg-accent-500/20"
-                            title="Merge branch into current workspace"
-                          >
-                            Merge
-                          </ConfirmButton>
-                        )}
-                        <ConfirmButton
-                          confirmLabel="Remove"
-                          onConfirm={() => {
-                            invoke("git_remove_worktree", {
-                              repoPath: session.cwd,
-                              wtPath: wt.path,
-                            })
-                              .then(() => {
-                                setWorktrees((p) => p.filter((x) => x.path !== wt.path));
-                                notify("Removed worktree");
-                              })
-                              .catch((e) => notify(String(e)));
-                          }}
-                          className="rounded p-1 text-zinc-500 hover:bg-zinc-800 hover:text-rose-400"
-                          title="Remove worktree"
-                          ariaLabel={`Remove worktree ${wt.branch || wt.path}`}
-                        >
-                          <Trash2 size={11} />
-                        </ConfirmButton>
-                      </div>
-                    )}
-                  </div>
+                    {t}
+                  </pre>
                 ))}
               </div>
             )}

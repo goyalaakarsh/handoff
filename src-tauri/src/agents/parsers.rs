@@ -1,30 +1,103 @@
 use super::AgentStreamEvent;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-pub fn parse_agy_models_tsv(raw: &str) -> Vec<String> {
+pub fn normalize_effort_key(raw: &str) -> String {
+    match raw.trim().to_lowercase().as_str() {
+        "minimal" | "min" => "minimal".to_string(),
+        "low" => "low".to_string(),
+        "medium" | "med" => "medium".to_string(),
+        "high" => "high".to_string(),
+        "xhigh" | "extra high" | "extra-high" | "extra_high" => "xhigh".to_string(),
+        "max" | "maximum" => "max".to_string(),
+        other => other.replace(' ', "-"),
+    }
+}
+
+pub fn effort_sort_rank(effort: &str) -> usize {
+    match effort {
+        "minimal" => 0,
+        "low" => 1,
+        "medium" => 2,
+        "high" => 3,
+        "xhigh" => 4,
+        "max" => 5,
+        _ => 10,
+    }
+}
+
+/// Parses `agy models` TSV output (`<id>\t<Display Name (Effort)>`) into:
+/// - deduplicated base model display names in discovery order
+/// - exact supported effort keys per base model (canonically sorted)
+/// - exact raw CLI/ACP model IDs per `(base model, effort key)`
+pub fn parse_agy_models_tsv_detailed(
+    raw: &str,
+) -> (
+    Vec<String>,
+    std::collections::HashMap<String, Vec<String>>,
+    std::collections::HashMap<String, std::collections::HashMap<String, String>>,
+) {
     let mut seen = std::collections::HashSet::new();
     let mut discovered = Vec::new();
+    let mut efforts_by_model: std::collections::HashMap<String, Vec<String>> =
+        std::collections::HashMap::new();
+    let mut ids_by_model: std::collections::HashMap<String, std::collections::HashMap<String, String>> =
+        std::collections::HashMap::new();
+
     for line in raw.lines() {
         let t = line.trim();
         if t.is_empty()
             || t.to_lowercase().starts_with("available")
             || t.to_lowercase().starts_with("usage")
+            || t.to_lowercase().starts_with("fetching")
         {
             continue;
         }
         // `agy models` outputs TSV: `<id>\t<Display Name (Effort)>`
-        let display = t.split('\t').last().unwrap_or(t).trim();
-        let base = display
-            .split(" (")
-            .next()
-            .unwrap_or(display)
-            .trim()
-            .to_string();
-        if !base.is_empty() && !base.contains(':') && seen.insert(base.clone()) {
-            discovered.push(base);
+        let (raw_id, display) = match t.split_once('\t') {
+            Some((id, rest)) => (id.trim(), rest.rsplit('\t').next().unwrap_or(rest).trim()),
+            None => ("", t),
+        };
+        let (base, effort_opt) = if let Some((b, rest)) = display.split_once(" (") {
+            let eff = rest.trim_end_matches(')').trim();
+            (b.trim().to_string(), (!eff.is_empty()).then(|| normalize_effort_key(eff)))
+        } else {
+            (display.trim().to_string(), None)
+        };
+        if base.is_empty() || base.contains(':') {
+            continue;
+        }
+        if seen.insert(base.clone()) {
+            discovered.push(base.clone());
+        }
+        let eff_list = efforts_by_model.entry(base.clone()).or_default();
+        if let Some(eff) = effort_opt {
+            if !eff_list.iter().any(|e| e == &eff) {
+                eff_list.push(eff.clone());
+            }
+            if !raw_id.is_empty() {
+                ids_by_model
+                    .entry(base)
+                    .or_default()
+                    .insert(eff, raw_id.to_string());
+            }
+        } else if !raw_id.is_empty() {
+            ids_by_model
+                .entry(base)
+                .or_default()
+                .insert(String::new(), raw_id.to_string());
         }
     }
-    discovered
+
+    for list in efforts_by_model.values_mut() {
+        list.sort_by_key(|e| effort_sort_rank(e));
+    }
+
+    (discovered, efforts_by_model, ids_by_model)
+}
+
+#[cfg(test)]
+pub fn parse_agy_models_tsv(raw: &str) -> Vec<String> {
+    parse_agy_models_tsv_detailed(raw).0
 }
 
 

@@ -9,7 +9,7 @@ export type ProviderId =
   | "copilot"
   | "kiro";
 export type PermissionMode = "ask" | "auto-edit" | "full-auto";
-export type EffortLevel = "low" | "medium" | "high" | "xhigh" | "max";
+export type EffortLevel = "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
 
 export interface ProviderCapabilities {
   acp_support: boolean;
@@ -33,6 +33,7 @@ export interface AgentStatus {
   capabilities?: ProviderCapabilities;
   install_hint: string;
   models: string[];
+  model_efforts?: Record<string, string[]>;
 }
 
 export interface AccountProfile {

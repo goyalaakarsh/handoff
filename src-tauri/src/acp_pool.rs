@@ -64,7 +64,7 @@ struct AcpWorker {
 }
 
 /// Map Handoff's human-friendly model name + effort level to the CLI's real ACP model ID.
-/// e.g. ("agy", "Gemini Helium", "low") -> "gemini-helium-low".
+/// Uses the exact discovered `agy models` variant map first so we never invent unsupported slugs.
 pub fn resolve_acp_model_id(provider: &str, model: &str, effort: &str) -> Option<String> {
     let m = model.trim();
     if m.is_empty() || m.eq_ignore_ascii_case("default") {
@@ -75,6 +75,11 @@ pub fn resolve_acp_model_id(provider: &str, model: &str, effort: &str) -> Option
         if !m.contains(' ') && m.contains('-') {
             return Some(m.to_string());
         }
+        // Exact lookup from discovered `agy models` output
+        if let Some(exact_id) = crate::agents::lookup_agy_variant_id(m, effort) {
+            return Some(exact_id);
+        }
+        // Fallback when discovery cache isn't populated yet (e.g. cold start / unit tests)
         let eff = match effort.trim().to_lowercase().as_str() {
             "low" => "low",
             "high" => "high",

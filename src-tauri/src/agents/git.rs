@@ -69,6 +69,67 @@ pub fn parse_porcelain_z(raw: &[u8]) -> Vec<PorcelainEntry> {
     entries
 }
 
+fn is_git_repo(cwd: &str) -> bool {
+    let mut cur = Some(Path::new(cwd));
+    while let Some(p) = cur {
+        if p.join(".git").exists() {
+            return true;
+        }
+        cur = p.parent();
+    }
+    false
+}
+
+fn resolve_git_target(cwd: &str, file_path: &str) -> (String, String) {
+    let clean = file_path.trim().replace('\\', "/");
+    if is_git_repo(cwd) || clean.is_empty() {
+        return (cwd.to_string(), clean);
+    }
+    if let Some((first, rest)) = clean.split_once('/') {
+        let child = Path::new(cwd).join(first);
+        if child.join(".git").exists() {
+            return (child.to_string_lossy().to_string(), rest.to_string());
+        }
+    }
+    (cwd.to_string(), clean)
+}
+
+/// Return git diff stats for ONLY the specified session file paths, resolving each
+/// file to its own enclosing git repo (so parent folders like `E:\Projects` work
+/// without pulling in unrelated repos).
+pub fn git_stats_for_files(cwd: &str, paths: &[String]) -> Vec<FileDiffStat> {
+    let mut by_repo: HashMap<String, Vec<(String, String)>> = HashMap::new();
+    for raw in paths {
+        let display_rel = raw.trim().replace('\\', "/");
+        if display_rel.is_empty() {
+            continue;
+        }
+        let (repo_cwd, repo_rel) = resolve_git_target(cwd, &display_rel);
+        if !is_git_repo(&repo_cwd) {
+            continue;
+        }
+        by_repo
+            .entry(repo_cwd)
+            .or_default()
+            .push((display_rel, repo_rel));
+    }
+    let mut out = Vec::new();
+    for (repo_cwd, items) in by_repo {
+        let repo_stats = git_file_numstat(&repo_cwd);
+        let lookup: HashMap<String, FileDiffStat> = repo_stats
+            .into_iter()
+            .map(|st| (st.path.replace('\\', "/").to_lowercase(), st))
+            .collect();
+        for (display_rel, repo_rel) in items {
+            if let Some(mut st) = lookup.get(&repo_rel.to_lowercase()).cloned() {
+                st.path = display_rel;
+                out.push(st);
+            }
+        }
+    }
+    out
+}
+
 pub fn git_changed_entries(cwd: &str) -> Vec<PorcelainEntry> {
     let out = silent_cmd("git")
         .args(["status", "--porcelain=v1", "-z", "-uall"])
@@ -91,10 +152,14 @@ pub fn git_changed_files(cwd: &str) -> Vec<String> {
             }
         }
     }
-    let res: Vec<String> = git_changed_entries(cwd)
-        .into_iter()
-        .map(|e| format!("{}{} {}", e.x, e.y, e.path))
-        .collect();
+    let res: Vec<String> = if !is_git_repo(cwd) {
+        Vec::new()
+    } else {
+        git_changed_entries(cwd)
+            .into_iter()
+            .map(|e| format!("{}{} {}", e.x, e.y, e.path))
+            .collect()
+    };
     let map = STATUS_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     if let Ok(mut g) = map.lock() {
         g.insert(key, (Instant::now(), res.clone()));
@@ -196,6 +261,10 @@ pub fn git_file_numstat(cwd: &str) -> Vec<FileDiffStat> {
             }
         }
     }
+    if !is_git_repo(cwd) {
+        return Vec::new();
+    }
+
     let mut map: BTreeMap<String, (u64, u64, String, bool, bool)> = BTreeMap::new();
     // tuple: (added, deleted, status, staged, is_binary)
 
@@ -285,7 +354,8 @@ pub fn git_numstat(cwd: &str) -> DiffNumStat {
 }
 
 pub fn git_diff_file_info(cwd: &str, file_path: &str, mode: Option<&str>) -> FileDiffInfo {
-    let clean = file_path.trim().replace('\\', "/");
+    let (repo_cwd, clean) = resolve_git_target(cwd, file_path);
+    let cwd = repo_cwd.as_str();
     if clean.is_empty() {
         let diff = git_full_diff(cwd);
         let total = diff.lines().count();
@@ -505,10 +575,12 @@ pub fn git_discard_hunk(cwd: &str, patch: &str) -> Result<(), String> {
 }
 
 pub fn git_stage_file(cwd: &str, file_path: &str) -> Result<(), String> {
+    let (repo_cwd, rel) = resolve_git_target(cwd, file_path);
     invalidate_git_cache(cwd);
+    invalidate_git_cache(&repo_cwd);
     let out = silent_cmd("git")
-        .args(["add", "--", file_path.trim()])
-        .current_dir(cwd)
+        .args(["add", "--", rel.trim()])
+        .current_dir(&repo_cwd)
         .output()
         .map_err(|e| format!("git add failed: {e}"))?;
     if out.status.success() {
@@ -520,6 +592,9 @@ pub fn git_stage_file(cwd: &str, file_path: &str) -> Result<(), String> {
 
 pub fn git_stage_all(cwd: &str) -> Result<(), String> {
     invalidate_git_cache(cwd);
+    if !is_git_repo(cwd) {
+        return Err("Not a git repository".into());
+    }
     let out = silent_cmd("git")
         .args(["add", "-A"])
         .current_dir(cwd)
@@ -533,16 +608,18 @@ pub fn git_stage_all(cwd: &str) -> Result<(), String> {
 }
 
 pub fn git_unstage_file(cwd: &str, file_path: &str) -> Result<(), String> {
+    let (repo_cwd, rel) = resolve_git_target(cwd, file_path);
     invalidate_git_cache(cwd);
-    let clean = file_path.trim();
-    let args = if has_git_head(cwd) {
+    invalidate_git_cache(&repo_cwd);
+    let clean = rel.trim();
+    let args = if has_git_head(&repo_cwd) {
         vec!["reset", "HEAD", "--", clean]
     } else {
         vec!["rm", "--cached", "--", clean]
     };
     let out = silent_cmd("git")
         .args(&args)
-        .current_dir(cwd)
+        .current_dir(&repo_cwd)
         .output()
         .map_err(|e| format!("git reset failed: {e}"))?;
     if out.status.success() {
@@ -553,12 +630,14 @@ pub fn git_unstage_file(cwd: &str, file_path: &str) -> Result<(), String> {
 }
 
 pub fn git_discard_file(cwd: &str, file_path: &str) -> Result<(), String> {
+    let (repo_cwd, rel) = resolve_git_target(cwd, file_path);
     invalidate_git_cache(cwd);
-    let clean = file_path.trim();
-    let full = Path::new(cwd).join(clean);
+    invalidate_git_cache(&repo_cwd);
+    let clean = rel.trim();
+    let full = Path::new(&repo_cwd).join(clean);
     let out = silent_cmd("git")
         .args(["checkout", "--", clean])
-        .current_dir(cwd)
+        .current_dir(&repo_cwd)
         .output()
         .map_err(|e| format!("git checkout failed: {e}"))?;
     if out.status.success() {

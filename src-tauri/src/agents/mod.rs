@@ -41,6 +41,47 @@ pub struct AgentStatus {
     pub capabilities: crate::capabilities::ProviderCapabilities,
     pub install_hint: String,
     pub models: Vec<String>,
+    #[serde(default)]
+    pub model_efforts: HashMap<String, Vec<String>>,
+}
+
+static AGY_MODEL_VARIANTS: std::sync::OnceLock<
+    std::sync::RwLock<HashMap<String, HashMap<String, String>>>,
+> = std::sync::OnceLock::new();
+
+fn agy_variants_cache() -> &'static std::sync::RwLock<HashMap<String, HashMap<String, String>>> {
+    AGY_MODEL_VARIANTS.get_or_init(|| std::sync::RwLock::new(HashMap::new()))
+}
+
+fn record_agy_model_variants(map: HashMap<String, HashMap<String, String>>) {
+    if let Ok(mut guard) = agy_variants_cache().write() {
+        *guard = map;
+    }
+}
+
+/// Exact lookup of the discovered `agy models` CLI/ACP model ID for `(base_model, effort)`.
+/// Falls back to `medium` (or the first discovered variant) only if the requested effort isn't
+/// offered by that model, never inventing a nonexistent slug.
+pub fn lookup_agy_variant_id(model: &str, effort: &str) -> Option<String> {
+    let guard = agy_variants_cache().read().ok()?;
+    let lower = model.trim().to_lowercase();
+    let variants = guard
+        .iter()
+        .find(|(k, _)| k.to_lowercase() == lower)
+        .map(|(_, v)| v)?;
+    let key = normalize_effort_key(effort);
+    if let Some(id) = variants.get(&key) {
+        return Some(id.clone());
+    }
+    if let Some(id) = variants.get("") {
+        return Some(id.clone());
+    }
+    if let Some(id) = variants.get("medium") {
+        return Some(id.clone());
+    }
+    let mut keys: Vec<&String> = variants.keys().collect();
+    keys.sort_by_key(|k| effort_sort_rank(k));
+    keys.first().and_then(|k| variants.get(*k).cloned())
 }
 
 
@@ -456,6 +497,7 @@ pub fn detect_agents(cfg: &HandoffConfig) -> Vec<AgentStatus> {
                             .unwrap_or(false);
                     let installed = resolved.is_some() && !is_stub;
                     let mut models: Vec<String> = default_models.into_iter().map(String::from).collect();
+                    let mut model_efforts: HashMap<String, Vec<String>> = HashMap::new();
                     if id == "opencode" {
                         if let Some(exe) = resolved.as_deref() {
                             if let Ok(o) = build_cli_cmd(exe, &["models"]).output() {
@@ -474,12 +516,26 @@ pub fn detect_agents(cfg: &HandoffConfig) -> Vec<AgentStatus> {
                         if let Some(exe) = resolved.as_deref() {
                             if let Ok(o) = build_cli_cmd(exe, &["models"]).output() {
                                 if o.status.success() {
-                                    let discovered = parse_agy_models_tsv(&String::from_utf8_lossy(&o.stdout));
+                                    let (discovered, efforts_map, ids_map) =
+                                        parse_agy_models_tsv_detailed(&String::from_utf8_lossy(&o.stdout));
                                     if !discovered.is_empty() {
                                         models = discovered;
+                                        model_efforts = efforts_map;
+                                        record_agy_model_variants(ids_map);
                                     }
                                 }
                             }
+                        }
+                    } else if id == "claude" {
+                        let claude_efforts = vec![
+                            "low".into(),
+                            "medium".into(),
+                            "high".into(),
+                            "xhigh".into(),
+                            "max".into(),
+                        ];
+                        for m in &models {
+                            model_efforts.insert(m.clone(), claude_efforts.clone());
                         }
                     }
                     let caps = crate::capabilities::capabilities_for(id);
@@ -495,6 +551,7 @@ pub fn detect_agents(cfg: &HandoffConfig) -> Vec<AgentStatus> {
                         capabilities: caps,
                         install_hint: hint.into(),
                         models,
+                        model_efforts,
                     }
                 })
             })
@@ -850,17 +907,24 @@ pub async fn run_agent_prompt(
                 args.extend(["--conversation".into(), rid.into()]);
             }
             if let Some(m) = req.model.as_deref().filter(|s| !s.is_empty() && *s != "default") {
-                // `agy` encodes effort in the model name (`Gemini Helium (Medium)`), NOT via `--effort`
-                let model_arg = if m.contains('(') || !m.starts_with("Gemini ") {
+                // `agy` encodes effort in the model slug/name (NOT via `--effort`).
+                // Prefer the exact ID discovered by `agy models`.
+                let req_eff = req.effort.as_deref().unwrap_or("medium");
+                let model_arg = if let Some(exact_id) = lookup_agy_variant_id(m, req_eff) {
+                    exact_id
+                } else if m.contains('(') || (!m.contains(' ') && m.contains('-')) {
                     m.to_string()
-                } else {
-                    let eff_label = match req.effort.as_deref().unwrap_or("medium") {
+                } else if m.starts_with("Gemini ") {
+                    let eff_label = match normalize_effort_key(req_eff).as_str() {
+                        "minimal" => "Minimal",
                         "low" => "Low",
                         "high" => "High",
                         "xhigh" | "max" => "XHigh",
                         _ => "Medium",
                     };
                     format!("{m} ({eff_label})")
+                } else {
+                    m.to_string()
                 };
                 args.extend(["--model".into(), model_arg]);
             }
@@ -1152,16 +1216,204 @@ pub struct ProviderQuotaOverview {
     pub auth_detail: String,
     pub quota_mode: String, // "live" | "cli_command" | "account_managed" | "signed_out" | "not_installed"
     pub cli_hint: String,
+    pub cli_summary: Option<String>,
     pub limits: Vec<QuotaItem>,
     pub checked_at_ms: u64,
+}
+
+fn unix_secs_to_iso8601(secs: i64) -> String {
+    if secs <= 0 {
+        return String::new();
+    }
+    // Howard Hinnant civil_from_days algorithm (zero extra crates)
+    let z = secs.div_euclid(86_400) + 719_468;
+    let rem = secs.rem_euclid(86_400);
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = mp + if mp < 10 { 3 } else { -9 };
+    let year = y + if m <= 2 { 1 } else { 0 };
+    let h = rem / 3600;
+    let min = (rem % 3600) / 60;
+    let s = rem % 60;
+    format!("{year:04}-{m:02}-{d:02}T{h:02}:{min:02}:{s:02}Z")
+}
+
+fn window_label_from_mins(mins: Option<i64>, fallback: &str) -> String {
+    match mins {
+        Some(m) if m >= 10_000 => "Weekly Limit Remaining".into(),
+        Some(m) if m >= 1_400 => "Daily Limit Remaining".into(),
+        Some(m) if m >= 280 && m <= 320 => "Five Hour Limit Remaining".into(),
+        Some(m) if m > 0 && m % 60 == 0 => format!("{}h Limit Remaining", m / 60),
+        Some(m) if m > 0 => format!("{m}m Limit Remaining"),
+        _ => fallback.into(),
+    }
+}
+
+pub fn parse_codex_rate_limits_json(line: &str) -> (Vec<QuotaItem>, Option<String>) {
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
+        return (Vec::new(), None);
+    };
+    let rl = v
+        .pointer("/result/rateLimits")
+        .or_else(|| v.pointer("/result/rate_limits"))
+        .or_else(|| v.get("rateLimits"))
+        .or_else(|| v.get("rate_limits"));
+    let Some(rl) = rl else {
+        return (Vec::new(), None);
+    };
+    let plan = rl
+        .get("planType")
+        .or_else(|| rl.get("plan_type"))
+        .and_then(|x| x.as_str())
+        .map(|s| s.to_string());
+
+    let mut out = Vec::new();
+    for (key, fallback_label, group) in [
+        ("primary", "Five Hour Limit Remaining", "primary"),
+        ("secondary", "Weekly Limit Remaining", "secondary"),
+    ] {
+        if let Some(bucket) = rl.get(key).filter(|b| b.is_object()) {
+            let used = bucket
+                .get("usedPercent")
+                .or_else(|| bucket.get("used_percent"))
+                .and_then(|x| x.as_f64());
+            if let Some(used_pct) = used {
+                let remaining = (100.0 - used_pct).round().clamp(0.0, 100.0) as u32;
+                let mins = bucket
+                    .get("windowDurationMins")
+                    .or_else(|| bucket.get("window_duration_mins"))
+                    .and_then(|x| x.as_i64());
+                let resets_at = bucket
+                    .get("resetsAt")
+                    .or_else(|| bucket.get("resets_at"))
+                    .and_then(|x| x.as_i64())
+                    .map(unix_secs_to_iso8601)
+                    .unwrap_or_default();
+                out.push(QuotaItem {
+                    group: group.into(),
+                    label: window_label_from_mins(mins, fallback_label),
+                    remaining_pct: remaining,
+                    resets_at,
+                });
+            }
+        }
+    }
+    (out, plan)
+}
+
+pub fn get_codex_usage(cfg: &HandoffConfig) -> (Vec<QuotaItem>, Option<String>) {
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::Stdio;
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+
+    let ov = cfg.binary_overrides.get("codex").map(String::as_str);
+    let Some(exe) = find_command_path("codex", ov) else {
+        return (Vec::new(), None);
+    };
+    let mut child = match build_cli_cmd(&exe, &["app-server"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+    {
+        Ok(c) => c,
+        Err(_) => return (Vec::new(), None),
+    };
+
+    if let Some(mut stdin) = child.stdin.take() {
+        let init_msg = "{\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"handoff\",\"version\":\"0.1.0\"}}}\n";
+        let rl_msg = "{\"id\":2,\"method\":\"account/rateLimits/read\",\"params\":{}}\n";
+        let _ = stdin.write_all(init_msg.as_bytes());
+        let _ = stdin.write_all(rl_msg.as_bytes());
+        let _ = stdin.flush();
+        // Drop stdin shortly after reading or keep alive briefly via thread
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(7));
+            drop(stdin);
+        });
+    }
+
+    let (tx, rx) = mpsc::channel::<String>();
+    if let Some(stdout) = child.stdout.take() {
+        std::thread::spawn(move || {
+            let reader = BufReader::new(stdout);
+            for line in reader.lines().flatten() {
+                if line.contains("\"rateLimits\"") || line.contains("\"rate_limits\"") || line.contains("\"id\":2") {
+                    if tx.send(line).is_err() {
+                        break;
+                    }
+                }
+            }
+        });
+    }
+
+    let deadline = Instant::now() + Duration::from_secs(8);
+    let mut parsed = (Vec::new(), None);
+    while Instant::now() < deadline {
+        let remain = deadline.saturating_duration_since(Instant::now());
+        match rx.recv_timeout(remain.min(Duration::from_millis(500))) {
+            Ok(line) => {
+                let res = parse_codex_rate_limits_json(&line);
+                if !res.0.is_empty() {
+                    parsed = res;
+                    break;
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    parsed
+}
+
+fn get_opencode_cli_summary(cfg: &HandoffConfig) -> Option<String> {
+    let ov = cfg.binary_overrides.get("opencode").map(String::as_str);
+    let exe = find_command_path("opencode", ov)?;
+    let out = build_cli_cmd(&exe, &["stats", "--days", "30", "--cost", "--json"])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let raw = String::from_utf8_lossy(&out.stdout);
+    let v = serde_json::from_str::<serde_json::Value>(raw.trim()).ok()?;
+    let sessions = v
+        .get("sessions")
+        .or_else(|| v.pointer("/totals/sessions"))
+        .and_then(|x| x.as_u64());
+    let cost = v
+        .get("cost")
+        .or_else(|| v.get("totalCost"))
+        .or_else(|| v.pointer("/totals/cost"))
+        .and_then(|x| x.as_f64());
+    let mut parts = Vec::new();
+    if let Some(s) = sessions {
+        parts.push(format!("{s} sessions"));
+    }
+    if let Some(c) = cost {
+        parts.push(format!("${c:.2}"));
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(format!("30d CLI: {}", parts.join(" · ")))
+    }
 }
 
 pub fn get_provider_quota_overview(cfg: &HandoffConfig) -> Vec<ProviderQuotaOverview> {
     let all: [(&str, &str); 9] = [
         ("agy", "agy usage"),
         ("claude", "/usage"),
-        ("codex", "/status"),
-        ("opencode", "opencode-quotas"),
+        ("codex", "codex app-server"),
+        ("opencode", "opencode stats --days 30"),
         ("gemini", "/stats model"),
         ("aider", "Provider API dashboard"),
         ("cursor", "Cursor account settings"),
@@ -1201,19 +1453,31 @@ pub fn get_provider_quota_overview(cfg: &HandoffConfig) -> Vec<ProviderQuotaOver
                             auth_detail: "CLI not installed".into(),
                             quota_mode: "not_installed".into(),
                             cli_hint: hint.into(),
+                            cli_summary: None,
                             limits: Vec::new(),
                             checked_at_ms: now_ms,
                         };
                     }
 
                     let auth = check_account_auth(pid, "", cfg);
-                    let limits = if pid == "agy" {
-                        get_agy_usage(cfg)
-                    } else {
-                        Vec::new()
+                    let mut cli_summary: Option<String> = None;
+                    let limits = match pid {
+                        "agy" => get_agy_usage(cfg),
+                        "codex" if auth.logged_in => {
+                            let (l, plan) = get_codex_usage(cfg);
+                            if let Some(p) = plan {
+                                cli_summary = Some(format!("Plan: {p}"));
+                            }
+                            l
+                        }
+                        "opencode" => {
+                            cli_summary = get_opencode_cli_summary(cfg);
+                            Vec::new()
+                        }
+                        _ => Vec::new(),
                     };
 
-                    let quota_mode = if pid == "agy" && !limits.is_empty() {
+                    let quota_mode = if !limits.is_empty() {
                         "live"
                     } else if !auth.logged_in {
                         "signed_out"
@@ -1231,6 +1495,7 @@ pub fn get_provider_quota_overview(cfg: &HandoffConfig) -> Vec<ProviderQuotaOver
                         auth_detail: auth.detail,
                         quota_mode: quota_mode.into(),
                         cli_hint: hint.into(),
+                        cli_summary,
                         limits,
                         checked_at_ms: now_ms,
                     }

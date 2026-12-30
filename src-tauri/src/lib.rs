@@ -654,6 +654,13 @@ async fn git_file_numstat(cwd: String) -> Vec<agents::FileDiffStat> {
 }
 
 #[tauri::command]
+async fn git_stats_for_files(cwd: String, paths: Vec<String>) -> Vec<agents::FileDiffStat> {
+    tauri::async_runtime::spawn_blocking(move || agents::git_stats_for_files(&cwd, &paths))
+        .await
+        .unwrap_or_default()
+}
+
+#[tauri::command]
 async fn export_db_backup() -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(|| {
         let src = store::db_path();
@@ -1152,6 +1159,7 @@ pub fn run() {
             git_discard_all,
             git_numstat,
             git_file_numstat,
+            git_stats_for_files,
             export_db_backup,
             git_full_diff,
             git_stage_file,

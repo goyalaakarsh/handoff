@@ -471,14 +471,11 @@ export const Sidebar: React.FC<Props> = React.memo(({
       <div className="space-y-2 p-2.5">
         <button
           onClick={() => onNewSession(activeSession?.provider ?? "claude")}
-          className="group/new flex w-full items-center justify-between gap-1.5 rounded-lg bg-zinc-100 px-3 py-1.5 text-[11.5px] font-semibold text-zinc-950 transition hover:opacity-90"
+          title="New session (Ctrl+Shift+N)"
+          className="group/new flex w-full items-center justify-center gap-1.5 whitespace-nowrap rounded-lg bg-zinc-100 px-3 py-1.5 text-[11.5px] font-semibold text-zinc-950 transition hover:opacity-90"
         >
-          <span className="flex items-center gap-1.5">
-            <Plus size={13} strokeWidth={2.5} /> New session
-          </span>
-          <span className="font-mono text-[9.5px] font-medium text-zinc-600 opacity-0 transition-opacity group-hover/new:opacity-100">
-            Ctrl+Shift+N
-          </span>
+          <Plus size={13} strokeWidth={2.5} className="shrink-0" />
+          <span className="whitespace-nowrap">New session</span>
         </button>
 
         {/* Search + group toggle */}

@@ -36,6 +36,7 @@ export interface ProviderQuotaOverview {
   auth_detail: string;
   quota_mode: "live" | "cli_command" | "account_managed" | "signed_out" | "not_installed";
   cli_hint: string;
+  cli_summary?: string | null;
   limits: AgyQuotaItem[];
   checked_at_ms: number;
 }
@@ -644,14 +645,19 @@ export const UsageView: React.FC<Props> = ({
             const ov = overviewById.get(pid);
             const agentFallback = agents.find((a) => a.id === pid);
             const installed = ov ? ov.installed : Boolean(agentFallback?.installed);
-            const liveLimits = pid === "agy" ? (ov?.limits?.length ? ov.limits : agyQuota) : [];
+            const liveLimits =
+              ov?.limits && ov.limits.length > 0
+                ? ov.limits
+                : pid === "agy"
+                  ? agyQuota
+                  : [];
             const pBudget = budgets.providerBudgets?.[pid] || 0;
             const pSpend30d = monthlySpendAll.byProv[pid] || 0;
             const budgetPctLeft =
               pBudget > 0 ? Math.max(0, Math.min(100, Math.round(((pBudget - pSpend30d) / pBudget) * 100))) : null;
 
             const badge =
-              pid === "agy" && liveLimits.length > 0
+              liveLimits.length > 0
                 ? { label: "Live Quota", cls: "bg-emerald-500/15 text-emerald-400" }
                 : !installed
                   ? { label: "Not Installed", cls: "bg-zinc-800 text-zinc-500" }
@@ -747,7 +753,13 @@ export const UsageView: React.FC<Props> = ({
                     </div>
                   )}
 
-                  {liveLimits.length === 0 && pBudget <= 0 && installed && ov?.signed_in !== false && (
+                  {ov?.cli_summary && (
+                    <div className="rounded-md border border-zinc-800/80 bg-zinc-900/60 px-2 py-1 font-mono text-[10px] text-zinc-300">
+                      {ov.cli_summary}
+                    </div>
+                  )}
+
+                  {liveLimits.length === 0 && pBudget <= 0 && !ov?.cli_summary && installed && ov?.signed_in !== false && (
                     <div className="text-[10px] leading-relaxed text-zinc-500">
                       No public live quota API exposed. Track spend via <strong className="text-zinc-400">Budgets</strong> or check in CLI.
                     </div>

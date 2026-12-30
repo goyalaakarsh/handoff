@@ -11,6 +11,7 @@ import {
   Circle,
   Copy,
   Download,
+  Folder,
   FolderSearch,
   GitBranch,
   Link2,
@@ -28,6 +29,8 @@ import {
   Plus,
   RefreshCw,
   Settings,
+  Shield,
+  ShieldCheck,
   Sparkles,
   Split,
   Square,
@@ -36,6 +39,7 @@ import {
   Trash2,
   X,
   XCircle,
+  Zap,
 } from "lucide-react";
 import { AppMenu } from "./components/AppMenu";
 import { AskQuestionCard, type AskQuestionPayload } from "./components/AskQuestionCard";
@@ -345,6 +349,99 @@ function buildContextCarryover(
   return `<conversation_context note="Earlier turns from this same chat (for seamless continuity across ${provider} and other providers)">\n${lines}\n</conversation_context>\n\n`;
 }
 
+function countDiffLines(diff: string): { added: number; deleted: number } {
+  let added = 0;
+  let deleted = 0;
+  for (const line of diff.split(/\r?\n/)) {
+    if (line.startsWith("+++") || line.startsWith("---")) continue;
+    if (line.startsWith("+")) added++;
+    else if (line.startsWith("-")) deleted++;
+  }
+  return { added, deleted };
+}
+
+function lineCount(str: unknown): number {
+  if (typeof str !== "string" || str.length === 0) return 0;
+  return str.split(/\r?\n/).length;
+}
+
+function extractEditedFileStats(
+  tools: { name: string; input: string; status?: string; diff?: string }[] | undefined,
+  normCwd: string
+): Map<string, { added: number; deleted: number }> {
+  const out = new Map<string, { added: number; deleted: number }>();
+  if (!tools || tools.length === 0) return out;
+  const toKey = (raw: string) => {
+    let n = raw.trim().replace(/\\/g, "/").replace(/^\.\//, "");
+    if (normCwd && n.toLowerCase().startsWith(normCwd + "/")) {
+      n = n.slice(normCwd.length + 1);
+    }
+    return n.toLowerCase();
+  };
+  const add = (rawPath: string | null | undefined, a: number, d: number) => {
+    if (!rawPath || (a === 0 && d === 0)) return;
+    const k = toKey(rawPath);
+    const cur = out.get(k) ?? { added: 0, deleted: 0 };
+    cur.added += a;
+    cur.deleted += d;
+    out.set(k, cur);
+  };
+  const findPath = (obj: Record<string, unknown> | null | undefined): string | null => {
+    if (!obj || typeof obj !== "object") return null;
+    for (const k of ["file_path", "path", "Path", "TargetFile", "target_file", "filename"]) {
+      const val = obj[k];
+      if (typeof val === "string" && val.trim()) return val.trim();
+    }
+    if (obj.input && typeof obj.input === "object") return findPath(obj.input as Record<string, unknown>);
+    if (obj.args && typeof obj.args === "object") return findPath(obj.args as Record<string, unknown>);
+    return null;
+  };
+  for (const t of tools) {
+    let parsed: Record<string, unknown> | null = null;
+    try {
+      const v = JSON.parse(t.input || "{}");
+      if (v && typeof v === "object") parsed = v as Record<string, unknown>;
+    } catch {
+      parsed = null;
+    }
+    const p = findPath(parsed);
+    if (t.diff && t.diff.trim()) {
+      const c = countDiffLines(t.diff);
+      if (c.added > 0 || c.deleted > 0) {
+        add(p, c.added, c.deleted);
+        continue;
+      }
+    }
+    if (!parsed || !p) continue;
+    const body =
+      parsed.input && typeof parsed.input === "object"
+        ? (parsed.input as Record<string, unknown>)
+        : parsed.args && typeof parsed.args === "object"
+          ? (parsed.args as Record<string, unknown>)
+          : parsed;
+    const editsArr = Array.isArray(body.Edits) ? body.Edits : Array.isArray(body.edits) ? body.edits : null;
+    if (editsArr) {
+      let a = 0;
+      let d = 0;
+      for (const item of editsArr) {
+        if (!item || typeof item !== "object") continue;
+        const e = item as Record<string, unknown>;
+        d += lineCount(e.Target ?? e.TargetContent ?? e.old_string ?? e.old);
+        a += lineCount(e.Replacement ?? e.ReplacementContent ?? e.new_string ?? e.new);
+      }
+      add(p, a, d);
+    } else if ("Replacement" in body || "Target" in body || "ReplacementContent" in body || "TargetContent" in body || "new_string" in body || "old_string" in body) {
+      const d = lineCount(body.Target ?? body.TargetContent ?? body.old_string);
+      const a = lineCount(body.Replacement ?? body.ReplacementContent ?? body.new_string);
+      add(p, a, d);
+    } else if ("Content" in body || "content" in body || "CodeContent" in body) {
+      const a = lineCount(body.Content ?? body.content ?? body.CodeContent);
+      add(p, a, 0);
+    }
+  }
+  return out;
+}
+
 function extractEditedFiles(
   tools: { name: string; input: string; status?: string; diff?: string }[] | undefined
 ): string[] {
@@ -446,14 +543,32 @@ export default function App() {
   });
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>(() => {
     try {
-      const v = localStorage.getItem("ho_inspector_tab_v1") as InspectorTab | null;
-      return v && ["files", "thoughts", "tools", "artifacts", "preview", "tokens", "logs"].includes(v)
-        ? v
-        : "files";
+      const v = localStorage.getItem("ho_inspector_tab_v1");
+      if (v === "activity" || v === "tools" || v === "thoughts") return "activity";
+      return "files";
     } catch {
       return "files";
     }
   });
+  const [usagePopoverOpen, setUsagePopoverOpen] = useState(false);
+  const usagePopoverRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (!usagePopoverOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (usagePopoverRef.current && !usagePopoverRef.current.contains(e.target as Node)) {
+        setUsagePopoverOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setUsagePopoverOpen(false);
+    };
+    window.addEventListener("mousedown", onDown);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("mousedown", onDown);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [usagePopoverOpen]);
   const [terminalOpen, setTerminalOpen] = useState(false);
   const [pendingTermCmd, setPendingTermCmd] = useState<{ id: number; command: string } | null>(null);
   const runInTerminal = useCallback((command: string) => {
@@ -538,6 +653,10 @@ export default function App() {
   const [fileNumStats, setFileNumStats] = useState<
     { path: string; added: number; deleted: number; status: string; staged?: boolean; is_binary?: boolean }[]
   >([]);
+  const [sessionFileStats, setSessionFileStats] = useState<
+    { path: string; added: number; deleted: number; status: string; staged?: boolean; is_binary?: boolean }[]
+  >([]);
+  const [sessionGitTick, setSessionGitTick] = useState(0);
   const [workspaceTabs, setWorkspaceTabs] = useState<WorkspaceTab[]>([]);
   const [activeWorkspaceTabId, setActiveWorkspaceTabId] = useState<string>("");
   const [confirmDiscardAll, setConfirmDiscardAll] = useState(false);
@@ -546,7 +665,6 @@ export default function App() {
   const [quotaPopoverOpen, setQuotaPopoverOpen] = useState(false);
   const quotaPopoverRef = useRef<HTMLDivElement | null>(null);
   const [diffStat, setDiffStat] = useState("");
-  const [numStat, setNumStat] = useState<{ added: number; deleted: number }>({ added: 0, deleted: 0 });
   const [zoom, setZoom] = useState<number>(() => getCurrentZoom());
   const [sidebarPrefW, setSidebarPrefW] = useState<number>(() => {
     try {
@@ -1102,18 +1220,10 @@ export default function App() {
         setChangedFiles(
           items.map((it) => `${it.status === "A" ? "??" : it.status.padEnd(2, " ")} ${it.path}`)
         );
-        let added = 0;
-        let deleted = 0;
-        for (const it of items) {
-          added += it.added || 0;
-          deleted += it.deleted || 0;
-        }
-        setNumStat({ added, deleted });
       })
       .catch(() => {
         setFileNumStats([]);
         setChangedFiles([]);
-        setNumStat({ added: 0, deleted: 0 });
       });
     if (includeDiffStat) {
       invoke<string>("git_diff_summary", { cwd })
@@ -1128,9 +1238,45 @@ export default function App() {
     const delay = bootDoneRef.current ? 40 : 180;
     const t = window.setTimeout(() => {
       refreshGitInfo(activeSession.cwd, inspectorOpen);
+      setSessionGitTick((n) => n + 1);
     }, delay);
     return () => window.clearTimeout(t);
   }, [activeSession?.id, activeSession?.cwd, activeSession?.status, inspectorOpen, refreshGitInfo]);
+
+  const activeSessionEditedKey = useMemo(() => {
+    if (!activeSession) return "";
+    const normCwd = activeSession.cwd.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+    const toRel = (fp: string) => {
+      const n = fp.replace(/\\/g, "/").replace(/^\.\//, "");
+      return n.toLowerCase().startsWith(normCwd + "/") ? n.slice(normCwd.length + 1) : n;
+    };
+    const tools = activeSession.messages.flatMap((m) => m.tools ?? []);
+    return Array.from(new Set(extractEditedFiles(tools).map(toRel)))
+      .filter(Boolean)
+      .join("\n");
+  }, [activeSession?.id, activeSession?.cwd, activeSession?.messages]);
+
+  useEffect(() => {
+    if (!activeSession || !activeSessionEditedKey) {
+      setSessionFileStats([]);
+      return;
+    }
+    const paths = activeSessionEditedKey.split("\n").filter(Boolean);
+    let cancelled = false;
+    invoke<{ path: string; added: number; deleted: number; status: string; staged?: boolean; is_binary?: boolean }[]>(
+      "git_stats_for_files",
+      { cwd: activeSession.cwd, paths }
+    )
+      .then((list) => {
+        if (!cancelled) setSessionFileStats(Array.isArray(list) ? list : []);
+      })
+      .catch(() => {
+        if (!cancelled) setSessionFileStats([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeSession?.id, activeSession?.cwd, activeSessionEditedKey, sessionGitTick]);
 
   const dispatchPrompt = useCallback(
     async (
@@ -2052,10 +2198,6 @@ export default function App() {
       } else if ((e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && e.key.toLowerCase() === "e") {
         e.preventDefault();
         setInspectorOpen((v) => !v);
-      } else if (e.ctrlKey && e.altKey && e.key.toLowerCase() === "b") {
-        e.preventDefault();
-        setInspectorTab("preview");
-        setInspectorOpen(true);
       } else if (e.ctrlKey && e.altKey && e.key.toLowerCase() === "p") {
         e.preventDefault();
         setInspectorTab("files");
@@ -3216,14 +3358,6 @@ export default function App() {
                     onClick: () => setInspectorOpen((v) => !v),
                   },
                   {
-                    label: "Browser (Web tab)",
-                    shortcut: "Ctrl+Alt+B",
-                    onClick: () => {
-                      setInspectorTab("preview");
-                      setInspectorOpen(true);
-                    },
-                  },
-                  {
                     label: "Files & Diff",
                     shortcut: "Ctrl+Alt+P",
                     onClick: () => {
@@ -4375,34 +4509,50 @@ export default function App() {
 
                 {(() => {
                   if (!appPrefs.showChangedFilesBar) return null;
-                  const toolEdited = extractEditedFiles(
-                    activeSession.messages.flatMap((m) => m.tools ?? [])
-                  );
+                  const allTools = activeSession.messages.flatMap((m) => m.tools ?? []);
+                  const toolEdited = extractEditedFiles(allTools);
                   const normCwd = activeSession.cwd.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
                   const toRel = (fp: string) => {
-                    const n = fp.replace(/\\/g, "/");
+                    const n = fp.replace(/\\/g, "/").replace(/^\.\//, "");
                     return n.toLowerCase().startsWith(normCwd + "/") ? n.slice(normCwd.length + 1) : n;
                   };
-                  const statMap = new Map(
-                    fileNumStats.map((st) => [st.path.replace(/\\/g, "/").toLowerCase(), st])
-                  );
+                  const toolStatsMap = extractEditedFileStats(allTools, normCwd);
+                  const statMap = new Map<
+                    string,
+                    { path: string; added: number; deleted: number; status: string; staged?: boolean; is_binary?: boolean }
+                  >();
+                  for (const st of fileNumStats) {
+                    statMap.set(st.path.replace(/\\/g, "/").replace(/^\.\//, "").toLowerCase(), st);
+                  }
+                  for (const st of sessionFileStats) {
+                    statMap.set(st.path.replace(/\\/g, "/").replace(/^\.\//, "").toLowerCase(), st);
+                  }
                   const toolSet = new Set(toolEdited.map((t) => toRel(t).toLowerCase()));
-                  const gitPaths =
-                    fileNumStats.length > 0
-                      ? fileNumStats.map((s) => s.path)
-                      : changedFiles.map((l) => l.slice(3).trim()).filter(Boolean);
-                  const merged = Array.from(
-                    new Set([...gitPaths.map(toRel), ...toolEdited.map(toRel)])
-                  ).filter(Boolean);
+                  // Composer strip is strictly scoped to files touched in THIS session
+                  // (Inspector Files tab handles repo-wide git tracking separately).
+                  const merged = Array.from(new Set(toolEdited.map(toRel))).filter(Boolean);
                   const key = `${activeSession.id}::${merged.join("|")}`;
                   if (merged.length === 0 || dismissedChangesKey === key) return null;
 
                   let conflictCount = 0;
                   let stagedCount = 0;
+                  let sessionAdded = 0;
+                  let sessionDeleted = 0;
                   for (const rel of merged) {
-                    const st = statMap.get(rel.toLowerCase());
-                    if (st?.status === "U") conflictCount++;
-                    if (st?.staged) stagedCount++;
+                    const relK = rel.toLowerCase();
+                    const st = statMap.get(relK);
+                    if (st) {
+                      if (st.status === "U") conflictCount++;
+                      if (st.staged) stagedCount++;
+                      sessionAdded += st.added || 0;
+                      sessionDeleted += st.deleted || 0;
+                    } else {
+                      const tSt = toolStatsMap.get(relK);
+                      if (tSt) {
+                        sessionAdded += tSt.added || 0;
+                        sessionDeleted += tSt.deleted || 0;
+                      }
+                    }
                   }
 
                   return (
@@ -4410,9 +4560,14 @@ export default function App() {
                       {changesExpanded && (
                         <div className="max-h-56 divide-y divide-zinc-800/50 overflow-y-auto border-b border-zinc-800/80">
                           {merged.map((relPath) => {
-                            const st = statMap.get(relPath.toLowerCase());
+                            const relKey = relPath.toLowerCase();
+                            const st = statMap.get(relKey);
+                            const toolSt = !st ? toolStatsMap.get(relKey) : undefined;
+                            const addedCount = st ? st.added : toolSt?.added;
+                            const deletedCount = st ? st.deleted : toolSt?.deleted;
+                            const hasCounts = addedCount !== undefined && deletedCount !== undefined && (addedCount > 0 || deletedCount > 0 || Boolean(st && !st.is_binary && (st.added > 0 || st.deleted > 0)));
                             const base = relPath.split("/").pop() || relPath;
-                            const status = st?.is_binary ? "BIN" : st?.status || (toolSet.has(relPath.toLowerCase()) ? "E" : "M");
+                            const status = st?.is_binary ? "BIN" : st?.status || (toolSet.has(relKey) ? "E" : "M");
                             const statusCls =
                               status === "U"
                                 ? "border-rose-500/60 text-rose-300 bg-rose-500/15"
@@ -4424,7 +4579,7 @@ export default function App() {
                                       ? "border-zinc-600 text-zinc-300 bg-zinc-800"
                                       : "border-amber-500/50 text-amber-300 bg-amber-500/10";
                             const isConfirming = discardFileTarget === relPath;
-                            const fromTurn = toolSet.has(relPath.toLowerCase());
+                            const fromTurn = toolSet.has(relKey);
                             return (
                               <div
                                 key={relPath}
@@ -4436,8 +4591,14 @@ export default function App() {
                                   {status}
                                 </span>
                                 <span className="flex w-[72px] shrink-0 items-center gap-1.5 font-mono text-[10.5px] tabular-nums">
-                                  <span className="text-emerald-400">+{st?.added ?? 0}</span>
-                                  <span className="text-rose-400">-{st?.deleted ?? 0}</span>
+                                  {hasCounts ? (
+                                    <>
+                                      <span className="text-emerald-400">+{addedCount}</span>
+                                      <span className="text-rose-400">-{deletedCount}</span>
+                                    </>
+                                  ) : (
+                                    <span className="text-zinc-500">{st?.is_binary ? "binary" : "edited"}</span>
+                                  )}
                                 </span>
                                 <button
                                   type="button"
@@ -4545,11 +4706,11 @@ export default function App() {
                           })}
                         </div>
                       )}
-                      <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5">
+                      <div className="flex flex-nowrap items-center justify-between gap-2 overflow-x-auto px-3 py-1.5">
                         <button
                           type="button"
                           onClick={() => setChangesExpanded((v) => !v)}
-                          className="flex min-w-0 items-center gap-1.5 whitespace-nowrap font-medium text-zinc-200 hover:text-white"
+                          className="flex min-w-0 shrink items-center gap-1.5 whitespace-nowrap font-medium text-zinc-200 hover:text-white"
                         >
                           <span className="truncate">
                             {merged.length} File{merged.length === 1 ? "" : "s"} Changed
@@ -4558,10 +4719,10 @@ export default function App() {
                             size={12}
                             className={`shrink-0 text-zinc-400 transition-transform ${changesExpanded ? "-rotate-90" : "rotate-90"}`}
                           />
-                          {(numStat.added > 0 || numStat.deleted > 0) && (
+                          {(sessionAdded > 0 || sessionDeleted > 0) && (
                             <span className="ml-1 shrink-0 font-mono text-[10.5px] tabular-nums">
-                              <span className="text-emerald-400">+{numStat.added}</span>{" "}
-                              <span className="text-rose-400">-{numStat.deleted}</span>
+                              <span className="text-emerald-400">+{sessionAdded}</span>{" "}
+                              <span className="text-rose-400">-{sessionDeleted}</span>
                             </span>
                           )}
                           {stagedCount > 0 && (
@@ -4575,13 +4736,13 @@ export default function App() {
                             </span>
                           )}
                         </button>
-                        <div className="flex shrink-0 items-center gap-1.5">
+                        <div className="flex shrink-0 items-center gap-1">
                           <button
                             type="button"
                             onClick={() => {
                               if (merged[0]) openWorkspaceDiff(merged[0]);
                             }}
-                            className="whitespace-nowrap rounded-md px-2 py-0.5 text-[11px] font-medium text-zinc-200 hover:bg-zinc-800"
+                            className="whitespace-nowrap rounded-md px-1.5 py-0.5 text-[10.5px] font-medium text-zinc-200 hover:bg-zinc-800"
                           >
                             Review
                           </button>
@@ -4590,7 +4751,7 @@ export default function App() {
                               <button
                                 type="button"
                                 onClick={() => setConfirmDiscardAll(false)}
-                                className="whitespace-nowrap rounded-md px-2 py-0.5 text-[11px] text-zinc-400 hover:bg-zinc-800"
+                                className="whitespace-nowrap rounded-md px-1.5 py-0.5 text-[10.5px] text-zinc-400 hover:bg-zinc-800"
                               >
                                 Cancel
                               </button>
@@ -4598,23 +4759,26 @@ export default function App() {
                                 type="button"
                                 onClick={() => {
                                   setConfirmDiscardAll(false);
-                                  invoke("git_discard_all", { cwd: activeSession.cwd })
-                                    .then(() => {
-                                      refreshGitInfo(activeSession.cwd, inspectorOpen);
-                                      notify("Discarded all changes (untracked moved to Recycle Bin)");
-                                    })
-                                    .catch((e) => notify(String(e)));
+                                  Promise.all(
+                                    merged.map((fp) =>
+                                      invoke("git_discard_file", { cwd: activeSession.cwd, filePath: fp }).catch(() => null)
+                                    )
+                                  ).then(() => {
+                                    refreshGitInfo(activeSession.cwd, inspectorOpen);
+                                    setSessionGitTick((n) => n + 1);
+                                    notify("Discarded session file changes");
+                                  });
                                 }}
-                                className="whitespace-nowrap rounded-md bg-rose-600 px-2 py-0.5 text-[11px] font-semibold text-white hover:bg-rose-500"
+                                className="whitespace-nowrap rounded-md bg-rose-600 px-1.5 py-0.5 text-[10.5px] font-semibold text-white hover:bg-rose-500"
                               >
-                                Confirm Discard All
+                                Confirm
                               </button>
                             </>
                           ) : (
                             <button
                               type="button"
                               onClick={() => setConfirmDiscardAll(true)}
-                              className="whitespace-nowrap rounded-md px-2 py-0.5 text-[11px] font-medium text-zinc-400 hover:bg-zinc-800 hover:text-rose-300"
+                              className="whitespace-nowrap rounded-md px-1.5 py-0.5 text-[10.5px] font-medium text-zinc-400 hover:bg-zinc-800 hover:text-rose-300"
                             >
                               Discard All
                             </button>
@@ -4622,14 +4786,17 @@ export default function App() {
                           <button
                             type="button"
                             onClick={() => {
-                              invoke("git_stage_all", { cwd: activeSession.cwd })
-                                .then(() => {
-                                  refreshGitInfo(activeSession.cwd, inspectorOpen);
-                                  notify("Staged all changes");
-                                })
-                                .catch((e) => notify(String(e)));
+                              Promise.all(
+                                merged.map((fp) =>
+                                  invoke("git_stage_file", { cwd: activeSession.cwd, filePath: fp }).catch(() => null)
+                                )
+                              ).then(() => {
+                                refreshGitInfo(activeSession.cwd, inspectorOpen);
+                                setSessionGitTick((n) => n + 1);
+                                notify("Staged session files");
+                              });
                             }}
-                            className="whitespace-nowrap rounded-md bg-zinc-100 px-2.5 py-0.5 text-[11px] font-semibold text-zinc-950 hover:opacity-90"
+                            className="whitespace-nowrap rounded-md bg-zinc-100 px-2 py-0.5 text-[10.5px] font-semibold text-zinc-950 hover:opacity-90"
                           >
                             Stage All
                           </button>
@@ -4640,7 +4807,7 @@ export default function App() {
                               setChangesExpanded(false);
                             }}
                             title="Hide this bar (does not discard or stage files)"
-                            className="whitespace-nowrap rounded-md px-1.5 py-0.5 text-[11px] text-zinc-500 hover:bg-zinc-800 hover:text-zinc-300"
+                            className="whitespace-nowrap rounded-md px-1.5 py-0.5 text-[10.5px] text-zinc-500 hover:bg-zinc-800 hover:text-zinc-300"
                           >
                             Hide
                           </button>
@@ -4650,7 +4817,61 @@ export default function App() {
                   );
                 })()}
 
-                <div className="relative rounded-2xl border border-zinc-800 bg-zinc-900/90 px-3.5 py-2.5 shadow-2xl focus-within:border-zinc-600">
+                <div className="relative rounded-2xl border border-zinc-800 bg-zinc-900/90 shadow-2xl focus-within:border-zinc-600">
+                  {activeSession.messages.length === 0 && (
+                    <div className="flex items-center justify-between gap-2 rounded-t-2xl border-b border-zinc-800/70 bg-zinc-950/35 px-2.5 py-1.5">
+                      <CustomSelect
+                        ariaLabel="Workspace"
+                        title={activeSession.cwd}
+                        placement="down"
+                        value={activeSession.cwd}
+                        leadingIcon={<Folder size={12.5} className="shrink-0 text-zinc-400" />}
+                        triggerClassName="rounded-lg px-2 py-1 text-[12px] text-zinc-200 hover:bg-zinc-800/80"
+                        menuClassName="min-w-[260px]"
+                        searchPlaceholder="Filter workspaces…"
+                        onChange={(nextCwd) => {
+                          if (nextCwd === activeSession.cwd) return;
+                          updateActiveSession({ cwd: nextCwd });
+                          notify(`Workspace: ${folderLabel(nextCwd)}`);
+                        }}
+                        footerAction={{
+                          label: "Open folder…",
+                          onClick: async () => {
+                            const picked = await invoke<string | null>("pick_folder", {
+                              title: "Select Workspace Folder",
+                            });
+                            if (!picked) return;
+                            if (!cfg.workspaces.includes(picked)) {
+                              persistConfig({ ...cfg, workspaces: [picked, ...cfg.workspaces] });
+                            }
+                            updateActiveSession({ cwd: picked });
+                            notify(`Workspace: ${folderLabel(picked)}`);
+                          },
+                        }}
+                        options={(() => {
+                          const list = [...cfg.workspaces];
+                          if (
+                            activeSession.cwd &&
+                            !list.some((w) => w.toLowerCase() === activeSession.cwd.toLowerCase())
+                          ) {
+                            list.unshift(activeSession.cwd);
+                          }
+                          return list.map((w) => ({
+                            value: w,
+                            label: folderLabel(w),
+                            sub: w,
+                          }));
+                        })()}
+                      />
+                      <span
+                        className="hidden truncate font-mono text-[11px] text-zinc-500 sm:inline"
+                        title={activeSession.cwd}
+                      >
+                        {activeSession.cwd}
+                      </span>
+                    </div>
+                  )}
+                  <div className="px-3.5 py-2.5">
                   {pendingQuestion && pendingQuestion.session_id === activeSession.id && (
                     <AskQuestionCard
                       payload={pendingQuestion}
@@ -4823,12 +5044,12 @@ export default function App() {
                         handleSendOrQueue();
                       }
                     }}
-                    placeholder={`Ask ${getProviderMeta(activeSession.provider).label} anything…  (/ presets, @ context)`}
+                    placeholder={`Ask ${getProviderMeta(activeSession.provider).label} anything…`}
                     className="max-h-[240px] min-h-[38px] w-full resize-none overflow-y-auto bg-transparent text-[13px] leading-relaxed text-zinc-100 outline-none placeholder:text-zinc-500"
                   />
 
-                  <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                    <div className="relative flex min-w-0 flex-wrap items-center gap-1">
+                  <div className="mt-2 flex flex-nowrap items-center justify-between gap-1.5 text-[11px]">
+                    <div className="relative flex min-w-0 flex-1 items-center gap-0.5 whitespace-nowrap">
                       <button
                         type="button"
                         onClick={() => {
@@ -4993,36 +5214,94 @@ export default function App() {
                         })()}
                       />
 
-                      {activeAgentMeta?.capabilities?.supports_effort !== false && (
-                      <div className="hidden items-center @[460px]:flex">
-                        <CustomSelect
-                          ariaLabel="Thinking effort"
-                          placement="up"
-                          value={activeSession.effort}
-                          onChange={(v) =>
-                            updateActiveSession({ effort: v as EffortLevel })
-                          }
-                          menuClassName="min-w-[160px]"
-                          options={[
-                            { value: "low", label: "Low" },
-                            { value: "medium", label: "Medium" },
-                            { value: "high", label: "High" },
-                            { value: "xhigh", label: "Extra High" },
-                            { value: "max", label: "Max" },
-                          ]}
-                        />
-                      </div>
-                      )}
+                      {(() => {
+                        if (activeAgentMeta?.capabilities?.supports_effort === false) return null;
+                        const map = activeAgentMeta?.model_efforts;
+                        const rawSupported =
+                          map && Object.prototype.hasOwnProperty.call(map, activeSession.model)
+                            ? map[activeSession.model]
+                            : ["low", "medium", "high", "xhigh", "max"];
+                        if (!rawSupported || rawSupported.length === 0) return null;
+                        const EFFORT_META: Record<
+                          string,
+                          { label: string; bars: number; color: string }
+                        > = {
+                          minimal: { label: "Minimal", bars: 1, color: "text-zinc-400" },
+                          low: { label: "Low", bars: 1, color: "text-zinc-300" },
+                          medium: { label: "Medium", bars: 2, color: "text-zinc-300" },
+                          high: { label: "High", bars: 3, color: "text-accent-400" },
+                          xhigh: { label: "Extra High", bars: 4, color: "text-amber-400" },
+                          max: { label: "Max", bars: 5, color: "text-rose-400" },
+                        };
+                        const effectiveEffort = rawSupported.includes(activeSession.effort)
+                          ? activeSession.effort
+                          : rawSupported.includes("medium")
+                            ? "medium"
+                            : rawSupported[0];
+                        return (
+                          <div className="hidden items-center @[380px]:flex">
+                            <CustomSelect
+                              ariaLabel="Thinking effort"
+                              placement="up"
+                              iconOnly
+                              value={effectiveEffort}
+                              onChange={(v) =>
+                                updateActiveSession({ effort: v as EffortLevel })
+                              }
+                              menuClassName="min-w-[160px]"
+                              options={rawSupported.map((key) => {
+                                const meta = EFFORT_META[key] ?? {
+                                  label: key.charAt(0).toUpperCase() + key.slice(1),
+                                  bars: 3,
+                                  color: "text-zinc-300",
+                                };
+                                return {
+                                  value: key,
+                                  label: meta.label,
+                                  icon: (
+                                    <svg
+                                      width="13"
+                                      height="13"
+                                      viewBox="0 0 14 14"
+                                      fill="none"
+                                      aria-hidden="true"
+                                      className={meta.color}
+                                    >
+                                      {[1, 2, 3, 4, 5].map((n) => {
+                                        const h = 2.5 + n * 1.9;
+                                        const active = n <= meta.bars;
+                                        return (
+                                          <rect
+                                            key={n}
+                                            x={(n - 1) * 2.8 + 0.5}
+                                            y={13 - h}
+                                            width="1.9"
+                                            height={h}
+                                            rx="0.9"
+                                            fill="currentColor"
+                                            opacity={active ? 1 : 0.22}
+                                          />
+                                        );
+                                      })}
+                                    </svg>
+                                  ),
+                                };
+                              })}
+                            />
+                          </div>
+                        );
+                      })()}
 
-                      <div className="hidden items-center @[580px]:flex">
+                      <div className="hidden items-center @[420px]:flex">
                         <CustomSelect
                           ariaLabel="Permission mode"
                           placement="up"
+                          iconOnly
                           value={activeSession.permission}
                           onChange={(v) =>
                             updateActiveSession({ permission: v as PermissionMode })
                           }
-                          menuClassName="min-w-[180px]"
+                          menuClassName="min-w-[200px]"
                           options={[
                             {
                               value: "ask",
@@ -5030,6 +5309,7 @@ export default function App() {
                                 activeAgentMeta?.capabilities?.live_permissions === false
                                   ? "Ask (Read-only)"
                                   : "Ask",
+                              icon: <Shield size={13} className="text-zinc-300" />,
                               sub:
                                 activeAgentMeta?.capabilities?.live_permissions === false
                                   ? "No live approval over stdin — pick Auto-Edit or Full Auto to write files"
@@ -5038,11 +5318,13 @@ export default function App() {
                             {
                               value: "auto-edit",
                               label: "Auto-Edit",
+                              icon: <ShieldCheck size={13} className="text-accent-400" />,
                               sub: "Edit files without asking",
                             },
                             {
                               value: "full-auto",
                               label: "Full Auto",
+                              icon: <Zap size={13} className="text-amber-400" />,
                               sub: "Unrestricted execution",
                             },
                           ]}
@@ -5240,6 +5522,7 @@ export default function App() {
                       )}
                     </div>
                   </div>
+                  </div>
                 </div>
 
                 {activeSession.messages.length === 0 ? (
@@ -5273,20 +5556,6 @@ export default function App() {
                     </button>
                   </div>
                   ) : null
-                ) : appPrefs.showComposerHints !== false ? (
-                  <div className="mt-1.5 flex items-center justify-between px-1 text-[10px] text-zinc-600 select-none">
-                    <span>
-                      <code className="font-mono text-zinc-500">/</code> commands &amp; presets ·{" "}
-                      <code className="font-mono text-zinc-500">@</code> files, diff, url &amp; sessions
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setPaletteOpen(true)}
-                      className="font-mono text-zinc-500 hover:text-zinc-300"
-                    >
-                      Ctrl+K
-                    </button>
-                  </div>
                 ) : null}
               </div>
             </div>
@@ -5307,7 +5576,6 @@ export default function App() {
             externalDiffFile={externalDiffFile}
             allThoughts={allThoughts}
             allTools={allTools}
-            totalTokens={totalTokens}
             wrapDiffs={appPrefs.wrapDiffs}
             onIsolateWorktree={isolateInWorktree}
             onOpenFile={() => {
@@ -5447,17 +5715,142 @@ export default function App() {
           )}
         </div>
         <div className="flex shrink-0 items-center gap-2.5">
-          <button
-            type="button"
-            onClick={() => {
-              setSettingsInitialTab("usage");
-              setOverlay("settings");
-            }}
-            className="hidden items-center gap-1.5 rounded bg-zinc-900 px-2 py-0.5 font-mono text-[10px] text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200 md:inline-flex"
-            title="View Usage & Quotas infographic for all providers"
-          >
-            Usage & Quotas
-          </button>
+          <div ref={usagePopoverRef} className="relative hidden md:inline-flex">
+            {usagePopoverOpen && activeSession && (() => {
+              const inp = activeSession.inputTokens || 0;
+              const out = activeSession.outputTokens || 0;
+              const cached = activeSession.cachedTokens ?? 0;
+              const think = activeSession.thinkingTokens ?? 0;
+              const sum = Math.max(1, inp + out + think);
+              const uncachedIn = Math.max(0, inp - cached);
+              const cacheHitPct = inp > 0 ? Math.min(100, Math.round((cached / inp) * 100)) : 0;
+              const estUsd = formatUsd(estimateCostUsd(activeSession.model, inp, out, cached));
+              const cap = 512_000;
+              const capPct = Math.min(100, Math.round((totalTokens / cap) * 100));
+              const sessionToolsCount = activeSession.messages.reduce(
+                (acc, m) => acc + (m.tools?.length ?? 0),
+                0
+              );
+              const rows = [
+                { label: "Input (uncached)", value: uncachedIn, pct: Math.round((uncachedIn / sum) * 100), color: "bg-sky-400" },
+                { label: "Cached input", value: cached, pct: Math.round((cached / sum) * 100), color: "bg-emerald-400" },
+                { label: "Output", value: out, pct: Math.round((out / sum) * 100), color: "bg-indigo-400" },
+                { label: "Thinking", value: think, pct: Math.round((think / sum) * 100), color: "bg-amber-400" },
+              ];
+              return (
+                <div
+                  role="dialog"
+                  aria-label="Session usage breakdown"
+                  className="absolute bottom-[calc(100%+6px)] right-0 z-50 w-[290px] space-y-3 rounded-xl border border-zinc-800 bg-zinc-950/98 p-3.5 text-[11px] text-zinc-200 shadow-2xl backdrop-blur-md select-text"
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="font-semibold text-zinc-100">Session Usage</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setUsagePopoverOpen(false);
+                        setSettingsInitialTab("usage");
+                        setOverlay("settings");
+                      }}
+                      className="text-[10.5px] font-medium text-accent-400 hover:underline"
+                    >
+                      All Quotas →
+                    </button>
+                  </div>
+
+                  <div className="rounded-lg border border-zinc-800/80 bg-zinc-900/50 p-2.5">
+                    <div className="flex items-baseline justify-between">
+                      <span className="text-base font-semibold text-zinc-100">{capPct}%</span>
+                      <span className="font-mono text-[10px] text-zinc-400">
+                        {(totalTokens / 1000).toFixed(1)}k tok · Cache {cacheHitPct}%
+                      </span>
+                    </div>
+                    <div className="mt-2 flex h-1.5 w-full overflow-hidden rounded-full bg-zinc-800">
+                      {rows.map((r) =>
+                        r.value > 0 ? (
+                          <div
+                            key={r.label}
+                            className={`h-full ${r.color}`}
+                            style={{ width: `${Math.max(2, r.pct)}%` }}
+                          />
+                        ) : null
+                      )}
+                    </div>
+                    <div className="mt-2 flex items-center justify-between text-[10px] text-zinc-400">
+                      <span>Est. Session Cost</span>
+                      <span className="font-mono font-semibold text-zinc-100">{estUsd}</span>
+                    </div>
+                  </div>
+
+                  <div className="divide-y divide-zinc-800/60 overflow-hidden rounded-lg border border-zinc-800/80 bg-zinc-900/35">
+                    {rows.map((r) => (
+                      <div key={r.label} className="space-y-1 px-2.5 py-1.5">
+                        <div className="flex items-center justify-between text-[10.5px]">
+                          <span className="text-zinc-300">{r.label}</span>
+                          <span className="font-mono text-zinc-200">
+                            {r.value.toLocaleString()}{" "}
+                            <span className="text-zinc-500">({r.pct}%)</span>
+                          </span>
+                        </div>
+                        <div className="h-1 w-full overflow-hidden rounded-full bg-zinc-800/80">
+                          {r.value > 0 && (
+                            <div
+                              className={`h-full rounded-full ${r.color}`}
+                              style={{ width: `${Math.max(2, r.pct)}%` }}
+                            />
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-1.5 text-[10px]">
+                    <div className="rounded-md border border-zinc-800/80 bg-zinc-900/40 px-2.5 py-1.5">
+                      <div className="text-zinc-500">Tool calls</div>
+                      <div className="mt-0.5 font-mono font-semibold text-zinc-100">{sessionToolsCount}</div>
+                    </div>
+                    <div className="rounded-md border border-zinc-800/80 bg-zinc-900/40 px-2.5 py-1.5">
+                      <div className="text-zinc-500">Messages</div>
+                      <div className="mt-0.5 font-mono font-semibold text-zinc-100">{activeSession.messages.length}</div>
+                    </div>
+                    <div className="rounded-md border border-zinc-800/80 bg-zinc-900/40 px-2.5 py-1.5">
+                      <div className="text-zinc-500">Last turn</div>
+                      <div className="mt-0.5 font-mono font-semibold text-zinc-100">
+                        {activeSession.lastDurationMs > 0 ? `${(activeSession.lastDurationMs / 1000).toFixed(1)}s` : "—"}
+                      </div>
+                    </div>
+                    <div className="rounded-md border border-zinc-800/80 bg-zinc-900/40 px-2.5 py-1.5">
+                      <div className="text-zinc-500">CLI session</div>
+                      <div className="mt-0.5 truncate font-mono font-semibold text-zinc-100">
+                        {activeSession.providerSessionId ? `${activeSession.providerSessionId.slice(0, 8)}…` : "New"}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
+            <button
+              type="button"
+              onClick={() => {
+                if (!activeSession) {
+                  setSettingsInitialTab("usage");
+                  setOverlay("settings");
+                  return;
+                }
+                setUsagePopoverOpen((v) => !v);
+              }}
+              aria-expanded={usagePopoverOpen}
+              aria-haspopup="dialog"
+              className={`inline-flex items-center gap-1.5 rounded px-2 py-0.5 font-mono text-[10px] transition ${
+                usagePopoverOpen
+                  ? "bg-zinc-800 text-zinc-100"
+                  : "bg-zinc-900 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200"
+              }`}
+              title="Toggle session usage breakdown"
+            >
+              Usage & Quotas
+            </button>
+          </div>
           {(() => {
             const runCount = sessions.filter((s) => s.status === "running").length;
             if (runCount === 0) return null;

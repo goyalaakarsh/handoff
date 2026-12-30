@@ -8,6 +8,7 @@ export interface SelectOption {
   sub?: string;
   badge?: string;
   group?: string;
+  icon?: React.ReactNode;
   disabled?: boolean;
 }
 
@@ -21,6 +22,10 @@ interface Props {
   searchPlaceholder?: string;
   className?: string;
   menuClassName?: string;
+  triggerClassName?: string;
+  leadingIcon?: React.ReactNode;
+  iconOnly?: boolean;
+  title?: string;
   mono?: boolean;
   footerAction?: { label: string; onClick: () => void };
 }
@@ -38,6 +43,10 @@ export const CustomSelect: React.FC<Props> = ({
   searchPlaceholder = "Filter…",
   className = "",
   menuClassName = "",
+  triggerClassName = "",
+  leadingIcon,
+  iconOnly = false,
+  title,
   mono = false,
   footerAction,
 }) => {
@@ -49,8 +58,8 @@ export const CustomSelect: React.FC<Props> = ({
   const menuRef = useRef<HTMLDivElement>(null);
   const [menuStyle, setMenuStyle] = useState<React.CSSProperties>({});
 
-  useLayoutEffect(() => {
-    if (!open || !triggerRef.current) return;
+  const computeMenuStyle = (): React.CSSProperties => {
+    if (!triggerRef.current) return {};
     const z = getCurrentZoom() || 1;
     const vw = window.innerWidth / z;
     const vh = window.innerHeight / z;
@@ -72,23 +81,37 @@ export const CustomSelect: React.FC<Props> = ({
       align === "right"
         ? Math.min(Math.max(margin, right - estW), Math.max(margin, vw - estW - margin))
         : Math.min(Math.max(margin, left), Math.max(margin, vw - estW - margin));
-    setMenuStyle(
-      openUp
-        ? {
-            position: "fixed",
-            left: fixedLeft,
-            bottom: vh - top + 6,
-            maxHeight: maxH,
-            maxWidth: Math.max(180, vw - margin * 2),
-          }
-        : {
-            position: "fixed",
-            left: fixedLeft,
-            top: bottom + 6,
-            maxHeight: maxH,
-            maxWidth: Math.max(180, vw - margin * 2),
-          }
-    );
+    return openUp
+      ? {
+          position: "fixed",
+          left: fixedLeft,
+          bottom: vh - top + 6,
+          maxHeight: maxH,
+          maxWidth: Math.max(180, vw - margin * 2),
+        }
+      : {
+          position: "fixed",
+          left: fixedLeft,
+          top: bottom + 6,
+          maxHeight: maxH,
+          maxWidth: Math.max(180, vw - margin * 2),
+        };
+  };
+
+  useLayoutEffect(() => {
+    if (!open || !triggerRef.current) return;
+    setMenuStyle(computeMenuStyle());
+  }, [open, placement, align]);
+
+  useEffect(() => {
+    if (!open) return;
+    const update = () => setMenuStyle(computeMenuStyle());
+    window.addEventListener("resize", update);
+    window.addEventListener("scroll", update, { capture: true, passive: true });
+    return () => {
+      window.removeEventListener("resize", update);
+      window.removeEventListener("scroll", update, { capture: true });
+    };
   }, [open, placement, align]);
   const listId = useId();
 
@@ -177,22 +200,38 @@ export const CustomSelect: React.FC<Props> = ({
 
   const active = options.find((o) => o.value === value) ?? options[0];
   const activeOptId = open && visible[activeIdx] ? `${listId}-opt-${activeIdx}` : undefined;
+  const triggerTitle = title ?? (iconOnly && active ? `${ariaLabel ? `${ariaLabel}: ` : ""}${active.label}` : undefined);
 
   return (
     <div ref={wrapRef} className={`relative inline-flex ${className}`}>
       <button
         ref={triggerRef}
         type="button"
+        title={triggerTitle}
         aria-label={ariaLabel}
         aria-haspopup="listbox"
         aria-expanded={open}
         aria-activedescendant={activeOptId}
-        onClick={() => setOpen((v) => !v)}
-        className={`flex w-full items-center justify-between gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-medium text-zinc-300 transition hover:bg-zinc-800 hover:text-zinc-100 ${
+        onClick={() => {
+          setOpen((v) => {
+            if (!v) setMenuStyle(computeMenuStyle());
+            return !v;
+          });
+        }}
+        className={`flex w-full items-center justify-between gap-1.5 rounded-full ${
+          iconOnly ? "px-2 py-1" : "px-2.5 py-1"
+        } text-[11px] font-medium text-zinc-300 transition hover:bg-zinc-800 hover:text-zinc-100 ${
           open ? "bg-zinc-800 text-zinc-100" : ""
-        } ${mono ? "font-mono text-[11px]" : ""}`}
+        } ${mono ? "font-mono text-[11px]" : ""} ${triggerClassName}`}
       >
-        <span className="truncate">{active?.label ?? value}</span>
+        {iconOnly ? (
+          active?.icon ?? leadingIcon ?? <span className="truncate">{active?.label ?? value}</span>
+        ) : (
+          <>
+            {leadingIcon}
+            <span className="truncate">{active?.label ?? value}</span>
+          </>
+        )}
         <ChevronDown
           size={11}
           className={`shrink-0 text-zinc-500 transition-transform ${open ? "rotate-180" : ""}`}
@@ -206,7 +245,7 @@ export const CustomSelect: React.FC<Props> = ({
           role="listbox"
           aria-label={ariaLabel}
           style={menuStyle}
-          className={`z-[130] min-w-[200px] overflow-y-auto rounded-xl border border-zinc-700 bg-zinc-900 p-1 shadow-2xl ${menuClassName}`}
+          className={`fixed z-[130] min-w-[200px] overflow-y-auto rounded-xl border border-zinc-700 bg-zinc-900 p-1 shadow-2xl ${menuClassName}`}
         >
           {showSearch && (
             <div className="border-b border-zinc-800 px-1.5 pb-1.5 pt-1">
@@ -257,13 +296,16 @@ export const CustomSelect: React.FC<Props> = ({
                           : "text-zinc-300 hover:bg-zinc-800/60 hover:text-zinc-100"
                     } ${opt.disabled ? "cursor-not-allowed opacity-45" : ""}`}
                   >
-                    <div className="min-w-0 flex-1">
-                      <div className={`truncate ${mono ? "font-mono text-[11px]" : ""}`}>
-                        {opt.label}
+                    <div className="flex min-w-0 flex-1 items-center gap-2">
+                      {opt.icon && <span className="flex shrink-0 items-center">{opt.icon}</span>}
+                      <div className="min-w-0 flex-1">
+                        <div className={`truncate ${mono ? "font-mono text-[11px]" : ""}`}>
+                          {opt.label}
+                        </div>
+                        {opt.sub && (
+                          <div className="truncate text-[11px] text-zinc-500">{opt.sub}</div>
+                        )}
                       </div>
-                      {opt.sub && (
-                        <div className="truncate text-[11px] text-zinc-500">{opt.sub}</div>
-                      )}
                     </div>
                     <div className="flex shrink-0 items-center gap-1.5">
                       {opt.badge && (
