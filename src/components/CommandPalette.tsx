@@ -2,17 +2,20 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import {
   Blocks,
+  FileDiff,
   GitBranch,
+  Link2,
   MessageSquare,
   Plus,
   Search,
   Settings,
+  Sparkles,
   Terminal,
   Users,
   X,
 } from "lucide-react";
 import { getProviderMeta } from "./Sidebar";
-import type { AgentSession } from "../types";
+import type { AgentSession, PromptPreset } from "../types";
 
 interface FtsHit {
   id: string;
@@ -28,18 +31,25 @@ type PaletteAction =
   | "extensions"
   | "accounts"
   | "settings"
-  | "worktree";
+  | "worktree"
+  | "presets"
+  | "links"
+  | "attach-diff";
 
 interface Props {
   sessions: AgentSession[];
+  prompts?: PromptPreset[];
   onSelectSession: (id: string) => void;
+  onUsePrompt?: (preset: PromptPreset) => void;
   onAction: (action: PaletteAction) => void;
   onClose: () => void;
 }
 
 export const CommandPalette: React.FC<Props> = ({
   sessions,
+  prompts = [],
   onSelectSession,
+  onUsePrompt,
   onAction,
   onClose,
 }) => {
@@ -66,6 +76,9 @@ export const CommandPalette: React.FC<Props> = ({
     () =>
       [
         { id: "new-session" as const, label: "New session", icon: Plus },
+        { id: "presets" as const, label: "Prompt Presets & Templates…", icon: Sparkles },
+        { id: "links" as const, label: "Saved Doc Links (@url)…", icon: Link2 },
+        { id: "attach-diff" as const, label: "Attach Git Diff (@diff)", icon: FileDiff },
         { id: "terminal" as const, label: "Toggle integrated terminal", icon: Terminal },
         { id: "extensions" as const, label: "Open MCP, Skills & Plugins Hub", icon: Blocks },
         { id: "worktree" as const, label: "Isolate Session in Git Worktree", icon: GitBranch },
@@ -76,6 +89,19 @@ export const CommandPalette: React.FC<Props> = ({
       ),
     [query]
   );
+
+  const displayPrompts = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q || !onUsePrompt) return [];
+    return prompts
+      .filter(
+        (p) =>
+          p.title.toLowerCase().includes(q) ||
+          p.trigger.toLowerCase().includes(q) ||
+          p.text.toLowerCase().includes(q)
+      )
+      .slice(0, 5);
+  }, [prompts, query, onUsePrompt]);
 
   const displaySessions = useMemo(
     () =>
@@ -91,7 +117,7 @@ export const CommandPalette: React.FC<Props> = ({
     [query, hits, sessions]
   );
 
-  const totalItems = actions.length + displaySessions.length;
+  const totalItems = actions.length + displayPrompts.length + displaySessions.length;
 
   useEffect(() => {
     setActiveIdx(0);
@@ -117,8 +143,14 @@ export const CommandPalette: React.FC<Props> = ({
         if (activeIdx < actions.length) {
           onAction(actions[activeIdx].id);
           onClose();
+        } else if (activeIdx < actions.length + displayPrompts.length) {
+          const p = displayPrompts[activeIdx - actions.length];
+          if (p && onUsePrompt) {
+            onUsePrompt(p);
+            onClose();
+          }
         } else {
-          const hit = displaySessions[activeIdx - actions.length];
+          const hit = displaySessions[activeIdx - actions.length - displayPrompts.length];
           if (hit) {
             onSelectSession(hit.id);
             onClose();
@@ -128,7 +160,7 @@ export const CommandPalette: React.FC<Props> = ({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onClose, totalItems, activeIdx, actions, displaySessions, onAction, onSelectSession]);
+  }, [onClose, totalItems, activeIdx, actions, displayPrompts, displaySessions, onAction, onUsePrompt, onSelectSession]);
 
   return (
     <div
@@ -196,6 +228,43 @@ export const CommandPalette: React.FC<Props> = ({
             </div>
           )}
 
+          {displayPrompts.length > 0 && (
+            <div className="mb-2">
+              <div className="px-2.5 py-1 text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
+                Prompt Presets
+              </div>
+              {displayPrompts.map((p, pIdx) => {
+                const flatIdx = actions.length + pIdx;
+                const isActive = flatIdx === activeIdx;
+                return (
+                  <button
+                    key={p.id}
+                    ref={(el) => {
+                      itemRefs.current[flatIdx] = el;
+                    }}
+                    type="button"
+                    onMouseEnter={() => setActiveIdx(flatIdx)}
+                    onClick={() => {
+                      onUsePrompt?.(p);
+                      onClose();
+                    }}
+                    className={`flex w-full items-center justify-between gap-2.5 rounded-lg px-2.5 py-2 text-left transition ${
+                      isActive ? "bg-zinc-800" : "hover:bg-zinc-900"
+                    }`}
+                  >
+                    <span className="flex min-w-0 items-center gap-2">
+                      <Sparkles size={12} className="shrink-0 text-accent-400" />
+                      <span className="truncate font-medium text-zinc-100">{p.title}</span>
+                    </span>
+                    <span className="shrink-0 font-mono text-[10.5px] text-zinc-500">
+                      /{p.trigger}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
           <div>
             <div className="px-2.5 py-1 text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
               {query.trim() ? `Search Matches (${displaySessions.length})` : "Recent Sessions"}
@@ -204,7 +273,7 @@ export const CommandPalette: React.FC<Props> = ({
               <div className="px-3 py-5 text-center text-zinc-500">No matching sessions</div>
             ) : (
               displaySessions.map((s, sIdx) => {
-                const flatIdx = actions.length + sIdx;
+                const flatIdx = actions.length + displayPrompts.length + sIdx;
                 const isActive = flatIdx === activeIdx;
                 const meta = getProviderMeta(s.provider);
                 return (

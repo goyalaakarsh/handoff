@@ -13,6 +13,7 @@ import {
   Download,
   FolderSearch,
   GitBranch,
+  Link2,
   ListChecks,
   Loader2,
   LogIn,
@@ -27,6 +28,7 @@ import {
   Plus,
   RefreshCw,
   Settings,
+  Sparkles,
   Split,
   Square,
   Sun,
@@ -38,12 +40,29 @@ import {
 import { AppMenu } from "./components/AppMenu";
 import { AskQuestionCard, type AskQuestionPayload } from "./components/AskQuestionCard";
 import { AttachmentChip } from "./components/AttachmentChip";
+import { ContextChipBadge } from "./components/ContextChipBadge";
+import {
+  AttachContextPopover,
+  MentionMenu,
+  QuickPresetsPopover,
+  SlashMenu,
+  type MentionMenuItem,
+  type SlashMenuItem,
+} from "./components/ComposerMenus";
+import { VariableFillModal } from "./components/VariableFillModal";
+import type { PresetsModalTab } from "./components/PromptPresetsModal";
+import {
+  evaluatePromptTemplate,
+  extractTemplateVariables,
+  serializeContextBlocks,
+} from "./utils/promptTemplates";
 import { copyText } from "./clipboard";
 import { CustomSelect } from "./components/CustomSelect";
 import { GlobalContextMenu } from "./components/GlobalContextMenu";
 import { PromptDotsNav } from "./components/PromptDotsNav";
 import logoUrl from "./assets/logo.png";
 import { estimateCostUsd, formatUsd } from "./cost";
+import { formatDurationMs, formatTokens } from "./format";
 import { Inspector, type InspectorTab } from "./components/Inspector";
 import { formatModelName, getModelGroup } from "./components/ManageModelsModal";
 import { MarkdownView } from "./components/MarkdownView";
@@ -74,6 +93,9 @@ const TerminalPanel = lazy(() =>
 const ManageModelsModal = lazy(() =>
   import("./components/ManageModelsModal").then((m) => ({ default: m.ManageModelsModal }))
 );
+const PromptPresetsModal = lazy(() =>
+  import("./components/PromptPresetsModal").then((m) => ({ default: m.PromptPresetsModal }))
+);
 import { getCurrentZoom, resetZoom } from "./zoom";
 import {
   DEFAULT_INSPECTOR_W,
@@ -84,10 +106,15 @@ import type {
   AgentSession,
   AgentStatus,
   AgentStreamEvent,
+  ContextChip,
+  ContextSnippetResult,
   EffortLevel,
   HandoffConfig,
   PermissionMode,
+  PromptPreset,
   ProviderId,
+  SavedLink,
+  WorkspaceFileHit,
 } from "./types";
 
 type OverlayView = "none" | "accounts" | "extensions" | "guide" | "settings";
@@ -150,6 +177,7 @@ const DEFAULT_APP_PREFS: AppPreferences = {
   showChangedFilesBar: true,
   uiFont: "Instrument Sans",
   codeFont: "Geist Mono",
+  autoTitleMode: "auto",
 };
 
 function loadAppPrefs(): AppPreferences {
@@ -447,11 +475,35 @@ export default function App() {
   });
   const [draftMap, setDraftMap] = useState<Record<string, string>>({});
   const [attachMap, setAttachMap] = useState<Record<string, string[]>>({});
+  const [contextMap, setContextMap] = useState<Record<string, ContextChip[]>>({});
+  const [prompts, setPrompts] = useState<PromptPreset[]>([]);
+  const [savedLinks, setSavedLinks] = useState<SavedLink[]>([]);
+  const [presetsModalOpen, setPresetsModalOpen] = useState(false);
+  const [presetsModalTab, setPresetsModalTab] = useState<PresetsModalTab>("prompts");
+  const [presetDraftInit, setPresetDraftInit] = useState<{ title?: string; text: string } | null>(null);
+  const [pendingVarFill, setPendingVarFill] = useState<{
+    preset: PromptPreset;
+    customVars: string[];
+    autoVars: string[];
+  } | null>(null);
+  const [attachMenuOpen, setAttachMenuOpen] = useState(false);
+  const [presetsPopoverOpen, setPresetsPopoverOpen] = useState(false);
+  const [urlModalOpen, setUrlModalOpen] = useState(false);
+  const [urlInput, setUrlInput] = useState("");
+  const [urlFetching, setUrlFetching] = useState(false);
+  const [pastedUrlOffer, setPastedUrlOffer] = useState<string | null>(null);
+  const [slashIdx, setSlashIdx] = useState(0);
+  const [mentionIdx, setMentionIdx] = useState(0);
+  const [mentionHits, setMentionHits] = useState<WorkspaceFileHit[]>([]);
+  const [mentionLoading, setMentionLoading] = useState(false);
+  const [slashDismissed, setSlashDismissed] = useState(false);
+  const [mentionDismissed, setMentionDismissed] = useState(false);
   const [agyQuota, setAgyQuota] = useState<
     { group: string; label: string; remaining_pct: number; resets_at: string }[]
   >([]);
   const draft = activeId ? (draftMap[activeId] ?? "") : "";
   const attachments = activeId ? (attachMap[activeId] ?? []) : [];
+  const contextChips = activeId ? (contextMap[activeId] ?? []) : [];
   const setDraft = useCallback((val: string | ((prev: string) => string)) => {
     const id = activeIdRef.current;
     if (!id) return;
@@ -470,6 +522,18 @@ export default function App() {
       return { ...prev, [id]: next };
     });
   }, []);
+  const setContextChips = useCallback(
+    (val: ContextChip[] | ((prev: ContextChip[]) => ContextChip[])) => {
+      const id = activeIdRef.current;
+      if (!id) return;
+      setContextMap((prev) => {
+        const cur = prev[id] ?? [];
+        const next = typeof val === "function" ? val(cur) : val;
+        return { ...prev, [id]: next };
+      });
+    },
+    []
+  );
   const [changedFiles, setChangedFiles] = useState<string[]>([]);
   const [fileNumStats, setFileNumStats] = useState<
     { path: string; added: number; deleted: number; status: string; staged?: boolean; is_binary?: boolean }[]
@@ -483,7 +547,6 @@ export default function App() {
   const quotaPopoverRef = useRef<HTMLDivElement | null>(null);
   const [diffStat, setDiffStat] = useState("");
   const [numStat, setNumStat] = useState<{ added: number; deleted: number }>({ added: 0, deleted: 0 });
-  const [cwdFiles, setCwdFiles] = useState<{ name: string; path: string; is_dir: boolean }[]>([]);
   const [zoom, setZoom] = useState<number>(() => getCurrentZoom());
   const [sidebarPrefW, setSidebarPrefW] = useState<number>(() => {
     try {
@@ -915,6 +978,14 @@ export default function App() {
       if (bundle && bundle.attachments.length > 0 && pastedText === bundle.text) {
         setAttachments((prev) => Array.from(new Set([...prev, ...bundle.attachments])));
       }
+      const trimmedPaste = pastedText.trim();
+      if (
+        appPrefs.autoOfferUrlAttach !== false &&
+        /^https?:\/\/\S+$/i.test(trimmedPaste) &&
+        !trimmedPaste.includes("\n")
+      ) {
+        setPastedUrlOffer(trimmedPaste);
+      }
       const items = Array.from(e.clipboardData?.items ?? []);
       const files: File[] = [];
       for (const it of items) {
@@ -951,7 +1022,7 @@ export default function App() {
         notify(`Attached ${added.length} file${added.length === 1 ? "" : "s"}`);
       }
     },
-    [notify]
+    [notify, appPrefs.autoOfferUrlAttach]
   );
 
   const handleDropFiles = useCallback(
@@ -1049,9 +1120,6 @@ export default function App() {
         .then(setDiffStat)
         .catch(() => setDiffStat(""));
     }
-    invoke<{ name: string; path: string; is_dir: boolean }[]>("list_dir", { path: cwd })
-      .then((list) => setCwdFiles(Array.isArray(list) ? list : []))
-      .catch(() => setCwdFiles([]));
   }, []);
 
   useEffect(() => {
@@ -1065,7 +1133,12 @@ export default function App() {
   }, [activeSession?.id, activeSession?.cwd, activeSession?.status, inspectorOpen, refreshGitInfo]);
 
   const dispatchPrompt = useCallback(
-    async (sessionId: string, promptText: string, attachList: string[]) => {
+    async (
+      sessionId: string,
+      promptText: string,
+      attachList: string[],
+      contextList: ContextChip[] = []
+    ) => {
       const target = sessionsRef.current.find((s) => s.id === sessionId);
       if (!target) return;
       const acc = cfg.accounts.find((a) => a.id === target.accountId);
@@ -1083,7 +1156,9 @@ export default function App() {
         Boolean(knownResumeId),
         lastSeenCount
       );
-      const effectivePrompt = carryover ? `${carryover}${promptText}` : promptText;
+      const ctxPrefix = serializeContextBlocks(contextList);
+      const effectivePrompt = `${carryover || ""}${ctxPrefix}${promptText}`;
+      const byokPrompt = `${ctxPrefix}${promptText}`;
       const nextSeenCount = target.messages.length + 2;
 
       setSessions((prev) =>
@@ -1094,6 +1169,10 @@ export default function App() {
                 status: "running",
                 updatedAt: Date.now(),
                 title: smartTitle(s.title, promptText),
+                titleSource:
+                  !s.titleSource || s.titleSource === "default"
+                    ? "fallback"
+                    : s.titleSource,
                 providerLastMsgCount: {
                   ...(s.providerLastMsgCount ?? {}),
                   [target.provider]: nextSeenCount,
@@ -1105,6 +1184,7 @@ export default function App() {
                     role: "user",
                     text: promptText,
                     attachments: attachList,
+                    contexts: contextList.length > 0 ? contextList : undefined,
                     ts: Date.now(),
                   },
                   {
@@ -1135,7 +1215,7 @@ export default function App() {
             sessionId,
             providerId: byokId,
             model: target.model,
-            prompt: promptText,
+            prompt: byokPrompt,
             history,
           });
         } else {
@@ -1178,12 +1258,19 @@ export default function App() {
   const dispatchRef = useRef(dispatchPrompt);
   dispatchRef.current = dispatchPrompt;
   const pendingSteerRef = useRef<Record<string, { text: string; attachments: string[] }>>({});
+  const titleInFlightRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     let unlisten: (() => void) | null = null;
 
     const applyBatchToSessions = (prev: AgentSession[], batch: AgentStreamEvent[]) => {
       let nextPrompt: { sid: string; text: string; attachments: string[] } | null = null;
+      const titleJobs: Array<{
+        sid: string;
+        provider: string;
+        userText: string;
+        assistantText: string;
+      }> = [];
       const bySession = new Map<string, AgentStreamEvent[]>();
       for (const ev of batch) {
         let arr = bySession.get(ev.session_id);
@@ -1341,6 +1428,26 @@ export default function App() {
               queue: nextQueue,
               lastDurationMs: p.duration_ms ?? s.lastDurationMs,
             };
+            const titleMode = appPrefsRef.current.autoTitleMode || "auto";
+            if (
+              !hadError &&
+              titleMode !== "off" &&
+              s.titleSource === "fallback" &&
+              !titleInFlightRef.current.has(s.id)
+            ) {
+              const firstUser = mArr.find((m) => m.role === "user" && m.text.trim().length > 0);
+              const firstBot = mArr.find(
+                (m) => m.role === "assistant" && m.text.trim().length > 0 && !m.error
+              );
+              if (firstUser && firstBot) {
+                titleJobs.push({
+                  sid: s.id,
+                  provider: s.provider,
+                  userText: firstUser.text,
+                  assistantText: firstBot.text,
+                });
+              }
+            }
             continue;
           }
           if (p.kind === "usage") {
@@ -1499,6 +1606,38 @@ export default function App() {
       if (nextPrompt) {
         const np: { sid: string; text: string; attachments: string[] } = nextPrompt;
         window.setTimeout(() => dispatchRef.current(np.sid, np.text, np.attachments), 80);
+      }
+      if (titleJobs.length > 0) {
+        const mode = appPrefsRef.current.autoTitleMode || "auto";
+        for (const job of titleJobs) {
+          if (titleInFlightRef.current.has(job.sid)) continue;
+          titleInFlightRef.current.add(job.sid);
+          window.setTimeout(() => {
+            invoke<string | null>("generate_session_title", {
+              provider: job.provider,
+              userMessage: job.userText,
+              assistantMessage: job.assistantText,
+              mode,
+            })
+              .then((generated) => {
+                const nextTitle = typeof generated === "string" ? generated.trim() : "";
+                if (!nextTitle) return;
+                setSessions((cur) =>
+                  cur.map((sess) =>
+                    sess.id === job.sid && sess.titleSource === "fallback"
+                      ? { ...sess, title: nextTitle, titleSource: "auto" }
+                      : sess
+                  )
+                );
+              })
+              .catch(() => {
+                /* keep fallback title */
+              })
+              .finally(() => {
+                titleInFlightRef.current.delete(job.sid);
+              });
+          }, 120);
+        }
       }
       return updated;
     };
@@ -2013,13 +2152,451 @@ export default function App() {
     notify("Forked session");
   };
 
+  const refreshPrompts = useCallback(async () => {
+    try {
+      const list = await invoke<PromptPreset[]>("db_list_prompts");
+      setPrompts(list);
+    } catch {
+      /* ignore */
+    }
+  }, []);
+
+  const refreshSavedLinks = useCallback(async () => {
+    try {
+      const list = await invoke<SavedLink[]>("db_list_saved_links");
+      setSavedLinks(list);
+    } catch {
+      /* ignore */
+    }
+  }, []);
+
+  useEffect(() => {
+    const t = window.setTimeout(() => {
+      refreshPrompts();
+      refreshSavedLinks();
+    }, 380);
+    return () => window.clearTimeout(t);
+  }, [refreshPrompts, refreshSavedLinks]);
+
+  const addContextChip = useCallback(
+    (chip: ContextChip) => {
+      setContextChips((prev) => {
+        if (prev.some((c) => c.id === chip.id)) return prev;
+        return [...prev, chip];
+      });
+    },
+    [setContextChips]
+  );
+
+  const attachGitContext = useCallback(
+    async (kind: "diff" | "git") => {
+      if (!activeSession?.cwd) return;
+      try {
+        const res = await invoke<ContextSnippetResult>("get_git_context_snippet", {
+          cwd: activeSession.cwd,
+          kind,
+        });
+        addContextChip({
+          id: `git-${kind}-${activeSession.cwd}`,
+          kind,
+          label: kind === "diff" ? "Git Diff" : "Git Log",
+          content: res.content,
+          source: activeSession.cwd,
+          bytes: res.bytes,
+          estTokens: res.est_tokens,
+          truncated: res.truncated,
+        });
+        notify(`Attached ${res.title}`);
+      } catch (err) {
+        notify(`Git context failed: ${String(err)}`);
+      }
+    },
+    [activeSession?.cwd, addContextChip, notify]
+  );
+
+  const attachFolderTree = useCallback(
+    async (subdir?: string) => {
+      if (!activeSession?.cwd) return;
+      try {
+        const res = await invoke<ContextSnippetResult>("get_folder_tree_snippet", {
+          cwd: activeSession.cwd,
+          subdir: subdir || null,
+          maxDepth: 3,
+        });
+        addContextChip({
+          id: `folder-${subdir || "root"}-${activeSession.cwd}`,
+          kind: "folder",
+          label: res.title,
+          content: res.content,
+          source: subdir || activeSession.cwd,
+          bytes: res.bytes,
+          estTokens: res.est_tokens,
+          truncated: res.truncated,
+        });
+        notify(`Attached ${res.title}`);
+      } catch (err) {
+        notify(`Folder tree failed: ${String(err)}`);
+      }
+    },
+    [activeSession?.cwd, addContextChip, notify]
+  );
+
+  const attachUrlContext = useCallback(
+    async (rawUrl: string) => {
+      setUrlFetching(true);
+      try {
+        const res = await invoke<ContextSnippetResult>("fetch_url_markdown", {
+          url: rawUrl.trim(),
+        });
+        addContextChip({
+          id: `url-${rawUrl.trim().toLowerCase()}`,
+          kind: "url",
+          label: res.title,
+          content: res.content,
+          source: rawUrl.trim(),
+          bytes: res.bytes,
+          estTokens: res.est_tokens,
+          truncated: res.truncated,
+        });
+        setUrlModalOpen(false);
+        setUrlInput("");
+        setPastedUrlOffer(null);
+        notify(`Attached URL: ${res.title}`);
+      } catch (err) {
+        notify(`URL fetch failed: ${String(err)}`);
+      } finally {
+        setUrlFetching(false);
+      }
+    },
+    [addContextChip, notify]
+  );
+
+  const attachSavedLink = useCallback(
+    async (link: SavedLink) => {
+      if (link.cached_md) {
+        addContextChip({
+          id: `link-${link.id}`,
+          kind: "url",
+          label: link.title,
+          content: link.cached_md,
+          source: link.url,
+          bytes: link.cached_md.length,
+          estTokens: Math.ceil(link.cached_md.length / 4),
+        });
+        notify(`Attached saved doc: ${link.title}`);
+      } else {
+        await attachUrlContext(link.url);
+      }
+    },
+    [addContextChip, attachUrlContext, notify]
+  );
+
+  const attachSessionContext = useCallback(
+    async (targetSessionId: string) => {
+      try {
+        const res = await invoke<ContextSnippetResult>("export_session_context_snippet", {
+          id: targetSessionId,
+        });
+        addContextChip({
+          id: `sess-${targetSessionId}`,
+          kind: "session",
+          label: res.title,
+          content: res.content,
+          bytes: res.bytes,
+          estTokens: res.est_tokens,
+        });
+        notify(`Attached ${res.title}`);
+      } catch (err) {
+        notify(`Session attach failed: ${String(err)}`);
+      }
+    },
+    [addContextChip, notify]
+  );
+
+  const finalizePromptInsert = useCallback(
+    async (preset: PromptPreset, customValues: Record<string, string>) => {
+      const evaluated = await evaluatePromptTemplate(preset.text, customValues, {
+        cwd: activeSession?.cwd ?? "",
+        branch: activeSession?.branch,
+      });
+      setDraft((prev) => {
+        const stripped = prev.replace(/(^|\s)\/([^\s/]*)$/, "$1");
+        if (!stripped.trim()) return evaluated;
+        return `${stripped.trimEnd()}\n\n${evaluated}`;
+      });
+      invoke("db_mark_prompt_used", { id: preset.id })
+        .then(() => refreshPrompts())
+        .catch(() => {});
+      window.setTimeout(() => composerRef.current?.focus(), 0);
+    },
+    [activeSession?.cwd, activeSession?.branch, setDraft, refreshPrompts]
+  );
+
+  const applyPromptPreset = useCallback(
+    (preset: PromptPreset) => {
+      const { autoVars, customVars } = extractTemplateVariables(preset.text);
+      if (customVars.length > 0) {
+        setPendingVarFill({ preset, customVars, autoVars });
+        return;
+      }
+      finalizePromptInsert(preset, {});
+    },
+    [finalizePromptInsert]
+  );
+
+  // Active `@mention` & `/slash` triggers derived from draft
+  const mentionMatch = !mentionDismissed ? draft.match(/(^|\s)@([^\s@]*)$/) : null;
+  const slashMatch = !slashDismissed ? draft.match(/(^|\s)\/([^\s/]*)$/) : null;
+  const mentionQuery = mentionMatch ? mentionMatch[2] : "";
+  const slashQuery = slashMatch ? slashMatch[2].toLowerCase() : "";
+
+  useEffect(() => {
+    setSlashDismissed(false);
+    setMentionDismissed(false);
+  }, [draft]);
+
+  useEffect(() => {
+    if (!mentionMatch || !activeSession?.cwd) {
+      setMentionHits([]);
+      setMentionLoading(false);
+      return;
+    }
+    const cleanQ = mentionQuery.toLowerCase();
+    if (cleanQ.startsWith("session") || cleanQ.startsWith("http")) {
+      setMentionHits([]);
+      setMentionLoading(false);
+      return;
+    }
+    let cancelled = false;
+    setMentionLoading(true);
+    const t = window.setTimeout(() => {
+      invoke<WorkspaceFileHit[]>("search_workspace_files", {
+        cwd: activeSession.cwd,
+        query: mentionQuery,
+        limit: 12,
+      })
+        .then((res) => {
+          if (!cancelled) setMentionHits(res);
+        })
+        .catch(() => {
+          if (!cancelled) setMentionHits([]);
+        })
+        .finally(() => {
+          if (!cancelled) setMentionLoading(false);
+        });
+    }, 90);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(t);
+    };
+  }, [Boolean(mentionMatch), mentionQuery, activeSession?.cwd]);
+
+  const slashMenuItems = useMemo<SlashMenuItem[]>(() => {
+    if (!slashMatch) return [];
+    const q = slashQuery;
+    const presetItems: SlashMenuItem[] = prompts
+      .filter(
+        (p) =>
+          !q ||
+          p.trigger.toLowerCase().includes(q) ||
+          p.title.toLowerCase().includes(q) ||
+          p.tags.some((t) => t.toLowerCase().includes(q))
+      )
+      .slice(0, 8)
+      .map((p) => ({
+        id: `preset-${p.id}`,
+        cmd: p.trigger,
+        label: p.title,
+        desc: p.pinned ? "Pinned preset" : "Preset",
+        group: "Presets",
+        preset: p,
+      }));
+    const workflows: SlashMenuItem[] = (
+      [
+        { id: "wf-diff", cmd: "diff", label: "Attach Git Diff", desc: "Attach HEAD diff as context", group: "Workflows" },
+        { id: "wf-presets", cmd: "presets", label: "Manage Presets", desc: "Open Prompt Presets & Parrot import", group: "Workflows" },
+        { id: "wf-links", cmd: "links", label: "Saved Doc Links", desc: "Manage cached @url doc links", group: "Workflows" },
+        { id: "wf-mcp", cmd: "mcp", label: "MCP & Extensions", desc: "Open MCP, Skills & Plugins Hub", group: "Workflows" },
+        { id: "wf-worktree", cmd: "worktree", label: "Git Worktree", desc: "Isolate session in git worktree", group: "Workflows" },
+        { id: "wf-palette", cmd: "palette", label: "Command Palette", desc: "Open Ctrl+K Command Palette", group: "Workflows" },
+      ] as SlashMenuItem[]
+    ).filter((it) => !q || it.cmd.includes(q) || it.label.toLowerCase().includes(q));
+    const runtime: SlashMenuItem[] = (activeId ? (slashMapBySession[activeId] ?? []) : [])
+      .filter((c) => !q || c.toLowerCase().includes(q))
+      .map((c) => ({ id: `cli-${c}`, cmd: c, label: c, desc: "CLI command", group: "CLI" as const }));
+    const skills: SlashMenuItem[] = discoveredSkills
+      .filter((sk) => !q || sk.name.toLowerCase().includes(q))
+      .map((sk) => ({
+        id: `skill-${sk.name}`,
+        cmd: sk.name,
+        label: sk.name,
+        desc: sk.description || "Skill",
+        group: "Skills" as const,
+      }));
+
+    const seen = new Set<string>();
+    return [...presetItems, ...workflows, ...runtime, ...skills]
+      .filter((it) => {
+        if (seen.has(it.id)) return false;
+        seen.add(it.id);
+        return true;
+      })
+      .slice(0, 14);
+  }, [Boolean(slashMatch), slashQuery, prompts, activeId, slashMapBySession, discoveredSkills]);
+
+  const mentionMenuItems = useMemo<MentionMenuItem[]>(() => {
+    if (!mentionMatch) return [];
+    const q = mentionQuery.toLowerCase();
+    const smart: MentionMenuItem[] = (
+      [
+        { id: "ctx-diff", label: "@diff", sub: "Uncommitted diff (HEAD)", group: "Smart Context", kind: "diff", value: "diff" },
+        { id: "ctx-git", label: "@git", sub: "Status & last 15 commits", group: "Smart Context", kind: "git", value: "git" },
+        { id: "ctx-folder", label: "@folder", sub: "Workspace directory tree", group: "Smart Context", kind: "folder", value: "folder" },
+        { id: "ctx-url", label: "@url", sub: "Fetch web/doc page as Markdown", group: "Smart Context", kind: "url", value: "url" },
+        { id: "ctx-session", label: "@session", sub: "Attach another chat session", group: "Smart Context", kind: "session", value: "session" },
+      ] as MentionMenuItem[]
+    ).filter((s) => !q || s.value.includes(q) || s.sub.toLowerCase().includes(q));
+
+    const linkItems: MentionMenuItem[] = savedLinks
+      .filter((l) => !q || l.title.toLowerCase().includes(q) || l.url.toLowerCase().includes(q))
+      .slice(0, 4)
+      .map((l) => ({
+        id: `slink-${l.id}`,
+        label: l.title,
+        sub: l.url,
+        meta: "Saved doc",
+        group: "Saved Links",
+        kind: "saved_link",
+        value: l.id,
+        estTokens: l.cached_md ? Math.ceil(l.cached_md.length / 4) : undefined,
+      }));
+
+    const sessionItems: MentionMenuItem[] =
+      q.startsWith("session") || q.length >= 2
+        ? sessions
+            .filter((s) => s.id !== activeId && s.messages.length > 0)
+            .filter((s) => {
+              if (!q || q === "session" || q === "session:") return true;
+              const needle = q.replace(/^session:?/, "");
+              return !needle || s.title.toLowerCase().includes(needle);
+            })
+            .slice(0, q.startsWith("session") ? 6 : 2)
+            .map((s) => ({
+              id: `sess-${s.id}`,
+              label: s.title,
+              sub: s.cwd.split(/[\\/]/).pop() || s.provider,
+              meta: `${s.messages.length} msgs`,
+              group: "Sessions",
+              kind: "session",
+              value: s.id,
+            }))
+        : [];
+
+    const fileItems: MentionMenuItem[] = mentionHits.slice(0, 8).map((f) => ({
+      id: `file-${f.path}`,
+      label: `@${f.rel_path}`,
+      sub: f.is_dir ? "folder tree" : "attach file",
+      group: "Workspace Files",
+      kind: f.is_dir ? "dir" : "file",
+      value: f.path,
+      estTokens: f.is_dir ? undefined : f.est_tokens,
+    }));
+
+    return [...smart, ...linkItems, ...sessionItems, ...fileItems];
+  }, [Boolean(mentionMatch), mentionQuery, savedLinks, sessions, activeId, mentionHits]);
+
+  useEffect(() => {
+    setSlashIdx(0);
+  }, [slashQuery, slashMenuItems.length]);
+
+  useEffect(() => {
+    setMentionIdx(0);
+  }, [mentionQuery, mentionMenuItems.length]);
+
+  const selectSlashItem = useCallback(
+    (it: SlashMenuItem) => {
+      const stripSlash = (prev: string) => prev.replace(/(^|\s)\/([^\s/]*)$/, "$1");
+      if (it.preset) {
+        applyPromptPreset(it.preset);
+      } else if (it.id === "wf-diff") {
+        setDraft(stripSlash);
+        attachGitContext("diff");
+      } else if (it.id === "wf-presets") {
+        setDraft(stripSlash);
+        setPresetDraftInit(null);
+        setPresetsModalTab("prompts");
+        setPresetsModalOpen(true);
+      } else if (it.id === "wf-links") {
+        setDraft(stripSlash);
+        setPresetsModalTab("links");
+        setPresetsModalOpen(true);
+      } else if (it.id === "wf-mcp") {
+        setDraft(stripSlash);
+        setSettingsInitialTab("extensions");
+        setOverlay("settings");
+      } else if (it.id === "wf-worktree") {
+        setDraft(stripSlash);
+        isolateInWorktree();
+      } else if (it.id === "wf-palette") {
+        setDraft(stripSlash);
+        setPaletteOpen(true);
+      } else {
+        setDraft((prev) => prev.replace(/(^|\s)\/([^\s/]*)$/, `$1/${it.cmd} `));
+      }
+      window.setTimeout(() => composerRef.current?.focus(), 0);
+    },
+    [applyPromptPreset, attachGitContext, setDraft]
+  );
+
+  const selectMentionItem = useCallback(
+    (it: MentionMenuItem) => {
+      const stripMention = (prev: string) => prev.replace(/(^|\s)@([^\s@]*)$/, "$1");
+      if (it.kind === "diff") {
+        setDraft(stripMention);
+        attachGitContext("diff");
+      } else if (it.kind === "git") {
+        setDraft(stripMention);
+        attachGitContext("git");
+      } else if (it.kind === "folder") {
+        setDraft(stripMention);
+        attachFolderTree();
+      } else if (it.kind === "url") {
+        setDraft(stripMention);
+        setUrlModalOpen(true);
+      } else if (it.kind === "saved_link") {
+        setDraft(stripMention);
+        const found = savedLinks.find((l) => l.id === it.value);
+        if (found) attachSavedLink(found);
+      } else if (it.kind === "session") {
+        if (it.id === "ctx-session") {
+          setDraft((prev) => prev.replace(/(^|\s)@([^\s@]*)$/, "$1@session:"));
+          window.setTimeout(() => composerRef.current?.focus(), 0);
+          return;
+        }
+        setDraft(stripMention);
+        attachSessionContext(it.value);
+      } else if (it.kind === "dir") {
+        setDraft(stripMention);
+        attachFolderTree(it.value);
+      } else {
+        setDraft((prev) => prev.replace(/(^|\s)@([^\s@]*)$/, `$1${it.label} `));
+        setAttachments((prev) => (prev.includes(it.value) ? prev : [...prev, it.value]));
+      }
+      window.setTimeout(() => composerRef.current?.focus(), 0);
+    },
+    [attachGitContext, attachFolderTree, savedLinks, attachSavedLink, attachSessionContext, setDraft, setAttachments]
+  );
+
   const handleSendOrQueue = () => {
     const text = draft.trim();
     if (!text || !activeSession) return;
     const attach = [...attachments];
+    const ctxs = [...contextChips];
     composerHistoryRef.current.delete(activeSession.id);
     setDraft("");
     setAttachments([]);
+    setContextChips([]);
+    setPastedUrlOffer(null);
     isNearBottomRef.current = true;
     setIsNearBottom(true);
     if (activeSession.status === "running") {
@@ -2031,14 +2608,14 @@ export default function App() {
         setSessions((prev) =>
           prev.map((s) =>
             s.id === activeSession.id
-              ? { ...s, queue: [...s.queue, { id: `q-${Date.now()}`, text, attachments: attach }] }
+              ? { ...s, queue: [...s.queue, { id: `q-${Date.now()}`, text, attachments: attach, contexts: ctxs }] }
               : s
           )
         );
         notify("Queued prompt");
       }
     } else {
-      dispatchPrompt(activeSession.id, text, attach);
+      dispatchPrompt(activeSession.id, text, attach, ctxs);
     }
   };
 
@@ -2218,7 +2795,8 @@ export default function App() {
 
   const filteredSessions = useMemo(() => {
     const q = sessionQuery.trim().toLowerCase();
-    const base = showArchived ? sessions : sessions.filter((s) => !s.archived);
+    const started = sessions.filter((s) => s.messages.length > 0);
+    const base = showArchived ? started : started.filter((s) => !s.archived);
     const list = q
       ? base.filter(
           (s) =>
@@ -2252,7 +2830,7 @@ export default function App() {
       list.push(s);
       map.set(s.cwd, list);
     }
-    return Array.from(map.entries()).map(
+    const groups = Array.from(map.entries()).map(
       ([cwd, list]) =>
         [
           cwd,
@@ -2262,6 +2840,11 @@ export default function App() {
           }),
         ] as [string, AgentSession[]]
     );
+    return groups.sort(([, a], [, b]) => {
+      const latestA = a.reduce((m, s) => Math.max(m, s.updatedAt ?? s.createdAt), 0);
+      const latestB = b.reduce((m, s) => Math.max(m, s.updatedAt ?? s.createdAt), 0);
+      return latestB - latestA;
+    });
   }, [filteredSessions]);
 
   const allThoughts = useMemo(
@@ -2333,7 +2916,18 @@ export default function App() {
           onRenameChange={setRenameDraft}
           onRenameCommit={(id, nextTitle) => {
             setSessions((prev) =>
-              prev.map((s) => (s.id === id ? { ...s, title: nextTitle } : s))
+              prev.map((s) =>
+                s.id === id
+                  ? {
+                      ...s,
+                      title: nextTitle,
+                      titleSource:
+                        nextTitle.trim() && nextTitle !== s.title
+                          ? "manual"
+                          : s.titleSource,
+                    }
+                  : s
+              )
             );
             setRenamingId(null);
           }}
@@ -2736,14 +3330,28 @@ export default function App() {
                   onChange={(e) => setHeaderRenameDraft(e.target.value)}
                   onKeyDown={(e) => {
                     if (e.key === "Enter") {
-                      updateActiveSession({ title: headerRenameDraft.trim() || activeSession.title });
+                      const trimmed = headerRenameDraft.trim();
+                      updateActiveSession({
+                        title: trimmed || activeSession.title,
+                        titleSource:
+                          trimmed && trimmed !== activeSession.title
+                            ? "manual"
+                            : activeSession.titleSource,
+                      });
                       setHeaderRenaming(false);
                     } else if (e.key === "Escape") {
                       setHeaderRenaming(false);
                     }
                   }}
                   onBlur={() => {
-                    updateActiveSession({ title: headerRenameDraft.trim() || activeSession.title });
+                    const trimmed = headerRenameDraft.trim();
+                    updateActiveSession({
+                      title: trimmed || activeSession.title,
+                      titleSource:
+                        trimmed && trimmed !== activeSession.title
+                          ? "manual"
+                          : activeSession.titleSource,
+                    });
                     setHeaderRenaming(false);
                   }}
                   className="w-full min-w-[120px] max-w-64 rounded-md border border-zinc-600 bg-zinc-900 px-2 py-0.5 text-[12.5px] font-medium text-zinc-100"
@@ -3153,13 +3761,16 @@ export default function App() {
                 {activeSession.messages.slice(-visibleMsgLimit).map((m) =>
                   m.role === "user" ? (
                     <div key={m.id} id={`msg-${m.id}`} className="group flex scroll-mt-6 flex-col items-end gap-1.5">
-                      {m.attachments && m.attachments.length > 0 && (
+                      {(m.attachments?.length || m.contexts?.length) ? (
                         <div className="flex flex-wrap justify-end gap-1.5">
-                          {m.attachments.map((a) => (
+                          {m.contexts?.map((c) => (
+                            <ContextChipBadge key={c.id} chip={c} compact />
+                          ))}
+                          {m.attachments?.map((a) => (
                             <AttachmentChip key={a} path={a} compact />
                           ))}
                         </div>
-                      )}
+                      ) : null}
                       <div className="max-w-[88%] rounded-2xl bg-zinc-900 px-4 py-3 text-[13.5px] leading-[1.68] text-zinc-100 ring-1 ring-zinc-800/80 sm:max-w-[82%]">
                         {m.text}
                       </div>
@@ -3211,10 +3822,24 @@ export default function App() {
                         </button>
                         <button
                           type="button"
-                          onClick={() => dispatchPrompt(activeSession.id, m.text, m.attachments ?? [])}
+                          onClick={() => dispatchPrompt(activeSession.id, m.text, m.attachments ?? [], m.contexts ?? [])}
                           className="rounded px-1.5 py-0.5 text-[10.5px] text-zinc-500 hover:bg-zinc-900 hover:text-accent-300"
                         >
                           Retry
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPresetDraftInit({
+                              title: m.text.trim().slice(0, 32).replace(/\s+/g, " "),
+                              text: m.text,
+                            });
+                            setPresetsModalTab("prompts");
+                            setPresetsModalOpen(true);
+                          }}
+                          className="rounded px-1.5 py-0.5 text-[10.5px] text-zinc-500 hover:bg-zinc-900 hover:text-zinc-200"
+                        >
+                          Save preset
                         </button>
                       </div>
                     </div>
@@ -3422,23 +4047,21 @@ export default function App() {
                           <div className="group/tel relative inline-flex max-w-full flex-wrap items-center gap-x-2.5 gap-y-1 rounded-lg border border-zinc-800/80 bg-zinc-900/55 px-2.5 py-1 font-mono text-[10.5px] text-zinc-400">
                             {m.durationMs != null ? (
                               <span className="tabular-nums text-zinc-300">
-                                {(m.durationMs / 1000).toFixed(1)}s
+                                {formatDurationMs(m.durationMs)}
                               </span>
                             ) : m.startedAt &&
                               activeSession.status === "running" &&
                               m.id === activeSession.messages[activeSession.messages.length - 1]?.id ? (
                               <span className="inline-flex items-center gap-1 tabular-nums text-accent-400">
                                 <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-accent-400" />
-                                {Math.max(0, (tickNow - m.startedAt) / 1000).toFixed(1)}s
+                                {formatDurationMs(tickNow - m.startedAt)}
                               </span>
                             ) : null}
                             {(m.inputTokens ?? 0) > 0 || (m.outputTokens ?? 0) > 0 ? (
                               <>
                                 <span className="text-zinc-700">·</span>
                                 <span className="tabular-nums text-zinc-300">
-                                  {((m.inputTokens ?? 0) + (m.outputTokens ?? 0)) >= 1000
-                                    ? `${(((m.inputTokens ?? 0) + (m.outputTokens ?? 0)) / 1000).toFixed(1)}k tok`
-                                    : `${(m.inputTokens ?? 0) + (m.outputTokens ?? 0)} tok`}
+                                  {formatTokens((m.inputTokens ?? 0) + (m.outputTokens ?? 0))} tok
                                 </span>
                               </>
                             ) : null}
@@ -3601,7 +4224,7 @@ export default function App() {
                     const head = activeSession.queue[0];
                     if (!head) return;
                     updateActiveSession({ queue: activeSession.queue.slice(1) });
-                    dispatchPrompt(activeSession.id, head.text, head.attachments);
+                    dispatchPrompt(activeSession.id, head.text, head.attachments, head.contexts ?? []);
                   }}
                   onClearAll={() => updateActiveSession({ queue: [] })}
                   onMove={(fromIdx, toIdx) => {
@@ -3612,6 +4235,7 @@ export default function App() {
                   onEdit={(q) => {
                     setDraft(q.text);
                     setAttachments(q.attachments);
+                    if (q.contexts && q.contexts.length > 0) setContextChips(q.contexts);
                     updateActiveSession({
                       queue: activeSession.queue.filter((x) => x.id !== q.id),
                     });
@@ -3628,7 +4252,7 @@ export default function App() {
                       invoke("stop_session", { sessionId: activeSession.id }).catch(() => {});
                       notify("Steering to queued prompt…");
                     } else {
-                      dispatchPrompt(activeSession.id, q.text, q.attachments);
+                      dispatchPrompt(activeSession.id, q.text, q.attachments, q.contexts ?? []);
                     }
                   }}
                   onRemove={(id) =>
@@ -4065,89 +4689,61 @@ export default function App() {
                     />
                   )}
 
-                  {/@([^\s@]*)$/.test(draft) && cwdFiles.length > 0 && (() => {
-                    const m = draft.match(/@([^\s@]*)$/);
-                    const q = (m?.[1] ?? "").toLowerCase();
-                    const matches = cwdFiles
-                      .filter((f) => !q || f.name.toLowerCase().includes(q))
-                      .slice(0, 7);
-                    if (matches.length === 0) return null;
-                    return (
-                      <div className="absolute bottom-full left-0 right-0 z-[90] mb-1.5 overflow-hidden rounded-xl border border-zinc-700/80 bg-zinc-900/98 p-1 shadow-2xl backdrop-blur-sm">
-                        {matches.map((f) => (
-                          <button
-                            key={f.path}
-                            type="button"
-                            onClick={() => {
-                              setDraft((prev) => prev.replace(/@([^\s@]*)$/, `@${f.name} `));
-                              if (!f.is_dir && !attachments.includes(f.path)) {
-                                setAttachments((prev) => [...prev, f.path]);
-                              }
-                            }}
-                            className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-[11.5px] hover:bg-zinc-800"
-                          >
-                            <span className="font-mono font-medium text-zinc-200">@{f.name}</span>
-                            <span className="text-[10px] text-zinc-500">
-                              {f.is_dir ? "folder" : "attach file"}
-                            </span>
-                          </button>
-                        ))}
-                      </div>
-                    );
-                  })()}
+                  {mentionMatch && (mentionMenuItems.length > 0 || mentionLoading) && (
+                    <MentionMenu
+                      items={mentionMenuItems}
+                      activeIdx={mentionIdx}
+                      loading={mentionLoading}
+                      onHover={setMentionIdx}
+                      onSelect={selectMentionItem}
+                    />
+                  )}
 
-                  {draft.startsWith("/") && !draft.includes(" ") && (() => {
-                    const q = draft.slice(1).toLowerCase();
-                    const builtins = [
-                      { cmd: "mcp", desc: "Open MCP, Skills & Plugins Hub" },
-                      { cmd: "worktree", desc: "Isolate session in git worktree" },
-                      { cmd: "palette", desc: "Open Ctrl+K Command Palette" },
-                    ];
-                    const skills = discoveredSkills.map((sk) => ({ cmd: sk.name, desc: sk.description || "Skill" }));
-                    const runtime = (activeId ? (slashMapBySession[activeId] ?? []) : []).map((c) => ({ cmd: c, desc: "CLI command" }));
-                    const seen = new Set<string>();
-                    const items = [...builtins, ...runtime, ...skills]
-                      .filter((it) => {
-                        const k = it.cmd.toLowerCase();
-                        if (seen.has(k)) return false;
-                        if (q && !k.includes(q)) return false;
-                        seen.add(k);
-                        return true;
-                      })
-                      .slice(0, 8);
-                    if (items.length === 0) return null;
-                    return (
-                      <div className="absolute bottom-full left-0 right-0 z-[90] mb-1.5 overflow-hidden rounded-xl border border-zinc-700/80 bg-zinc-900/98 p-1 shadow-2xl backdrop-blur-sm">
-                        {items.map((it) => (
-                          <button
-                            key={it.cmd}
-                            type="button"
-                            onClick={() => {
-                              if (it.cmd === "mcp") {
-                                setDraft("");
-                                setSettingsInitialTab("extensions");
-                                setOverlay("settings");
-                              } else if (it.cmd === "worktree") {
-                                setDraft("");
-                                isolateInWorktree();
-                              } else if (it.cmd === "palette") {
-                                setDraft("");
-                                setPaletteOpen(true);
-                              } else {
-                                setDraft(`/${it.cmd} `);
-                              }
-                            }}
-                            className="flex w-full items-center justify-between gap-3 rounded-lg px-2.5 py-1.5 text-left text-[11.5px] hover:bg-zinc-800"
-                          >
-                            <span className="font-mono font-medium text-accent-300">/{it.cmd}</span>
-                            <span className="truncate text-[10.5px] text-zinc-400">{it.desc}</span>
-                          </button>
-                        ))}
-                      </div>
-                    );
-                  })()}
-                  {attachments.length > 0 && (
+                  {!mentionMatch && slashMatch && slashMenuItems.length > 0 && (
+                    <SlashMenu
+                      items={slashMenuItems}
+                      activeIdx={slashIdx}
+                      onHover={setSlashIdx}
+                      onSelect={selectSlashItem}
+                    />
+                  )}
+
+                  {pastedUrlOffer && appPrefs.autoOfferUrlAttach !== false && (
+                    <div className="mb-2 flex items-center justify-between gap-2 rounded-lg border border-zinc-800 bg-zinc-900/90 px-2.5 py-1.5 text-[11px]">
+                      <span className="flex min-w-0 items-center gap-1.5 text-zinc-300">
+                        <Link2 size={11.5} className="shrink-0 text-accent-400" />
+                        <span className="truncate">Attach page as Markdown: {pastedUrlOffer}</span>
+                      </span>
+                      <span className="flex shrink-0 items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={urlFetching}
+                          onClick={() => attachUrlContext(pastedUrlOffer)}
+                          className="rounded-md bg-zinc-100 px-2 py-0.5 text-[10.5px] font-medium text-zinc-950 hover:opacity-90 disabled:opacity-50"
+                        >
+                          {urlFetching ? "Fetching…" : "Attach"}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setPastedUrlOffer(null)}
+                          className="text-zinc-500 hover:text-zinc-200"
+                          aria-label="Dismiss URL offer"
+                        >
+                          <X size={12} />
+                        </button>
+                      </span>
+                    </div>
+                  )}
+
+                  {(attachments.length > 0 || contextChips.length > 0) && (
                     <div className="mb-2 flex items-center gap-1.5 overflow-x-auto pb-0.5">
+                      {contextChips.map((c) => (
+                        <ContextChipBadge
+                          key={c.id}
+                          chip={c}
+                          onRemove={() => setContextChips((p) => p.filter((x) => x.id !== c.id))}
+                        />
+                      ))}
                       {attachments.map((a) => (
                         <AttachmentChip
                           key={a}
@@ -4155,9 +4751,9 @@ export default function App() {
                           onRemove={() => setAttachments((p) => p.filter((x) => x !== a))}
                         />
                       ))}
-                      {attachments.length > 1 && (
+                      {attachments.length + contextChips.length > 1 && (
                         <span className="shrink-0 pl-1 font-mono text-[10px] text-zinc-500">
-                          {attachments.length} attached
+                          {attachments.length + contextChips.length} attached
                         </span>
                       )}
                     </div>
@@ -4171,6 +4767,52 @@ export default function App() {
                     onChange={(e) => setDraft(e.target.value)}
                     onPaste={handleComposerPaste}
                     onKeyDown={(e) => {
+                      if (mentionMatch && mentionMenuItems.length > 0) {
+                        if (e.key === "ArrowDown") {
+                          e.preventDefault();
+                          setMentionIdx((i) => (i + 1) % mentionMenuItems.length);
+                          return;
+                        }
+                        if (e.key === "ArrowUp") {
+                          e.preventDefault();
+                          setMentionIdx((i) => (i - 1 + mentionMenuItems.length) % mentionMenuItems.length);
+                          return;
+                        }
+                        if (e.key === "Enter" || e.key === "Tab") {
+                          e.preventDefault();
+                          const pick = mentionMenuItems[mentionIdx] ?? mentionMenuItems[0];
+                          if (pick) selectMentionItem(pick);
+                          return;
+                        }
+                        if (e.key === "Escape") {
+                          e.preventDefault();
+                          setMentionDismissed(true);
+                          return;
+                        }
+                      }
+                      if (!mentionMatch && slashMatch && slashMenuItems.length > 0) {
+                        if (e.key === "ArrowDown") {
+                          e.preventDefault();
+                          setSlashIdx((i) => (i + 1) % slashMenuItems.length);
+                          return;
+                        }
+                        if (e.key === "ArrowUp") {
+                          e.preventDefault();
+                          setSlashIdx((i) => (i - 1 + slashMenuItems.length) % slashMenuItems.length);
+                          return;
+                        }
+                        if (e.key === "Enter" || e.key === "Tab") {
+                          e.preventDefault();
+                          const pick = slashMenuItems[slashIdx] ?? slashMenuItems[0];
+                          if (pick) selectSlashItem(pick);
+                          return;
+                        }
+                        if (e.key === "Escape") {
+                          e.preventDefault();
+                          setSlashDismissed(true);
+                          return;
+                        }
+                      }
                       if (handleComposerHistoryKey(e)) return;
                       const submit =
                         sendKey === "ctrl+enter"
@@ -4181,22 +4823,81 @@ export default function App() {
                         handleSendOrQueue();
                       }
                     }}
-                    placeholder={`Ask ${getProviderMeta(activeSession.provider).label} anything…`}
+                    placeholder={`Ask ${getProviderMeta(activeSession.provider).label} anything…  (/ presets, @ context)`}
                     className="max-h-[240px] min-h-[38px] w-full resize-none overflow-y-auto bg-transparent text-[13px] leading-relaxed text-zinc-100 outline-none placeholder:text-zinc-500"
                   />
 
                   <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                    <div className="flex min-w-0 flex-wrap items-center gap-1">
+                    <div className="relative flex min-w-0 flex-wrap items-center gap-1">
                       <button
-                        onClick={async () => {
-                          const files = await invoke<string[]>("pick_files");
-                          if (files.length > 0) setAttachments((p) => [...p, ...files]);
+                        type="button"
+                        onClick={() => {
+                          setPresetsPopoverOpen(false);
+                          setAttachMenuOpen((v) => !v);
                         }}
                         className="flex h-7 w-7 items-center justify-center rounded-full text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-100"
-                        title="Attach images or files"
+                        title="Attach files, diff, URL, or session context"
+                        aria-label="Attach context"
                       >
                         <Plus size={14} />
                       </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAttachMenuOpen(false);
+                          setPresetsPopoverOpen((v) => !v);
+                        }}
+                        className="flex h-7 w-7 items-center justify-center rounded-full text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-100"
+                        title="Prompt presets & templates (/)"
+                        aria-label="Prompt presets"
+                      >
+                        <Sparkles size={13} />
+                      </button>
+
+                      {attachMenuOpen && (
+                        <AttachContextPopover
+                          onClose={() => setAttachMenuOpen(false)}
+                          onPickFiles={async () => {
+                            const files = await invoke<string[]>("pick_files");
+                            if (files.length > 0) setAttachments((p) => [...p, ...files]);
+                          }}
+                          onInsertMention={() => {
+                            setDraft((prev) => `${prev}${prev && !/\s$/.test(prev) ? " " : ""}@`);
+                            window.setTimeout(() => composerRef.current?.focus(), 0);
+                          }}
+                          onAttachDiff={() => attachGitContext("diff")}
+                          onAttachGitLog={() => attachGitContext("git")}
+                          onAttachFolderTree={() => attachFolderTree()}
+                          onAttachUrl={() => setUrlModalOpen(true)}
+                          onOpenSessions={() => {
+                            setDraft((prev) => `${prev}${prev && !/\s$/.test(prev) ? " " : ""}@session:`);
+                            window.setTimeout(() => composerRef.current?.focus(), 0);
+                          }}
+                          onOpenPresets={() => {
+                            setPresetDraftInit(null);
+                            setPresetsModalTab("prompts");
+                            setPresetsModalOpen(true);
+                          }}
+                          onOpenLinks={() => {
+                            setPresetsModalTab("links");
+                            setPresetsModalOpen(true);
+                          }}
+                        />
+                      )}
+
+                      {presetsPopoverOpen && (
+                        <QuickPresetsPopover
+                          prompts={prompts}
+                          onSelect={applyPromptPreset}
+                          onManage={() => {
+                            setPresetDraftInit(null);
+                            setPresetsModalTab("prompts");
+                            setPresetsModalOpen(true);
+                          }}
+                          onClose={() => setPresetsPopoverOpen(false)}
+                        />
+                      )}
 
                       <CustomSelect
                         ariaLabel="Agent provider"
@@ -4418,7 +5119,7 @@ export default function App() {
                                 <div className="mt-1 flex items-baseline justify-between">
                                   <span className="font-semibold text-zinc-100">{usedPct}% used</span>
                                   <span className="font-mono text-[10.5px] text-zinc-400">
-                                    {(totalTokens / 1000).toFixed(1)}k tok ·{" "}
+                                    {formatTokens(totalTokens)} tok ·{" "}
                                     {formatUsd(
                                       estimateCostUsd(
                                         activeSession.model,
@@ -4540,6 +5241,53 @@ export default function App() {
                     </div>
                   </div>
                 </div>
+
+                {activeSession.messages.length === 0 ? (
+                  appPrefs.showPresetStarters !== false ? (
+                    <div className="mt-3 flex flex-wrap items-center justify-center gap-1.5">
+                    {prompts
+                      .filter((p) => p.pinned)
+                      .slice(0, 4)
+                      .map((p) => (
+                        <button
+                          key={p.id}
+                          type="button"
+                          onClick={() => applyPromptPreset(p)}
+                          className="inline-flex items-center gap-1.5 rounded-full border border-zinc-800/90 bg-zinc-900/70 px-3 py-1 text-[11px] text-zinc-300 transition hover:border-zinc-600 hover:bg-zinc-800 hover:text-zinc-100"
+                        >
+                          <Sparkles size={10.5} className="text-accent-400" />
+                          <span>{p.title}</span>
+                        </button>
+                      ))}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPresetDraftInit(null);
+                        setPresetsModalTab("prompts");
+                        setPresetsModalOpen(true);
+                      }}
+                      className="inline-flex items-center gap-1 rounded-full border border-dashed border-zinc-800 px-3 py-1 text-[11px] text-zinc-500 transition hover:border-zinc-600 hover:text-zinc-200"
+                    >
+                      <Plus size={10.5} />
+                      <span>{prompts.some((p) => p.pinned) ? "Presets" : "Add prompt presets"}</span>
+                    </button>
+                  </div>
+                  ) : null
+                ) : appPrefs.showComposerHints !== false ? (
+                  <div className="mt-1.5 flex items-center justify-between px-1 text-[10px] text-zinc-600 select-none">
+                    <span>
+                      <code className="font-mono text-zinc-500">/</code> commands &amp; presets ·{" "}
+                      <code className="font-mono text-zinc-500">@</code> files, diff, url &amp; sessions
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setPaletteOpen(true)}
+                      className="font-mono text-zinc-500 hover:text-zinc-300"
+                    >
+                      Ctrl+K
+                    </button>
+                  </div>
+                ) : null}
               </div>
             </div>
           )}
@@ -4616,6 +5364,17 @@ export default function App() {
             onRedetect={redetect}
             workspaceCwd={activeSession?.cwd ?? cfg.workspaces[0] ?? "E:\\Projects"}
             onOpenFile={(path) => setEditingFile(path)}
+            onOpenPresets={(t) => {
+              setPresetDraftInit(null);
+              setPresetsModalTab(t ?? "prompts");
+              setPresetsModalOpen(true);
+            }}
+            onOpenSession={(sid) => {
+              setActiveId(sid);
+              setOverlay("none");
+            }}
+            promptsCount={prompts.length}
+            savedLinksCount={savedLinks.length}
             onUsePrompt={(t) => {
               setDraft(t);
               setOverlay("none");
@@ -4728,6 +5487,8 @@ export default function App() {
         <Suspense fallback={null}>
           <CommandPalette
             sessions={sessions}
+            prompts={prompts}
+            onUsePrompt={(p) => applyPromptPreset(p)}
             onSelectSession={(id) => {
               setActiveId(id);
               setOverlay("none");
@@ -4735,6 +5496,15 @@ export default function App() {
             onAction={(action) => {
               if (action === "new-session") {
                 spawnSession(activeSession?.provider ?? "claude");
+              } else if (action === "presets") {
+                setPresetDraftInit(null);
+                setPresetsModalTab("prompts");
+                setPresetsModalOpen(true);
+              } else if (action === "links") {
+                setPresetsModalTab("links");
+                setPresetsModalOpen(true);
+              } else if (action === "attach-diff") {
+                attachGitContext("diff");
               } else if (action === "terminal") {
                 setTerminalOpen((v) => !v);
               } else if (action === "extensions") {
@@ -4753,6 +5523,101 @@ export default function App() {
             onClose={() => setPaletteOpen(false)}
           />
         </Suspense>
+      )}
+
+      {presetsModalOpen && (
+        <Suspense fallback={null}>
+          <PromptPresetsModal
+            initialTab={presetsModalTab}
+            initialPromptDraft={presetDraftInit}
+            prompts={prompts}
+            savedLinks={savedLinks}
+            onRefreshPrompts={refreshPrompts}
+            onRefreshLinks={refreshSavedLinks}
+            onUsePrompt={applyPromptPreset}
+            onAttachLink={attachSavedLink}
+            onClose={() => {
+              setPresetsModalOpen(false);
+              setPresetDraftInit(null);
+            }}
+            notify={notify}
+          />
+        </Suspense>
+      )}
+
+      {pendingVarFill && (
+        <VariableFillModal
+          preset={pendingVarFill.preset}
+          customVars={pendingVarFill.customVars}
+          autoVars={pendingVarFill.autoVars}
+          onSubmit={(vals) => {
+            const p = pendingVarFill.preset;
+            setPendingVarFill(null);
+            finalizePromptInsert(p, vals);
+          }}
+          onClose={() => setPendingVarFill(null)}
+        />
+      )}
+
+      {urlModalOpen && (
+        <div
+          className="fixed inset-0 z-[130] flex items-center justify-center bg-black/65 p-4 backdrop-blur-[2px]"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) setUrlModalOpen(false);
+          }}
+        >
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (urlInput.trim()) attachUrlContext(urlInput.trim());
+            }}
+            className="w-full max-w-md space-y-3 rounded-2xl border border-zinc-800 bg-[#141416] p-4 shadow-2xl"
+          >
+            <div className="flex items-center justify-between">
+              <span className="flex items-center gap-2 text-[13px] font-semibold text-zinc-100">
+                <Link2 size={14} className="text-accent-400" />
+                Attach Web / Doc URL
+              </span>
+              <button
+                type="button"
+                onClick={() => setUrlModalOpen(false)}
+                className="rounded-md p-1 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200"
+              >
+                <X size={13} />
+              </button>
+            </div>
+            <input
+              autoFocus
+              value={urlInput}
+              onChange={(e) => setUrlInput(e.target.value)}
+              placeholder="https://docs.example.com/guide"
+              className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 font-mono text-[12px] text-zinc-100 outline-none focus:border-zinc-500"
+            />
+            <div className="flex items-center justify-between text-[10.5px] text-zinc-500">
+              <span>Converted to clean Markdown (~16 KB cap)</span>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setUrlModalOpen(false);
+                    setPresetsModalTab("links");
+                    setPresetsModalOpen(true);
+                  }}
+                  className="rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-1 text-[11px] text-zinc-300 hover:bg-zinc-800"
+                >
+                  Saved Links
+                </button>
+                <button
+                  type="submit"
+                  disabled={urlFetching || !urlInput.trim()}
+                  className="rounded-lg bg-zinc-100 px-3 py-1 text-[11px] font-medium text-zinc-950 hover:opacity-90 disabled:opacity-50"
+                >
+                  {urlFetching ? "Fetching…" : "Fetch & Attach"}
+                </button>
+              </div>
+            </div>
+          </form>
+        </div>
       )}
 
       {manageModelsOpen && (

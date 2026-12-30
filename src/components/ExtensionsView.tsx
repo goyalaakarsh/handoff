@@ -167,12 +167,36 @@ export const ExtensionsView: React.FC<Props> = ({
           </div>
           <div className="flex items-center gap-2">
             {tab === "mcp" && (
-              <button
-                onClick={() => setShowAdd((v) => !v)}
-                className="flex items-center gap-1.5 rounded-lg bg-accent-600 px-3 py-1.5 text-[11.5px] font-medium text-white hover:bg-accent-500"
-              >
-                <Plus size={12} /> Add MCP Server
-              </button>
+              <>
+                <button
+                  onClick={async () => {
+                    try {
+                      await invoke("upsert_mcp_server", {
+                        source: mcpSource,
+                        workspaceCwd: workspaceCwd || null,
+                        name: "context7",
+                        transport: "stdio",
+                        target: "npx",
+                        args: ["-y", "@upstash/context7-mcp"],
+                      });
+                      notify(`Added Context7 Docs MCP to ${mcpSource} (.bak backup created)`);
+                      refresh();
+                    } catch (e) {
+                      notify(String(e));
+                    }
+                  }}
+                  title="Install Context7 MCP for up-to-date version-pinned library documentation"
+                  className="flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-[11.5px] font-medium text-zinc-200 hover:bg-zinc-800"
+                >
+                  <Sparkles size={12} className="text-accent-400" /> + Context7 Docs
+                </button>
+                <button
+                  onClick={() => setShowAdd((v) => !v)}
+                  className="flex items-center gap-1.5 rounded-lg bg-accent-600 px-3 py-1.5 text-[11.5px] font-medium text-white hover:bg-accent-500"
+                >
+                  <Plus size={12} /> Add MCP Server
+                </button>
+              </>
             )}
             <button
               onClick={refresh}

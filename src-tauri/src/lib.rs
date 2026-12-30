@@ -3,16 +3,18 @@ mod acp_pool;
 mod agents;
 mod byok;
 mod capabilities;
+mod context;
 mod diagnostics;
 mod extensions;
 mod pty;
 mod store;
+mod title;
 mod window_state;
 
 use acp_pool::{is_acp_provider, AcpPool, AcpRunOutcome};
 use agents::{
     AccountAuthStatus, AcpPermissionBus, AgentStatus, AgentStreamEvent, DiffNumStat, FileEntry,
-    HandoffConfig, PromptRequest, QuotaItem, RunningProcesses, WorktreeEntry,
+    HandoffConfig, PromptRequest, ProviderQuotaOverview, QuotaItem, RunningProcesses, WorktreeEntry,
 };
 use byok::{ByokMessage, ByokProvider};
 use diagnostics::ProviderDiagnosticReport;
@@ -20,7 +22,7 @@ use extensions::{ExtensionsSnapshot, McpPingResult};
 use pty::PtyManager;
 use serde_json::Value;
 use std::sync::atomic::Ordering;
-use store::SearchHit;
+use store::{ParrotImportResult, PromptPreset, SavedLink, SearchHit};
 use tauri::{AppHandle, Emitter, Manager, State};
 
 #[tauri::command]
@@ -344,6 +346,114 @@ async fn db_search_sessions(query: String, limit: Option<usize>) -> Result<Vec<S
 }
 
 #[tauri::command]
+async fn db_list_prompts() -> Result<Vec<PromptPreset>, String> {
+    tauri::async_runtime::spawn_blocking(store::list_prompts)
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn db_upsert_prompt(prompt: PromptPreset) -> Result<PromptPreset, String> {
+    tauri::async_runtime::spawn_blocking(move || store::upsert_prompt(prompt))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn db_delete_prompt(id: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || store::delete_prompt(&id))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn db_mark_prompt_used(id: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || store::mark_prompt_used(&id))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn import_parrot_prompts() -> Result<ParrotImportResult, String> {
+    tauri::async_runtime::spawn_blocking(store::import_parrot_prompts)
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn db_list_saved_links() -> Result<Vec<SavedLink>, String> {
+    tauri::async_runtime::spawn_blocking(store::list_saved_links)
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn db_upsert_saved_link(link: SavedLink) -> Result<SavedLink, String> {
+    tauri::async_runtime::spawn_blocking(move || store::upsert_saved_link(link))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn db_delete_saved_link(id: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || store::delete_saved_link(&id))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn search_workspace_files(
+    cwd: String,
+    query: String,
+    limit: Option<usize>,
+) -> Vec<context::WorkspaceFileHit> {
+    tauri::async_runtime::spawn_blocking(move || {
+        context::search_workspace_files(&cwd, &query, limit.unwrap_or(18))
+    })
+    .await
+    .unwrap_or_default()
+}
+
+#[tauri::command]
+async fn get_git_context_snippet(
+    cwd: String,
+    kind: String,
+) -> Result<context::ContextSnippetResult, String> {
+    tauri::async_runtime::spawn_blocking(move || context::get_git_context_snippet(&cwd, &kind))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn get_folder_tree_snippet(
+    cwd: String,
+    subdir: Option<String>,
+    max_depth: Option<usize>,
+) -> Result<context::ContextSnippetResult, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        context::get_folder_tree_snippet(&cwd, subdir.as_deref(), max_depth.unwrap_or(3))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn fetch_url_markdown(url: String) -> Result<context::ContextSnippetResult, String> {
+    tauri::async_runtime::spawn_blocking(move || context::fetch_url_markdown(&url))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn export_session_context_snippet(
+    id: String,
+) -> Result<context::ContextSnippetResult, String> {
+    tauri::async_runtime::spawn_blocking(move || store::export_session_context_snippet(&id))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 async fn open_app_data_dir() -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(|| {
         let dir = agents::app_data_dir();
@@ -460,6 +570,30 @@ async fn get_agy_usage() -> Vec<QuotaItem> {
     })
     .await
     .unwrap_or_default()
+}
+
+#[tauri::command]
+async fn get_provider_quota_overview() -> Vec<ProviderQuotaOverview> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let cfg = agents::load_config();
+        agents::get_provider_quota_overview(&cfg)
+    })
+    .await
+    .unwrap_or_default()
+}
+
+#[tauri::command]
+async fn generate_session_title(
+    provider: String,
+    user_message: String,
+    assistant_message: String,
+    mode: String,
+) -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        title::generate_session_title(&provider, &user_message, &assistant_message, &mode)
+    })
+    .await
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -981,6 +1115,19 @@ pub fn run() {
             db_delete_session,
             db_clear_sessions,
             db_search_sessions,
+            db_list_prompts,
+            db_upsert_prompt,
+            db_delete_prompt,
+            db_mark_prompt_used,
+            import_parrot_prompts,
+            db_list_saved_links,
+            db_upsert_saved_link,
+            db_delete_saved_link,
+            search_workspace_files,
+            get_git_context_snippet,
+            get_folder_tree_snippet,
+            fetch_url_markdown,
+            export_session_context_snippet,
             open_app_data_dir,
             scan_extensions,
             upsert_mcp_server,
@@ -991,6 +1138,7 @@ pub fn run() {
             load_byok_providers,
             save_byok_providers,
             run_byok_prompt,
+            generate_session_title,
             git_changed_files,
             git_diff_summary,
             git_diff_file,
@@ -1025,6 +1173,7 @@ pub fn run() {
             git_remove_worktree,
             read_last_provider_log,
             get_agy_usage,
+            get_provider_quota_overview,
             open_target,
             launch_login,
             install_agent,

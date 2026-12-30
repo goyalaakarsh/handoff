@@ -86,6 +86,13 @@ export interface AppPreferences {
   showChangedFilesBar: boolean;
   uiFont: string;
   codeFont: string;
+  autoTitleMode: string;
+  showComposerHints?: boolean;
+  autoOfferUrlAttach?: boolean;
+  showPresetStarters?: boolean;
+  monthlyBudgetUsd?: number;
+  quotaWarnPct?: number;
+  providerBudgets?: Record<string, number>;
 }
 
 interface Props {
@@ -112,6 +119,10 @@ interface Props {
   workspaceCwd: string;
   onOpenFile: (path: string) => void;
   onUsePrompt: (text: string) => void;
+  onOpenPresets?: (tab?: "prompts" | "links") => void;
+  onOpenSession?: (sessionId: string) => void;
+  promptsCount?: number;
+  savedLinksCount?: number;
   initialTab?: SettingsTab;
   onOpenOverlayTab?: (target: "accounts" | "extensions" | "guide") => void;
   onClearSessions: () => void;
@@ -183,6 +194,10 @@ export const SettingsView: React.FC<Props> = ({
   onRedetect,
   workspaceCwd,
   onOpenFile,
+  onOpenPresets,
+  onOpenSession,
+  promptsCount = 0,
+  savedLinksCount = 0,
   initialTab = "general",
   onClearSessions,
   onClose,
@@ -195,6 +210,27 @@ export const SettingsView: React.FC<Props> = ({
   const [search, setSearch] = useState("");
   const [wsSearch, setWsSearch] = useState("");
   const [confirmClear, setConfirmClear] = useState(false);
+  const [byokProviders, setByokProviders] = useState<
+    Array<{ id: string; label: string; default_model: string; enabled: boolean }>
+  >([]);
+
+  useEffect(() => {
+    let cancelled = false;
+    invoke<Array<{ id: string; label: string; default_model: string; enabled: boolean }>>(
+      "load_byok_providers"
+    )
+      .then((list) => {
+        if (!cancelled && Array.isArray(list)) {
+          setByokProviders(list.filter((p) => p.enabled && p.default_model?.trim()));
+        }
+      })
+      .catch(() => {
+        /* ignore */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const filteredGroups = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -325,8 +361,28 @@ export const SettingsView: React.FC<Props> = ({
             <Suspense fallback={<TabFallback />}>
               <UsageView
                 sessions={sessions}
+                agents={agents}
                 agyQuota={agyQuota}
+                budgets={{
+                  monthlyBudgetUsd: prefs.monthlyBudgetUsd ?? 0,
+                  quotaWarnPct: prefs.quotaWarnPct ?? 20,
+                  providerBudgets: prefs.providerBudgets ?? {},
+                }}
+                onBudgetsChange={(next) =>
+                  onPrefsChange({
+                    ...prefs,
+                    monthlyBudgetUsd: next.monthlyBudgetUsd,
+                    quotaWarnPct: next.quotaWarnPct,
+                    providerBudgets: next.providerBudgets,
+                  })
+                }
                 onRefreshQuota={onRefreshQuota}
+                onOpenSession={(sid) => {
+                  onOpenSession?.(sid);
+                  onClose();
+                }}
+                onOpenProviders={() => setTab("providers")}
+                notify={notify}
               />
             </Suspense>
           )}
@@ -413,6 +469,84 @@ export const SettingsView: React.FC<Props> = ({
                     label="Show per-message telemetry"
                   />
                 </SettingRow>
+                <SettingRow
+                  title="Auto-generate chat titles"
+                  description="Summarize each chat once after the first reply. Auto prefers BYOK/local models before using the active CLI."
+                >
+                  <CustomSelect
+                    value={prefs.autoTitleMode || "auto"}
+                    onChange={(autoTitleMode) => onPrefsChange({ ...prefs, autoTitleMode })}
+                    ariaLabel="Auto-generate chat titles"
+                    className="w-52"
+                    options={[
+                      { value: "auto", label: "Auto (BYOK / Active CLI)" },
+                      ...byokProviders.map((p) => ({
+                        value: `byok:${p.id}`,
+                        label: `${p.label} (${p.default_model})`,
+                      })),
+                      { value: "off", label: "Off (first prompt snippet)" },
+                    ]}
+                  />
+                </SettingRow>
+              </div>
+
+              <div className="space-y-2">
+                <div className="text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
+                  Composer, Presets &amp; Context
+                </div>
+                <div className="rounded-xl border border-zinc-800 bg-zinc-900/40">
+                  <SettingRow
+                    title="Prompt presets & saved doc links"
+                    description={`${promptsCount} saved prompt preset${promptsCount === 1 ? "" : "s"} · ${savedLinksCount} cached doc link${savedLinksCount === 1 ? "" : "s"}. Supports Parrot import and {var} templates.`}
+                  >
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => onOpenPresets?.("prompts")}
+                        className="rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 text-[11px] font-medium text-zinc-200 hover:bg-zinc-800"
+                      >
+                        Manage Presets
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onOpenPresets?.("links")}
+                        className="rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-[11px] text-zinc-300 hover:bg-zinc-800"
+                      >
+                        Doc Links
+                      </button>
+                    </div>
+                  </SettingRow>
+                  <SettingRow
+                    title="Show `/` & `@` hint strip"
+                    description="Display the subtle keyboard shortcut hint directly beneath the composer."
+                  >
+                    <Toggle
+                      checked={prefs.showComposerHints !== false}
+                      onChange={(showComposerHints) => onPrefsChange({ ...prefs, showComposerHints })}
+                      label="Show composer hint strip"
+                    />
+                  </SettingRow>
+                  <SettingRow
+                    title="Show pinned starters on empty chats"
+                    description="Display pinned prompt presets as quick-launch chips under the centered composer."
+                  >
+                    <Toggle
+                      checked={prefs.showPresetStarters !== false}
+                      onChange={(showPresetStarters) => onPrefsChange({ ...prefs, showPresetStarters })}
+                      label="Show pinned preset starters"
+                    />
+                  </SettingRow>
+                  <SettingRow
+                    title="Offer URL-to-Markdown on paste"
+                    description="Show a subtle one-click Attach bar when you paste a bare http(s) URL into the composer."
+                  >
+                    <Toggle
+                      checked={prefs.autoOfferUrlAttach !== false}
+                      onChange={(autoOfferUrlAttach) => onPrefsChange({ ...prefs, autoOfferUrlAttach })}
+                      label="Offer URL-to-Markdown on paste"
+                    />
+                  </SettingRow>
+                </div>
               </div>
 
               <div className="space-y-2">

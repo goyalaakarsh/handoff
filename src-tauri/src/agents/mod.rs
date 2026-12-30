@@ -1143,6 +1143,108 @@ pub fn get_agy_usage(cfg: &HandoffConfig) -> Vec<QuotaItem> {
     parse_agy_usage_tsv(&String::from_utf8_lossy(&out.stdout))
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProviderQuotaOverview {
+    pub id: String,
+    pub installed: bool,
+    pub signed_in: bool,
+    pub auth_method: String,
+    pub auth_detail: String,
+    pub quota_mode: String, // "live" | "cli_command" | "account_managed" | "signed_out" | "not_installed"
+    pub cli_hint: String,
+    pub limits: Vec<QuotaItem>,
+    pub checked_at_ms: u64,
+}
+
+pub fn get_provider_quota_overview(cfg: &HandoffConfig) -> Vec<ProviderQuotaOverview> {
+    let all: [(&str, &str); 9] = [
+        ("agy", "agy usage"),
+        ("claude", "/usage"),
+        ("codex", "/status"),
+        ("opencode", "opencode-quotas"),
+        ("gemini", "/stats model"),
+        ("aider", "Provider API dashboard"),
+        ("cursor", "Cursor account settings"),
+        ("copilot", "GitHub Copilot settings"),
+        ("kiro", "Kiro account settings"),
+    ];
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = all
+            .iter()
+            .map(|(pid, hint)| {
+                let pid = *pid;
+                let hint = *hint;
+                scope.spawn(move || {
+                    let ov = cfg.binary_overrides.get(pid).map(String::as_str);
+                    let bin = provider_bin_name(pid);
+                    let installed = find_command_path(bin, ov)
+                        .or_else(|| {
+                            if pid == "cursor" {
+                                find_command_path("agent", None)
+                            } else {
+                                None
+                            }
+                        })
+                        .is_some();
+
+                    if !installed {
+                        return ProviderQuotaOverview {
+                            id: pid.into(),
+                            installed: false,
+                            signed_in: false,
+                            auth_method: "missing".into(),
+                            auth_detail: "CLI not installed".into(),
+                            quota_mode: "not_installed".into(),
+                            cli_hint: hint.into(),
+                            limits: Vec::new(),
+                            checked_at_ms: now_ms,
+                        };
+                    }
+
+                    let auth = check_account_auth(pid, "", cfg);
+                    let limits = if pid == "agy" {
+                        get_agy_usage(cfg)
+                    } else {
+                        Vec::new()
+                    };
+
+                    let quota_mode = if pid == "agy" && !limits.is_empty() {
+                        "live"
+                    } else if !auth.logged_in {
+                        "signed_out"
+                    } else if matches!(pid, "claude" | "codex" | "gemini" | "opencode" | "agy") {
+                        "cli_command"
+                    } else {
+                        "account_managed"
+                    };
+
+                    ProviderQuotaOverview {
+                        id: pid.into(),
+                        installed: true,
+                        signed_in: auth.logged_in,
+                        auth_method: auth.method,
+                        auth_detail: auth.detail,
+                        quota_mode: quota_mode.into(),
+                        cli_hint: hint.into(),
+                        limits,
+                        checked_at_ms: now_ms,
+                    }
+                })
+            })
+            .collect();
+
+        handles
+            .into_iter()
+            .filter_map(|h| h.join().ok())
+            .collect()
+    })
+}
+
 pub fn read_last_provider_log(provider: &str) -> Result<String, String> {
     let safe: String = provider
         .chars()

@@ -126,6 +126,7 @@ export interface ChatMessage {
   text: string;
   blocks?: MessageBlock[];
   attachments?: string[];
+  contexts?: ContextChip[];
   thoughts?: string[];
   tools?: ToolCallItem[];
   error?: boolean;
@@ -187,6 +188,59 @@ export interface QueuedPrompt {
   id: string;
   text: string;
   attachments: string[];
+  contexts?: ContextChip[];
+}
+
+export interface PromptPreset {
+  id: string;
+  title: string;
+  trigger: string;
+  text: string;
+  tags: string[];
+  pinned: boolean;
+  created_at: number;
+  last_used_at: number;
+}
+
+export interface SavedLink {
+  id: string;
+  title: string;
+  url: string;
+  tags: string[];
+  cached_md: string;
+  cached_at: number;
+  pinned: boolean;
+  created_at: number;
+}
+
+export type ContextChipKind = "diff" | "git" | "folder" | "url" | "session";
+
+export interface ContextChip {
+  id: string;
+  kind: ContextChipKind;
+  label: string;
+  content: string;
+  source?: string;
+  bytes: number;
+  estTokens: number;
+  truncated?: boolean;
+}
+
+export interface WorkspaceFileHit {
+  name: string;
+  rel_path: string;
+  path: string;
+  is_dir: boolean;
+  size: number;
+  est_tokens: number;
+}
+
+export interface ContextSnippetResult {
+  title: string;
+  content: string;
+  bytes: number;
+  est_tokens: number;
+  truncated: boolean;
 }
 
 export interface FileEntry {
@@ -199,6 +253,7 @@ export interface FileEntry {
 export interface AgentSession {
   id: string;
   title: string;
+  titleSource?: "default" | "fallback" | "auto" | "manual";
   provider: ProviderId;
   providerSessionId?: string | null;
   providerSessionIds?: Partial<Record<string, string>>;

@@ -619,7 +619,21 @@ export const Sidebar: React.FC<Props> = React.memo(({
             {(() => {
               const allCwdsSet = new Set<string>(workspaces);
               for (const [cwd] of groupedSessions) allCwdsSet.add(cwd);
-              const orderedCwds = Array.from(allCwdsSet);
+              const latestByCwd = new Map<string, number>();
+              for (const [cwd, list] of groupedSessions) {
+                let latest = 0;
+                for (const s of list) {
+                  const ts = s.updatedAt ?? s.createdAt;
+                  if (ts > latest) latest = ts;
+                }
+                latestByCwd.set(cwd, latest);
+              }
+              const orderedCwds = Array.from(allCwdsSet).sort((a, b) => {
+                const ta = latestByCwd.get(a) ?? 0;
+                const tb = latestByCwd.get(b) ?? 0;
+                if (ta !== tb) return tb - ta;
+                return 0;
+              });
 
               const handleDropOn = (targetCwd: string) => {
                 if (!draggedWs || draggedWs === targetCwd) {
