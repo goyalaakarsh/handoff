@@ -464,11 +464,15 @@ impl AcpPool {
                 if line.trim().is_empty() {
                     continue;
                 }
-                if raw_log.len() < 128_000 {
-                    raw_log.push_str(&line);
-                    raw_log.push('\n');
-                    let _ = std::fs::write(&log_path, &raw_log);
+                if raw_log.len() > 128_000 {
+                    // Keep the most recent tail instead of freezing the log!
+                    let keep = raw_log.len().saturating_sub(64_000);
+                    let boundary = raw_log[keep..].find('\n').map(|i| keep + i + 1).unwrap_or(keep);
+                    raw_log.drain(..boundary);
                 }
+                raw_log.push_str(&line);
+                raw_log.push('\n');
+                let _ = std::fs::write(&log_path, &raw_log);
                 *w_out.last_used.lock().await = Instant::now();
                 match parse_acp_line(&line) {
                     AcpUpdate::InitOk { .. } => {
@@ -724,6 +728,16 @@ impl AcpPool {
                 let _ = tx.send(Err("ACP process exited before session/new".into()));
             }
             if let Some(t) = w_out.active_turn.lock().await.take() {
+                if !t.cancelled {
+                    let _ = app_out.emit(
+                        "handoff-event",
+                        AgentStreamEvent::simple(
+                            &sid,
+                            "error",
+                            "Agent process exited unexpectedly before completing the turn. Check Logs tab for details.",
+                        ),
+                    );
+                }
                 let mut ev = if t.cancelled {
                     AgentStreamEvent::simple(&sid, "cancelled", "Stopped by user")
                 } else {
@@ -951,7 +965,7 @@ impl AcpPool {
             cancelled: false,
         });
 
-        // Build ACP multimodal content blocks so images & files actually reach the model!
+        // Build ACP multimodal content blocks for ALL attachment types (images, audio, text/code, PDF, Office/binary)
         let mut prompt_text = req.prompt.clone();
         let mut blocks: Vec<serde_json::Value> = Vec::new();
         let mut file_notes: Vec<String> = Vec::new();
@@ -962,14 +976,41 @@ impl AcpPool {
                 .and_then(|e| e.to_str())
                 .unwrap_or("")
                 .to_lowercase();
-            let mime = match ext.as_str() {
+            let image_mime = match ext.as_str() {
                 "png" => Some("image/png"),
                 "jpg" | "jpeg" => Some("image/jpeg"),
                 "webp" => Some("image/webp"),
                 "gif" => Some("image/gif"),
+                "bmp" => Some("image/bmp"),
                 _ => None,
             };
-            if let Some(mime_type) = mime {
+            let audio_mime = match ext.as_str() {
+                "mp3" => Some("audio/mpeg"),
+                "wav" => Some("audio/wav"),
+                "ogg" => Some("audio/ogg"),
+                "m4a" => Some("audio/mp4"),
+                "flac" => Some("audio/flac"),
+                "aac" => Some("audio/aac"),
+                "opus" => Some("audio/opus"),
+                _ => None,
+            };
+            let text_mime = match ext.as_str() {
+                "txt" | "log" | "env" => Some("text/plain"),
+                "md" | "mdx" | "markdown" => Some("text/markdown"),
+                "csv" => Some("text/csv"),
+                "json" => Some("application/json"),
+                "xml" | "svg" => Some("text/xml"),
+                "html" | "htm" => Some("text/html"),
+                "css" | "scss" => Some("text/css"),
+                "js" | "jsx" | "mjs" | "cjs" => Some("text/javascript"),
+                "ts" | "tsx" => Some("text/typescript"),
+                "py" => Some("text/x-python"),
+                "rs" => Some("text/x-rust"),
+                "go" | "java" | "c" | "cpp" | "h" | "hpp" | "cs" | "rb" | "php"
+                | "sh" | "ps1" | "bat" | "sql" | "yaml" | "yml" | "toml" | "ini" => Some("text/plain"),
+                _ => None,
+            };
+            if let Some(mime_type) = image_mime {
                 if let Ok(bytes) = std::fs::read(p) {
                     if bytes.len() <= 15 * 1024 * 1024 {
                         blocks.push(serde_json::json!({
@@ -980,8 +1021,53 @@ impl AcpPool {
                     }
                 }
                 file_notes.push(format!("- {a}"));
-            } else {
+            } else if let Some(mime_type) = audio_mime {
+                if let Ok(bytes) = std::fs::read(p) {
+                    if bytes.len() <= 15 * 1024 * 1024 {
+                        blocks.push(serde_json::json!({
+                            "type": "audio",
+                            "mimeType": mime_type,
+                            "data": encode_base64(&bytes),
+                        }));
+                    }
+                }
+                file_notes.push(format!("- {a}"));
+            } else if let Some(mime_type) = text_mime {
+                let uri = format!("file:///{}", a.replace('\\', "/").trim_start_matches('/'));
+                if let Ok(bytes) = std::fs::read(p) {
+                    if bytes.len() <= 512 * 1024 {
+                        if let Ok(txt) = String::from_utf8(bytes) {
+                            blocks.push(serde_json::json!({
+                                "type": "resource",
+                                "resource": {
+                                    "uri": uri,
+                                    "mimeType": mime_type,
+                                    "text": txt,
+                                }
+                            }));
+                        }
+                    }
+                }
                 file_notes.push(format!("- @{a}"));
+            } else if ext == "pdf" {
+                let uri = format!("file:///{}", a.replace('\\', "/").trim_start_matches('/'));
+                if let Ok(bytes) = std::fs::read(p) {
+                    if bytes.len() <= 10 * 1024 * 1024 {
+                        blocks.push(serde_json::json!({
+                            "type": "resource",
+                            "resource": {
+                                "uri": uri,
+                                "mimeType": "application/pdf",
+                                "blob": encode_base64(&bytes),
+                            }
+                        }));
+                    }
+                }
+                file_notes.push(format!("- @{a} (PDF document — inspect directly if needed)"));
+            } else {
+                // PPT/PPTX, DOC/DOCX, XLS/XLSX, video, zip, or any other format:
+                // pass full absolute path so the agent opens/parses it with its tools.
+                file_notes.push(format!("- @{a} (attached file — read/inspect with your tools)"));
             }
         }
         if !file_notes.is_empty() {

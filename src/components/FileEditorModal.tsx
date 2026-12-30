@@ -44,7 +44,7 @@ export const FileEditorModal: React.FC<Props> = ({ filePath, onClose }) => {
         role="dialog"
         aria-modal="true"
         aria-label={`View ${fileName}`}
-        className="flex h-[84vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-zinc-800 bg-zinc-950 shadow-2xl"
+        className="flex h-[84%] max-h-[calc(100%-24px)] w-full max-w-[min(896px,calc(100%-24px))] flex-col overflow-hidden rounded-2xl border border-zinc-800 bg-zinc-950 shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex shrink-0 items-center justify-between gap-2 border-b border-zinc-800 bg-zinc-900/70 px-4 py-2.5">

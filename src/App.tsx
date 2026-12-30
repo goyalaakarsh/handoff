@@ -51,6 +51,7 @@ import { PermissionCard, type PermissionRequestPayload } from "./components/Perm
 import { QueueBar } from "./components/QueueBar";
 import type { AppPreferences, SettingsTab } from "./components/SettingsView";
 import { getProviderMeta, PROVIDER_META, Sidebar } from "./components/Sidebar";
+import { ActivityGroup, groupMessageBlocks } from "./components/ActivityGroup";
 import { ToolCard } from "./components/ToolCard";
 import { TooltipHost } from "./components/TooltipHost";
 
@@ -74,6 +75,11 @@ const ManageModelsModal = lazy(() =>
   import("./components/ManageModelsModal").then((m) => ({ default: m.ManageModelsModal }))
 );
 import { getCurrentZoom, resetZoom } from "./zoom";
+import {
+  DEFAULT_INSPECTOR_W,
+  DEFAULT_SIDEBAR_W,
+  useLayoutBudget,
+} from "./hooks/useLayoutBudget";
 import type {
   AgentSession,
   AgentStatus,
@@ -479,6 +485,28 @@ export default function App() {
   const [numStat, setNumStat] = useState<{ added: number; deleted: number }>({ added: 0, deleted: 0 });
   const [cwdFiles, setCwdFiles] = useState<{ name: string; path: string; is_dir: boolean }[]>([]);
   const [zoom, setZoom] = useState<number>(() => getCurrentZoom());
+  const [sidebarPrefW, setSidebarPrefW] = useState<number>(() => {
+    try {
+      const n = parseInt(localStorage.getItem("ho_sidebar_w_v1") || String(DEFAULT_SIDEBAR_W), 10);
+      return Number.isFinite(n) ? n : DEFAULT_SIDEBAR_W;
+    } catch {
+      return DEFAULT_SIDEBAR_W;
+    }
+  });
+  const [inspectorPrefW, setInspectorPrefW] = useState<number>(() => {
+    try {
+      const n = parseInt(localStorage.getItem("ho_inspector_w_v1") || String(DEFAULT_INSPECTOR_W), 10);
+      return Number.isFinite(n) ? n : DEFAULT_INSPECTOR_W;
+    } catch {
+      return DEFAULT_INSPECTOR_W;
+    }
+  });
+  const layoutBudget = useLayoutBudget(
+    sidebarOpen,
+    inspectorOpen,
+    sidebarPrefW,
+    inspectorPrefW
+  );
   const [theme, setTheme] = useState<"dark" | "light">(() => {
     try {
       return localStorage.getItem("ho_theme") === "light" ? "light" : "dark";
@@ -2368,6 +2396,9 @@ export default function App() {
             });
           }}
           onIsolateWorktree={isolateInWorktree}
+          isOverlayDrawer={layoutBudget.sidebarOverlay}
+          maxAllowedWidth={layoutBudget.maxSidebarW}
+          onWidthChange={setSidebarPrefW}
           onToggleOverlay={(view) => {
             if (view === "accounts") {
               setSettingsInitialTab("providers");
@@ -2383,8 +2414,26 @@ export default function App() {
         />
       )}
 
+      {/* Subtle backdrop when Sidebar floats as an overlay drawer */}
+      {sidebarOpen && layoutBudget.sidebarOverlay && (
+        <div
+          aria-hidden="true"
+          onClick={() => setSidebarOpen(false)}
+          className="fixed inset-0 z-[55] bg-black/50 backdrop-blur-[1px]"
+        />
+      )}
+
+      {/* Subtle backdrop when Inspector floats as an overlay drawer */}
+      {inspectorOpen && layoutBudget.inspectorOverlay && (
+        <div
+          aria-hidden="true"
+          onClick={() => setInspectorOpen(false)}
+          className="fixed inset-0 z-[55] bg-black/45 backdrop-blur-[1px]"
+        />
+      )}
+
       {/* Right Column: Session Tabs Bar + TopBar + Main Workspace + Slim StatusBar */}
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+      <div className="@container flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
       {/* Session Tabs Bar (above topbar, uniform width, starts right of sidebar) */}
       {openTabIds.length > 0 && (
         <div
@@ -2462,7 +2511,7 @@ export default function App() {
                   setActiveId(tid);
                   setOverlay("none");
                 }}
-                className={`group/tab relative flex h-[25px] w-[176px] shrink-0 cursor-pointer items-center gap-1.5 rounded-md px-2 text-[11px] transition-colors ${
+                className={`group/tab relative flex h-[25px] min-w-[96px] max-w-[176px] flex-1 cursor-pointer items-center gap-1.5 rounded-md px-2 text-[11px] transition-colors ${
                   isTabActive
                     ? "bg-zinc-800/95 text-zinc-100"
                     : "text-zinc-400 hover:bg-zinc-900 hover:text-zinc-200"
@@ -2697,7 +2746,7 @@ export default function App() {
                     updateActiveSession({ title: headerRenameDraft.trim() || activeSession.title });
                     setHeaderRenaming(false);
                   }}
-                  className="w-64 rounded-md border border-zinc-600 bg-zinc-900 px-2 py-0.5 text-[12.5px] font-medium text-zinc-100"
+                  className="w-full min-w-[120px] max-w-64 rounded-md border border-zinc-600 bg-zinc-900 px-2 py-0.5 text-[12.5px] font-medium text-zinc-100"
                 />
               ) : (
                 <span
@@ -2712,7 +2761,7 @@ export default function App() {
                 </span>
               )}
               {activeSession.branch && (
-                <span className="hidden items-center gap-1 rounded-full bg-zinc-900 px-2 py-0.5 font-mono text-[10px] text-accent-300 md:inline-flex">
+                <span className="hidden items-center gap-1 rounded-full bg-zinc-900 px-2 py-0.5 font-mono text-[10px] text-accent-300 @[560px]:inline-flex">
                   <GitBranch size={10} /> {activeSession.branch}
                 </span>
               )}
@@ -2784,7 +2833,7 @@ export default function App() {
                       </span>
                     </button>
                     {extSubmenu === key && (
-                      <div className="absolute right-full top-0 z-[95] mr-1.5 max-h-80 w-60 overflow-y-auto rounded-xl border border-zinc-700 bg-zinc-900 p-1.5 shadow-2xl">
+                      <div className="absolute right-full top-0 z-[95] mr-1.5 max-h-[calc(100vh-100px)] w-60 max-w-[calc(100vw-80px)] overflow-y-auto rounded-xl border border-zinc-700 bg-zinc-900 p-1.5 shadow-2xl">
                         {key === "mcp" &&
                           (extMcp.length > 0 ? (
                             extMcp.map((m) => (
@@ -2911,7 +2960,7 @@ export default function App() {
                 <MoreVertical size={14} />
               </button>
               {menuOpen && (
-                <div className="absolute right-0 top-full z-[90] mt-1.5 w-52 overflow-hidden rounded-xl border border-zinc-700/80 bg-zinc-900 p-1 text-[11.5px] shadow-2xl">
+                <div className="absolute right-0 top-full z-[90] mt-1.5 max-h-[calc(100vh-80px)] w-52 overflow-y-auto rounded-xl border border-zinc-700/80 bg-zinc-900 p-1 text-[11.5px] shadow-2xl">
                   <button
                     onClick={() => {
                       setMenuOpen(false);
@@ -3173,11 +3222,11 @@ export default function App() {
                     <div key={m.id} className="space-y-3.5 text-[13.5px] leading-[1.72] text-zinc-200">
                       {m.blocks && m.blocks.length > 0 ? (
                         <div className="space-y-2">
-                          {m.blocks.map((b, bi) =>
+                          {groupMessageBlocks(m.blocks).map((b) =>
                             b.type === "thought" ? (
                               appPrefs.showThinking ? (
                                 <details
-                                  key={`th-${bi}`}
+                                  key={b.key}
                                   open={appPrefs.conversationSteps === "verbose" ? true : undefined}
                                   className="group text-[11.5px] text-zinc-500"
                                 >
@@ -3193,10 +3242,19 @@ export default function App() {
                                   </pre>
                                 </details>
                               ) : null
-                            ) : b.type === "tool" ? (
+                            ) : b.type === "tool_group" ? (
+                              appPrefs.showTools ? (
+                                <ActivityGroup
+                                  key={b.key}
+                                  tools={b.tools}
+                                  defaultOpen={appPrefs.conversationSteps === "verbose"}
+                                  onRunInTerminal={runInTerminal}
+                                />
+                              ) : null
+                            ) : b.type === "tool_single" ? (
                               appPrefs.showTools ? (
                                 <ToolCard
-                                  key={b.tool.id ?? `tc-${bi}`}
+                                  key={b.key}
                                   name={b.tool.name}
                                   input={b.tool.input}
                                   output={b.tool.output}
@@ -3210,7 +3268,7 @@ export default function App() {
                                 />
                               ) : null
                             ) : !m.authError && !m.quotaError && !m.error && !m.cancelled ? (
-                              <MarkdownView key={`tx-${bi}`} text={b.text} onOpenFile={openWorkspaceFile} />
+                              <MarkdownView key={b.key} text={b.text} onOpenFile={openWorkspaceFile} />
                             ) : null
                           )}
                         </div>
@@ -3228,24 +3286,12 @@ export default function App() {
                             </details>
                           )}
 
-                          {m.tools && m.tools.length > 0 && (
-                            <div className="space-y-1.5">
-                              {m.tools.map((t, i) => (
-                                <ToolCard
-                                  key={t.id ?? i}
-                                  name={t.name}
-                                  input={t.input}
-                                  output={t.output}
-                                  status={t.status}
-                                  exitCode={t.exitCode}
-                                  durationMs={t.durationMs}
-                                  diff={t.diff}
-                                  isSubagent={t.isSubagent}
-                                  subagentRole={t.subagentRole}
-                                  onRunInTerminal={runInTerminal}
-                                />
-                              ))}
-                            </div>
+                          {m.tools && m.tools.length > 0 && appPrefs.showTools && (
+                            <ActivityGroup
+                              tools={m.tools}
+                              defaultOpen={appPrefs.conversationSteps === "verbose"}
+                              onRunInTerminal={runInTerminal}
+                            />
                           )}
                         </>
                       )}
@@ -4247,7 +4293,7 @@ export default function App() {
                       />
 
                       {activeAgentMeta?.capabilities?.supports_effort !== false && (
-                      <div className="hidden items-center sm:flex">
+                      <div className="hidden items-center @[460px]:flex">
                         <CustomSelect
                           ariaLabel="Thinking effort"
                           placement="up"
@@ -4267,7 +4313,7 @@ export default function App() {
                       </div>
                       )}
 
-                      <div className="hidden items-center md:flex">
+                      <div className="hidden items-center @[580px]:flex">
                         <CustomSelect
                           ariaLabel="Permission mode"
                           placement="up"
@@ -4521,6 +4567,9 @@ export default function App() {
             }}
             onRefreshGit={() => refreshGitInfo(activeSession.cwd)}
             onRunInTerminal={runInTerminal}
+            isOverlayDrawer={layoutBudget.inspectorOverlay}
+            maxAllowedWidth={layoutBudget.maxInspectorW}
+            onWidthChange={setInspectorPrefW}
             notify={notify}
           />
         )}
@@ -4535,6 +4584,7 @@ export default function App() {
             pendingCommand={pendingTermCmd}
             onPendingConsumed={() => setPendingTermCmd(null)}
             onOpenFile={(path) => setEditingFile(path)}
+            maxAllowedHeight={layoutBudget.maxTerminalH}
             onClose={() => setTerminalOpen(false)}
           />
         </Suspense>

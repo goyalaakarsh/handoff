@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { diffWordsWithSpace } from "diff";
 import {
   Check,
@@ -228,8 +228,24 @@ export const DiffView: React.FC<Props> = React.memo(({
   const [activeHunk, setActiveHunk] = useState(0);
   const [commentLine, setCommentLine] = useState<number | null>(null);
   const [commentDraft, setCommentDraft] = useState("");
+  const [isNarrow, setIsNarrow] = useState(false);
+  const rootRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const hunkRefs = useRef<Map<number, HTMLDivElement | null>>(new Map());
+
+  useEffect(() => {
+    const el = rootRef.current;
+    if (!el) return;
+    const ro = new ResizeObserver((entries) => {
+      const w = entries[0]?.contentRect.width ?? 600;
+      setIsNarrow(w < 520);
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  const effectiveMode: "unified" | "split" =
+    mode === "split" && isNarrow ? "unified" : mode;
 
   const lang = useMemo(() => (filePath ? langFromPath(filePath) : "text"), [filePath]);
 
@@ -247,8 +263,8 @@ export const DiffView: React.FC<Props> = React.memo(({
   const hunkCount = parsedFull.hunkPatches.size;
 
   const splitRows = useMemo(
-    () => (mode === "split" ? buildSplitRows(visibleLines) : []),
-    [mode, visibleLines]
+    () => (effectiveMode === "split" ? buildSplitRows(visibleLines) : []),
+    [effectiveMode, visibleLines]
   );
 
   // Pair adjacent single del+add lines for intra-line word diffs in unified mode
@@ -365,7 +381,7 @@ export const DiffView: React.FC<Props> = React.memo(({
   }
 
   return (
-    <div className="overflow-hidden rounded-lg border border-zinc-800/80 bg-zinc-950">
+    <div ref={rootRef} className="overflow-hidden rounded-lg border border-zinc-800/80 bg-zinc-950">
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-800/80 bg-zinc-900/60 px-2.5 py-1 text-[10px]">
         <div className="flex items-center gap-2 font-mono">
           <span className="font-semibold text-emerald-400">+{parsedFull.totalAdds}</span>
@@ -424,9 +440,15 @@ export const DiffView: React.FC<Props> = React.memo(({
                 key={m}
                 type="button"
                 aria-pressed={mode === m}
+                disabled={m === "split" && isNarrow}
+                title={
+                  m === "split" && isNarrow
+                    ? "Widen panel (>=520px) for Split diff"
+                    : undefined
+                }
                 onClick={() => setMode(m)}
-                className={`rounded px-1.5 py-0.5 font-medium capitalize transition ${
-                  mode === m ? "bg-zinc-800 text-zinc-100" : "text-zinc-500 hover:text-zinc-300"
+                className={`rounded px-1.5 py-0.5 font-medium capitalize transition disabled:opacity-35 ${
+                  effectiveMode === m ? "bg-zinc-800 text-zinc-100" : "text-zinc-500 hover:text-zinc-300"
                 }`}
               >
                 {m}
@@ -443,7 +465,7 @@ export const DiffView: React.FC<Props> = React.memo(({
       )}
 
       <div ref={scrollRef} className="max-h-[70vh] overflow-auto font-mono text-[10.5px] leading-[1.55]">
-        {mode === "unified" ? (
+        {effectiveMode === "unified" ? (
           visibleLines.map((l, i) => {
             if (l.kind === "hunk") {
               return (

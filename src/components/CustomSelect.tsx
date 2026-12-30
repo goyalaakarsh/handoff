@@ -1,5 +1,6 @@
-import React, { useEffect, useId, useRef, useState } from "react";
+import React, { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { Check, ChevronDown } from "lucide-react";
+import { getCurrentZoom } from "../zoom";
 
 export interface SelectOption {
   value: string;
@@ -45,6 +46,50 @@ export const CustomSelect: React.FC<Props> = ({
   const [activeIdx, setActiveIdx] = useState(0);
   const wrapRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const [menuStyle, setMenuStyle] = useState<React.CSSProperties>({});
+
+  useLayoutEffect(() => {
+    if (!open || !triggerRef.current) return;
+    const z = getCurrentZoom() || 1;
+    const vw = window.innerWidth / z;
+    const vh = window.innerHeight / z;
+    const r = triggerRef.current.getBoundingClientRect();
+    const top = r.top / z;
+    const bottom = r.bottom / z;
+    const left = r.left / z;
+    const right = r.right / z;
+    const margin = 8;
+    const spaceBelow = vh - bottom - margin;
+    const spaceAbove = top - margin;
+    const openUp =
+      placement === "up"
+        ? spaceAbove > 120 || spaceAbove >= spaceBelow
+        : spaceBelow < 180 && spaceAbove > spaceBelow;
+    const maxH = Math.max(120, Math.min(320, openUp ? spaceAbove - 6 : spaceBelow - 6));
+    const estW = Math.min(Math.max(200, right - left), vw - margin * 2);
+    const fixedLeft =
+      align === "right"
+        ? Math.min(Math.max(margin, right - estW), Math.max(margin, vw - estW - margin))
+        : Math.min(Math.max(margin, left), Math.max(margin, vw - estW - margin));
+    setMenuStyle(
+      openUp
+        ? {
+            position: "fixed",
+            left: fixedLeft,
+            bottom: vh - top + 6,
+            maxHeight: maxH,
+            maxWidth: Math.max(180, vw - margin * 2),
+          }
+        : {
+            position: "fixed",
+            left: fixedLeft,
+            top: bottom + 6,
+            maxHeight: maxH,
+            maxWidth: Math.max(180, vw - margin * 2),
+          }
+    );
+  }, [open, placement, align]);
   const listId = useId();
 
   const showSearch = options.length > 10;
@@ -156,12 +201,12 @@ export const CustomSelect: React.FC<Props> = ({
 
       {open && (
         <div
+          ref={menuRef}
           id={listId}
           role="listbox"
           aria-label={ariaLabel}
-          className={`absolute ${align === "right" ? "right-0" : "left-0"} z-[90] min-w-[200px] max-w-[300px] overflow-hidden rounded-xl border border-zinc-700 bg-zinc-900 p-1 shadow-2xl ${
-            placement === "up" ? "bottom-full mb-1.5" : "top-full mt-1.5"
-          } ${menuClassName}`}
+          style={menuStyle}
+          className={`z-[130] min-w-[200px] overflow-y-auto rounded-xl border border-zinc-700 bg-zinc-900 p-1 shadow-2xl ${menuClassName}`}
         >
           {showSearch && (
             <div className="border-b border-zinc-800 px-1.5 pb-1.5 pt-1">

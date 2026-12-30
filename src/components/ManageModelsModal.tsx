@@ -164,7 +164,7 @@ export const ManageModelsModal: React.FC<Props> = ({
         role="dialog"
         aria-modal="true"
         aria-label="Manage models"
-        className="flex max-h-[82vh] w-full max-w-[540px] flex-col overflow-hidden rounded-2xl border border-zinc-800 bg-zinc-950 shadow-2xl"
+        className="flex max-h-[calc(100%-24px)] w-full max-w-[min(540px,calc(100%-24px))] flex-col overflow-hidden rounded-2xl border border-zinc-800 bg-zinc-950 shadow-2xl"
       >
         {/* Header */}
         <div className="flex items-start justify-between gap-3 border-b border-zinc-800/80 px-5 py-4">

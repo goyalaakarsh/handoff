@@ -210,9 +210,36 @@ export const SettingsView: React.FC<Props> = ({
   }, [search]);
 
   return (
-    <div className="fixed inset-0 z-40 flex overflow-hidden bg-zinc-950 text-xs">
-      {/* Left Navigation Rail (OpenCode + Antigravity inspired) */}
-      <aside className="flex w-[236px] shrink-0 flex-col border-r border-zinc-800/80 bg-zinc-900/35 p-3">
+    <div className="@container fixed inset-0 z-40 flex flex-col overflow-hidden bg-zinc-950 text-xs @[720px]:flex-row">
+      {/* Compact Top Bar for narrow / high-zoom viewports */}
+      <div className="flex shrink-0 items-center gap-2 overflow-x-auto border-b border-zinc-800/80 bg-zinc-900/50 px-3 py-2 @[720px]:hidden">
+        <button
+          onClick={onClose}
+          className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-950 px-2 py-1 text-[11px] font-medium text-zinc-300 hover:bg-zinc-800"
+        >
+          <ArrowLeft size={12} /> Back
+        </button>
+        {filteredGroups.flatMap((g) => g.items).map((it) => {
+          const Icon = it.icon;
+          const active = tab === it.id;
+          return (
+            <button
+              key={it.id}
+              type="button"
+              onClick={() => setTab(it.id)}
+              className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-medium transition ${
+                active ? "bg-zinc-800 text-zinc-100" : "text-zinc-400 hover:bg-zinc-900 hover:text-zinc-200"
+              }`}
+            >
+              <Icon size={12} className="shrink-0" />
+              <span>{it.label}</span>
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Left Navigation Rail (full mode on wide viewports) */}
+      <aside className="hidden w-[224px] shrink-0 flex-col border-r border-zinc-800/80 bg-zinc-900/35 p-3 @[720px]:flex">
         <button
           onClick={onClose}
           className="mb-3 flex w-fit items-center gap-1.5 rounded-lg px-2 py-1.5 text-[11.5px] font-medium text-zinc-400 transition hover:bg-zinc-800/70 hover:text-zinc-100"

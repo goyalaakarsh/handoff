@@ -27,6 +27,7 @@ interface Props {
   diff?: string;
   isSubagent?: boolean;
   subagentRole?: string;
+  compact?: boolean;
   onRunInTerminal?: (command: string) => void;
 }
 
@@ -200,6 +201,7 @@ export const ToolCard: React.FC<Props> = React.memo(({
   diff,
   isSubagent,
   subagentRole,
+  compact,
   onRunInTerminal,
 }) => {
   const [open, setOpen] = useState(false);
@@ -243,6 +245,15 @@ export const ToolCard: React.FC<Props> = React.memo(({
     }
     if (trimmedSum && trimmedSum === trimmedName) {
       return { displayLabel: shell ? "Shell" : trimmedName, displaySummary: shell ? trimmedSum : "" };
+    }
+    // Avoid duplicating path when name already contains the relative suffix of summary (e.g. "File handoff/src/App.tsx" + "E:\Projects\handoff\src\App.tsx")
+    const normName = trimmedName.replace(/\\/g, "/").replace(/^file\s+/i, "").trim().toLowerCase();
+    const normSum = trimmedSum.replace(/\\/g, "/").trim().toLowerCase();
+    if (normName && normSum && (normSum === normName || normSum.endsWith(`/${normName}`) || normName.endsWith(`/${normSum}`))) {
+      return {
+        displayLabel: subagentRole ? `${trimmedName} · ${subagentRole}` : trimmedName,
+        displaySummary: "",
+      };
     }
     return {
       displayLabel: subagentRole ? `${trimmedName} · ${subagentRole}` : trimmedName,
@@ -403,14 +414,16 @@ export const ToolCard: React.FC<Props> = React.memo(({
 
   return (
     <div
-      className={`overflow-hidden rounded-lg border transition-colors ${
+      className={`overflow-hidden rounded-lg transition-colors ${
         dangerous || isErr
-          ? "border-rose-500/40 bg-rose-500/10"
+          ? "border border-rose-500/40 bg-rose-500/10"
           : status === "running"
-            ? "border-accent-500/35 bg-accent-500/5"
+            ? "border border-accent-500/35 bg-accent-500/5"
             : open
-              ? "border-zinc-800 bg-zinc-900/50"
-              : "border-zinc-800/40 bg-zinc-900/20 hover:border-zinc-800"
+              ? "border border-zinc-800 bg-zinc-900/50"
+              : compact
+                ? "border border-transparent hover:bg-zinc-900/45"
+                : "border border-zinc-800/40 bg-zinc-900/20 hover:border-zinc-800"
       }`}
     >
       <div className="flex w-full items-center gap-1 overflow-hidden pr-1.5">

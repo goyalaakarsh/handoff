@@ -61,6 +61,12 @@ function relativeTime(ts: number): string {
   return `${Math.floor(hr / 24)}d`;
 }
 
+import {
+  DEFAULT_SIDEBAR_W,
+  MAX_SIDEBAR_W,
+  MIN_SIDEBAR_W,
+} from "../hooks/useLayoutBudget";
+
 interface Props {
   agents: AgentStatus[];
   workspaces: string[];
@@ -74,6 +80,9 @@ interface Props {
   renameDraft: string;
   statusBuckets: { key: string; label: string; items: AgentSession[] }[];
   groupedSessions: [string, AgentSession[]][];
+  isOverlayDrawer?: boolean;
+  maxAllowedWidth?: number;
+  onWidthChange?: (w: number) => void;
   onQueryChange: (q: string) => void;
   onModeChange: (m: "status" | "project") => void;
   onNewSession: (provider: ProviderId, cwdOverride?: string) => void;
@@ -107,6 +116,9 @@ export const Sidebar: React.FC<Props> = React.memo(({
   renameDraft,
   statusBuckets,
   groupedSessions,
+  isOverlayDrawer = false,
+  maxAllowedWidth = MAX_SIDEBAR_W,
+  onWidthChange,
   onQueryChange,
   onModeChange,
   onNewSession,
@@ -376,20 +388,26 @@ export const Sidebar: React.FC<Props> = React.memo(({
 
   const [sidebarWidth, setSidebarWidth] = React.useState<number>(() => {
     try {
-      const n = parseInt(localStorage.getItem("ho_sidebar_w_v1") || "240", 10);
-      return Number.isFinite(n) ? Math.min(380, Math.max(200, n)) : 240;
+      const n = parseInt(localStorage.getItem("ho_sidebar_w_v1") || String(DEFAULT_SIDEBAR_W), 10);
+      return Number.isFinite(n)
+        ? Math.min(MAX_SIDEBAR_W, Math.max(MIN_SIDEBAR_W, n))
+        : DEFAULT_SIDEBAR_W;
     } catch {
-      return 240;
+      return DEFAULT_SIDEBAR_W;
     }
   });
+  const effectiveSidebarW = Math.min(maxAllowedWidth, Math.max(MIN_SIDEBAR_W, sidebarWidth));
   const startSidebarResize = (e: React.MouseEvent) => {
     e.preventDefault();
+    const z = getCurrentZoom() || 1;
     const startX = e.clientX;
-    const startW = sidebarWidth;
+    const startW = effectiveSidebarW;
     let latest = startW;
     const onMove = (ev: MouseEvent) => {
-      latest = Math.min(380, Math.max(200, startW + (ev.clientX - startX)));
+      const delta = (ev.clientX - startX) / z;
+      latest = Math.min(maxAllowedWidth, Math.max(MIN_SIDEBAR_W, Math.round(startW + delta)));
       setSidebarWidth(latest);
+      onWidthChange?.(latest);
     };
     const onUp = () => {
       try {
@@ -403,17 +421,33 @@ export const Sidebar: React.FC<Props> = React.memo(({
     window.addEventListener("mousemove", onMove);
     window.addEventListener("mouseup", onUp);
   };
+  const resetSidebarWidth = () => {
+    const next = Math.min(maxAllowedWidth, DEFAULT_SIDEBAR_W);
+    setSidebarWidth(next);
+    onWidthChange?.(next);
+    try {
+      localStorage.setItem("ho_sidebar_w_v1", String(next));
+    } catch {
+      /* ignore */
+    }
+  };
 
   return (
     <aside
-      style={{ width: sidebarWidth }}
-      className="relative flex h-full shrink-0 flex-col border-r border-zinc-800/70 bg-zinc-900/35 select-none"
+      style={{ width: effectiveSidebarW }}
+      className={`@container flex h-full shrink-0 flex-col border-r border-zinc-800/70 select-none ${
+        isOverlayDrawer
+          ? "fixed inset-y-0 left-0 z-[60] bg-zinc-950/98 shadow-2xl backdrop-blur-sm"
+          : "relative bg-zinc-900/35"
+      }`}
     >
       <div
         role="separator"
         aria-orientation="vertical"
-        aria-label="Resize sidebar"
+        aria-label="Resize sidebar (double-click to reset)"
+        title="Drag to resize · Double-click to reset"
         onMouseDown={startSidebarResize}
+        onDoubleClick={resetSidebarWidth}
         className="group/sbres absolute inset-y-0 -right-1 z-20 flex w-2 cursor-col-resize items-center justify-center"
       >
         <span className="h-full w-[1px] bg-transparent transition-colors group-hover/sbres:w-[2px] group-hover/sbres:bg-zinc-500/70" />
@@ -757,8 +791,17 @@ export const Sidebar: React.FC<Props> = React.memo(({
       {/* Rich Chat Thread Hover Preview Card */}
       {hoverPreview && !rowMenuState && !projMenuState && (
         <div
-          style={{ left: hoverPreview.x, top: hoverPreview.y }}
-          className="pointer-events-none fixed z-[115] w-[264px] rounded-xl border border-zinc-700/80 bg-zinc-900/95 p-3 shadow-2xl backdrop-blur-sm"
+          style={{
+            left: Math.min(
+              Math.max(8, hoverPreview.x),
+              Math.max(8, window.innerWidth / (getCurrentZoom() || 1) - 276)
+            ),
+            top: Math.min(
+              Math.max(8, hoverPreview.y),
+              Math.max(8, window.innerHeight / (getCurrentZoom() || 1) - 180)
+            ),
+          }}
+          className="pointer-events-none fixed z-[115] w-[264px] max-w-[calc(100%-16px)] rounded-xl border border-zinc-700/80 bg-zinc-900/95 p-3 shadow-2xl backdrop-blur-sm"
         >
           <div className="line-clamp-2 text-[12.5px] font-medium leading-snug text-zinc-100">
             {hoverPreview.session.title}

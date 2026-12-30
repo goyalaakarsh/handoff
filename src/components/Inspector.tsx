@@ -26,6 +26,12 @@ import {
 } from "lucide-react";
 import { copyText } from "../clipboard";
 import { estimateCostUsd, formatUsd } from "../cost";
+import { getCurrentZoom } from "../zoom";
+import {
+  DEFAULT_INSPECTOR_W,
+  MAX_INSPECTOR_W,
+  MIN_INSPECTOR_W,
+} from "../hooks/useLayoutBudget";
 import { DiffView } from "./DiffView";
 import { FilePreview } from "./FilePreview";
 import { MarkdownView } from "./MarkdownView";
@@ -63,6 +69,9 @@ interface Props {
   onOpenFile: (path: string) => void;
   onRefreshGit: () => void;
   onRunInTerminal?: (command: string) => void;
+  isOverlayDrawer?: boolean;
+  maxAllowedWidth?: number;
+  onWidthChange?: (w: number) => void;
   notify: (msg: string) => void;
 }
 
@@ -89,17 +98,23 @@ export const Inspector: React.FC<Props> = React.memo(({
   onIsolateWorktree,
   onRefreshGit,
   onRunInTerminal,
+  isOverlayDrawer = false,
+  maxAllowedWidth = MAX_INSPECTOR_W,
+  onWidthChange,
   notify,
 }) => {
   const [filesMode, setFilesMode] = useState<"changes" | "tree">("changes");
   const [panelWidth, setPanelWidth] = useState<number>(() => {
     try {
-      const n = parseInt(localStorage.getItem("ho_inspector_w_v1") || "380", 10);
-      return Number.isFinite(n) ? Math.min(680, Math.max(320, n)) : 380;
+      const n = parseInt(localStorage.getItem("ho_inspector_w_v1") || String(DEFAULT_INSPECTOR_W), 10);
+      return Number.isFinite(n)
+        ? Math.min(MAX_INSPECTOR_W, Math.max(MIN_INSPECTOR_W, n))
+        : DEFAULT_INSPECTOR_W;
     } catch {
-      return 380;
+      return DEFAULT_INSPECTOR_W;
     }
   });
+  const effectivePanelW = Math.min(maxAllowedWidth, Math.max(MIN_INSPECTOR_W, panelWidth));
   const [previewUrl, setPreviewUrl] = useState("http://localhost:5173");
   const [previewFrameKey, setPreviewFrameKey] = useState(0);
   const [selectedFile, setSelectedFile] = useState<string | null>(null);
@@ -275,12 +290,15 @@ export const Inspector: React.FC<Props> = React.memo(({
 
   const startResize = (e: React.MouseEvent) => {
     e.preventDefault();
+    const z = getCurrentZoom() || 1;
     const startX = e.clientX;
-    const startW = panelWidth;
+    const startW = effectivePanelW;
     let latest = startW;
     const onMove = (ev: MouseEvent) => {
-      latest = Math.min(680, Math.max(320, startW + (startX - ev.clientX)));
+      const delta = (startX - ev.clientX) / z;
+      latest = Math.min(maxAllowedWidth, Math.max(MIN_INSPECTOR_W, Math.round(startW + delta)));
       setPanelWidth(latest);
+      onWidthChange?.(latest);
     };
     const onUp = () => {
       try {
@@ -294,17 +312,33 @@ export const Inspector: React.FC<Props> = React.memo(({
     window.addEventListener("mousemove", onMove);
     window.addEventListener("mouseup", onUp);
   };
+  const resetPanelWidth = () => {
+    const next = Math.min(maxAllowedWidth, DEFAULT_INSPECTOR_W);
+    setPanelWidth(next);
+    onWidthChange?.(next);
+    try {
+      localStorage.setItem("ho_inspector_w_v1", String(next));
+    } catch {
+      /* ignore */
+    }
+  };
 
   return (
     <aside
-      style={{ width: panelWidth }}
-      className="relative flex shrink-0 flex-col border-l border-zinc-800/70 bg-zinc-900/35 text-xs"
+      style={{ width: effectivePanelW }}
+      className={`@container flex shrink-0 flex-col border-l border-zinc-800/70 text-xs ${
+        isOverlayDrawer
+          ? "fixed inset-y-0 right-0 z-[60] h-full bg-zinc-950/98 shadow-2xl backdrop-blur-sm"
+          : "relative bg-zinc-900/35"
+      }`}
     >
       <div
         role="separator"
         aria-orientation="vertical"
-        aria-label="Resize inspector panel"
+        aria-label="Resize inspector panel (double-click to reset)"
+        title="Drag to resize · Double-click to reset"
         onMouseDown={startResize}
+        onDoubleClick={resetPanelWidth}
         className="group/resizer absolute inset-y-0 -left-1 z-20 flex w-2 cursor-col-resize items-center justify-center"
       >
         <span className="h-full w-[1px] bg-transparent transition-colors group-hover/resizer:w-[2px] group-hover/resizer:bg-zinc-500/70" />
@@ -364,7 +398,7 @@ export const Inspector: React.FC<Props> = React.memo(({
       <div
         role="tablist"
         aria-label="Inspector tabs"
-        className="flex h-[34px] shrink-0 items-center gap-0.5 overflow-x-auto border-b border-zinc-800/80 bg-zinc-950/90 px-2 text-[11px]"
+        className="flex h-[34px] shrink-0 items-center justify-between gap-0.5 border-b border-zinc-800/80 bg-zinc-950/90 px-1.5 text-[11px]"
       >
         {(
           [
@@ -381,16 +415,18 @@ export const Inspector: React.FC<Props> = React.memo(({
             key={id}
             type="button"
             role="tab"
+            title={lbl}
+            aria-label={lbl}
             aria-selected={inspectorTab === id}
             onClick={() => onTabChange(id)}
-            className={`inline-flex h-[25px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-2 font-medium transition-colors ${
+            className={`inline-flex h-[25px] min-w-0 flex-1 items-center justify-center gap-1 whitespace-nowrap rounded-md px-1.5 font-medium transition-colors ${
               inspectorTab === id
                 ? "bg-zinc-800/90 text-zinc-100"
                 : "text-zinc-400 hover:bg-zinc-900 hover:text-zinc-200"
             }`}
           >
-            <Icon size={11} className="shrink-0" />
-            <span>{lbl}</span>
+            <Icon size={12} className="shrink-0" />
+            <span className="hidden truncate @[440px]:inline">{lbl}</span>
           </button>
         ))}
       </div>
@@ -491,10 +527,11 @@ export const Inspector: React.FC<Props> = React.memo(({
                         type="button"
                         onClick={a.run}
                         title={a.title}
-                        className="flex items-center justify-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-950/80 px-2 py-1.5 text-[11px] font-medium text-zinc-300 transition hover:border-zinc-700 hover:bg-zinc-900 hover:text-zinc-100"
+                        aria-label={a.label}
+                        className="flex min-w-0 items-center justify-center gap-1 rounded-lg border border-zinc-800 bg-zinc-950/80 px-2 py-1.5 text-[11px] font-medium text-zinc-300 transition hover:border-zinc-700 hover:bg-zinc-900 hover:text-zinc-100"
                       >
                         <Icon size={12} className="shrink-0 text-zinc-400" />
-                        <span className="truncate">{a.label}</span>
+                        <span className="hidden truncate @[320px]:inline">{a.label}</span>
                       </button>
                     );
                   })}

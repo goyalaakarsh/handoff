@@ -7,6 +7,12 @@ import { WebLinksAddon } from "@xterm/addon-web-links";
 import "@xterm/xterm/css/xterm.css";
 import { Eraser, Plus, Terminal as TerminalIcon, X } from "lucide-react";
 import { copyText } from "../clipboard";
+import { getCurrentZoom } from "../zoom";
+import {
+  DEFAULT_TERMINAL_H,
+  MAX_TERMINAL_H,
+  MIN_TERMINAL_H,
+} from "../hooks/useLayoutBudget";
 
 interface TabItem {
   id: string;
@@ -21,6 +27,7 @@ interface Props {
   pendingCommand?: { id: number; command: string } | null;
   onPendingConsumed?: () => void;
   onOpenFile?: (path: string) => void;
+  maxAllowedHeight?: number;
   onClose: () => void;
 }
 
@@ -68,18 +75,22 @@ export const TerminalPanel: React.FC<Props> = ({
   pendingCommand,
   onPendingConsumed,
   onOpenFile,
+  maxAllowedHeight = MAX_TERMINAL_H,
   onClose,
 }) => {
   const [tabs, setTabs] = useState<TabItem[]>([]);
   const [activeTabId, setActiveTabId] = useState<string | null>(null);
   const [panelHeight, setPanelHeight] = useState<number>(() => {
     try {
-      const n = parseInt(localStorage.getItem("ho_terminal_h_v1") || "240", 10);
-      return Number.isFinite(n) ? Math.min(520, Math.max(140, n)) : 240;
+      const n = parseInt(localStorage.getItem("ho_terminal_h_v1") || String(DEFAULT_TERMINAL_H), 10);
+      return Number.isFinite(n)
+        ? Math.min(MAX_TERMINAL_H, Math.max(MIN_TERMINAL_H, n))
+        : DEFAULT_TERMINAL_H;
     } catch {
-      return 240;
+      return DEFAULT_TERMINAL_H;
     }
   });
+  const effectiveHeight = Math.min(maxAllowedHeight, Math.max(MIN_TERMINAL_H, panelHeight));
   const hostRef = useRef<HTMLDivElement | null>(null);
   const termsRef = useRef<
     Map<string, { term: Terminal; fit: FitAddon; el: HTMLDivElement }>
@@ -259,11 +270,11 @@ export const TerminalPanel: React.FC<Props> = ({
     }
   }, [activeTabId]);
 
-  // Auto-resize on container resize
+  // Auto-resize on container resize AND zoom changes
   useEffect(() => {
     const host = hostRef.current;
     if (!host) return;
-    const ro = new ResizeObserver(() => {
+    const refit = () => {
       if (!activeTabId) return;
       const inst = termsRef.current.get(activeTabId);
       if (!inst) return;
@@ -277,9 +288,15 @@ export const TerminalPanel: React.FC<Props> = ({
       } catch {
         /* ignore */
       }
-    });
+    };
+    const ro = new ResizeObserver(refit);
     ro.observe(host);
-    return () => ro.disconnect();
+    const onZoom = () => window.requestAnimationFrame(refit);
+    window.addEventListener("handoff-zoom-change", onZoom);
+    return () => {
+      ro.disconnect();
+      window.removeEventListener("handoff-zoom-change", onZoom);
+    };
   }, [activeTabId]);
 
   // Sync live font family changes from Settings
@@ -340,11 +357,13 @@ export const TerminalPanel: React.FC<Props> = ({
 
   const startResize = (e: React.MouseEvent) => {
     e.preventDefault();
+    const z = getCurrentZoom() || 1;
     const startY = e.clientY;
-    const startH = panelHeight;
+    const startH = effectiveHeight;
     let latest = startH;
     const onMove = (ev: MouseEvent) => {
-      latest = Math.min(520, Math.max(140, startH + (startY - ev.clientY)));
+      const delta = (startY - ev.clientY) / z;
+      latest = Math.min(maxAllowedHeight, Math.max(MIN_TERMINAL_H, Math.round(startH + delta)));
       setPanelHeight(latest);
     };
     const onUp = () => {
@@ -359,17 +378,28 @@ export const TerminalPanel: React.FC<Props> = ({
     window.addEventListener("mousemove", onMove);
     window.addEventListener("mouseup", onUp);
   };
+  const resetHeight = () => {
+    const next = Math.min(maxAllowedHeight, DEFAULT_TERMINAL_H);
+    setPanelHeight(next);
+    try {
+      localStorage.setItem("ho_terminal_h_v1", String(next));
+    } catch {
+      /* ignore */
+    }
+  };
 
   return (
     <div
-      style={{ height: panelHeight }}
+      style={{ height: effectiveHeight }}
       className="relative flex shrink-0 flex-col border-t border-zinc-800 bg-zinc-950"
     >
       <div
         role="separator"
         aria-orientation="horizontal"
-        aria-label="Resize terminal"
+        aria-label="Resize terminal (double-click to reset)"
+        title="Drag to resize · Double-click to reset"
         onMouseDown={startResize}
+        onDoubleClick={resetHeight}
         className="group/tres absolute inset-x-0 -top-1 z-10 flex h-2 cursor-row-resize items-center justify-center"
       >
         <span className="h-[1px] w-full bg-transparent transition-colors group-hover/tres:h-[2px] group-hover/tres:bg-zinc-500/70" />

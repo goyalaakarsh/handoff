@@ -178,7 +178,7 @@ export const WorkspaceViewer: React.FC<Props> = ({
         role="dialog"
         aria-modal="true"
         aria-label="Workspace Viewer"
-        className="flex h-[88vh] w-full max-w-6xl flex-col overflow-hidden rounded-2xl border border-zinc-800 bg-zinc-950 shadow-2xl"
+        className="flex h-[88%] max-h-[calc(100%-24px)] w-full max-w-[min(1152px,calc(100%-24px))] flex-col overflow-hidden rounded-2xl border border-zinc-800 bg-zinc-950 shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Tab bar */}
