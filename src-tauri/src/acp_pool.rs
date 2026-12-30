@@ -5,13 +5,14 @@
 
 use crate::acp::{
     build_cancel_notification, build_initialize_request, build_permission_cancelled_response,
-    build_permission_response, build_prompt_request, build_question_response,
+    build_permission_response, build_prompt_request_with_blocks, build_question_response,
     build_session_load_request, build_session_new_request, build_set_mode_request,
     build_set_model_request, parse_acp_line, AcpPermissionOption, AcpUpdate,
 };
 use crate::agents::{
-    account_env_pairs, kill_process_tree, resolve_cmd_shim, silent_tokio_cmd, AgentStreamEvent,
-    HandoffConfig, PermissionPromptEvent, PromptRequest, QuestionItem, QuestionPromptEvent,
+    account_env_pairs, encode_base64, kill_process_tree, resolve_cmd_shim, silent_tokio_cmd,
+    AgentStreamEvent, HandoffConfig, PermissionPromptEvent, PromptRequest, QuestionItem,
+    QuestionPromptEvent,
 };
 use std::collections::{HashMap, HashSet};
 use std::process::Stdio;
@@ -950,8 +951,48 @@ impl AcpPool {
             cancelled: false,
         });
 
+        // Build ACP multimodal content blocks so images & files actually reach the model!
+        let mut prompt_text = req.prompt.clone();
+        let mut blocks: Vec<serde_json::Value> = Vec::new();
+        let mut file_notes: Vec<String> = Vec::new();
+        for a in &req.attachments {
+            let p = std::path::Path::new(a);
+            let ext = p
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("")
+                .to_lowercase();
+            let mime = match ext.as_str() {
+                "png" => Some("image/png"),
+                "jpg" | "jpeg" => Some("image/jpeg"),
+                "webp" => Some("image/webp"),
+                "gif" => Some("image/gif"),
+                _ => None,
+            };
+            if let Some(mime_type) = mime {
+                if let Ok(bytes) = std::fs::read(p) {
+                    if bytes.len() <= 15 * 1024 * 1024 {
+                        blocks.push(serde_json::json!({
+                            "type": "image",
+                            "mimeType": mime_type,
+                            "data": encode_base64(&bytes),
+                        }));
+                    }
+                }
+                file_notes.push(format!("- {a}"));
+            } else {
+                file_notes.push(format!("- @{a}"));
+            }
+        }
+        if !file_notes.is_empty() {
+            prompt_text.push_str("\n\nAttached files:\n");
+            prompt_text.push_str(&file_notes.join("\n"));
+            prompt_text.push('\n');
+        }
+        blocks.insert(0, serde_json::json!({ "type": "text", "text": prompt_text }));
+
         if let Err(e) = worker
-            .write_line(&build_prompt_request(pid, &acp_sid, &req.prompt))
+            .write_line(&build_prompt_request_with_blocks(pid, &acp_sid, blocks))
             .await
         {
             worker.kill_tree();

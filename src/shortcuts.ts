@@ -9,6 +9,7 @@ export function getShortcuts(sendKey: "enter" | "ctrl+enter" = "enter"): Shortcu
     { label: "Quick files / Explorer", keys: "Ctrl + P" },
     { label: "Find in conversation", keys: "Ctrl + F" },
     { label: "Rename active chat", keys: "F2" },
+    { label: "Previous / next prompt in composer", keys: "↑ / ↓" },
     { label: "Jump prev / next prompt", keys: "Alt + ↑ / ↓" },
     { label: "Settings", keys: "Ctrl + ," },
     { label: "Keyboard shortcuts", keys: "Ctrl + /" },

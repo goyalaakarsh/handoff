@@ -352,6 +352,7 @@ export const Inspector: React.FC<Props> = React.memo(({
           <div className="min-h-0 flex-1 overflow-hidden">
             <FilePreview
               filePath={previewPath}
+              cwd={session.cwd}
               onSaved={() => onRefreshGit()}
               onDirtyChange={setPreviewDirty}
             />
@@ -607,7 +608,7 @@ export const Inspector: React.FC<Props> = React.memo(({
                               <Plus size={10} />
                             </button>
                           )}
-                          {!isUntracked && (
+                          {!isUntracked ? (
                             <ConfirmButton
                               confirmLabel="Discard"
                               onConfirm={() => {
@@ -627,6 +628,27 @@ export const Inspector: React.FC<Props> = React.memo(({
                               ariaLabel={`Discard changes to ${rel}`}
                             >
                               <RotateCcw size={10} />
+                            </ConfirmButton>
+                          ) : (
+                            <ConfirmButton
+                              confirmLabel="Trash"
+                              onConfirm={() => {
+                                invoke("git_discard_file", { cwd: session.cwd, filePath: rel })
+                                  .then(() => {
+                                    onRefreshGit();
+                                    if (selectedFile === rel) {
+                                      setSelectedFile(null);
+                                      setFileDiff("");
+                                    }
+                                    notify(`Moved ${rel} to Recycle Bin`);
+                                  })
+                                  .catch((e) => notify(String(e)));
+                              }}
+                              className="hidden shrink-0 rounded p-1 text-zinc-500 hover:bg-zinc-800 hover:text-rose-400 group-hover:inline-flex group-focus-within:inline-flex"
+                              title="Move untracked file to Recycle Bin"
+                              ariaLabel={`Move ${rel} to Recycle Bin`}
+                            >
+                              <Trash2 size={10} />
                             </ConfirmButton>
                           )}
                           <button
@@ -687,7 +709,17 @@ export const Inspector: React.FC<Props> = React.memo(({
                     <div className="truncate font-mono text-[10px] text-zinc-500">
                       {selectedFile ?? "Full unstaged diff"}
                     </div>
-                    <DiffView diff={fileDiff} wrap={wrapDiffs} />
+                    <DiffView
+                      diff={fileDiff}
+                      filePath={selectedFile ?? undefined}
+                      cwd={session.cwd}
+                      wrap={wrapDiffs}
+                      onHunkChanged={() => {
+                        onRefreshGit();
+                        loadDiff(selectedFile);
+                      }}
+                      notify={notify}
+                    />
                   </div>
                 ) : diffStat ? (
                   <pre className="mt-2 whitespace-pre-wrap rounded-lg bg-zinc-950 p-2 font-mono text-[10px] text-zinc-400">

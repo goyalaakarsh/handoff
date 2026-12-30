@@ -1182,6 +1182,13 @@ pub fn open_target(target: &str, kind: &str) -> Result<(), String> {
                 .map_err(|e| e.to_string())?;
             Ok(())
         }
+        "reveal" => {
+            silent_cmd("explorer")
+                .arg(format!("/select,{target}"))
+                .spawn()
+                .map_err(|e| e.to_string())?;
+            Ok(())
+        }
         "terminal" => {
             silent_cmd("powershell")
                 .args([

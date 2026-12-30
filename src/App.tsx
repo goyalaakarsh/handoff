@@ -6,11 +6,14 @@ import {
   ArrowUp,
   Blocks,
   Check,
+  CheckCircle2,
   ChevronRight,
+  Circle,
   Copy,
   Download,
   FolderSearch,
   GitBranch,
+  ListChecks,
   Loader2,
   LogIn,
   Moon,
@@ -30,12 +33,14 @@ import {
   Terminal,
   Trash2,
   X,
+  XCircle,
 } from "lucide-react";
 import { AppMenu } from "./components/AppMenu";
 import { AskQuestionCard, type AskQuestionPayload } from "./components/AskQuestionCard";
 import { AttachmentChip } from "./components/AttachmentChip";
 import { copyText } from "./clipboard";
 import { CustomSelect } from "./components/CustomSelect";
+import { GlobalContextMenu } from "./components/GlobalContextMenu";
 import { PromptDotsNav } from "./components/PromptDotsNav";
 import logoUrl from "./assets/logo.png";
 import { estimateCostUsd, formatUsd } from "./cost";
@@ -55,6 +60,10 @@ const CommandPalette = lazy(() =>
 const FileEditorModal = lazy(() =>
   import("./components/FileEditorModal").then((m) => ({ default: m.FileEditorModal }))
 );
+const WorkspaceViewer = lazy(() =>
+  import("./components/WorkspaceViewer").then((m) => ({ default: m.WorkspaceViewer }))
+);
+import type { WorkspaceTab } from "./components/WorkspaceViewer";
 const SettingsView = lazy(() =>
   import("./components/SettingsView").then((m) => ({ default: m.SettingsView }))
 );
@@ -212,6 +221,69 @@ function smartTitle(existing: string, nextPrompt: string): string {
     .trim();
   if (!cleaned) return existing;
   return cleaned.length > 48 ? `${cleaned.slice(0, 48).trim()}…` : cleaned;
+}
+
+interface ComposerHistoryEntry {
+  text: string;
+  attachments: string[];
+}
+
+interface ComposerHistoryState {
+  index: number;
+  draftText: string;
+  draftAttachments: string[];
+  loadedText: string;
+  loadedAttachments: string[];
+}
+
+function sameAttachmentList(a: string[], b: string[]): boolean {
+  return a.length === b.length && a.every((x, i) => x === b[i]);
+}
+
+function collectPromptHistory(
+  messages: { role: string; text: string; attachments?: string[] }[],
+  out: ComposerHistoryEntry[]
+) {
+  for (const m of messages) {
+    if (m.role !== "user") continue;
+    const attachments = Array.isArray(m.attachments) ? m.attachments : [];
+    if (!m.text.trim() && attachments.length === 0) continue;
+    const prev = out[out.length - 1];
+    if (
+      prev &&
+      prev.text === m.text &&
+      sameAttachmentList(prev.attachments, attachments)
+    ) {
+      continue;
+    }
+    out.push({ text: m.text, attachments: [...attachments] });
+  }
+}
+
+function buildComposerHistory(
+  active: AgentSession | null,
+  allSessions: AgentSession[]
+): ComposerHistoryEntry[] {
+  if (!active) return [];
+  const activeHistory: ComposerHistoryEntry[] = [];
+  collectPromptHistory(active.messages, activeHistory);
+  if (activeHistory.length > 0) return activeHistory;
+
+  const cwdKey = active.cwd.replace(/[\\/]+$/, "").toLowerCase();
+  if (!cwdKey) return [];
+  const siblingSessions = allSessions
+    .filter(
+      (s) =>
+        s.id !== active.id &&
+        s.cwd.replace(/[\\/]+$/, "").toLowerCase() === cwdKey
+    )
+    .sort((a, b) => (a.updatedAt ?? a.createdAt) - (b.updatedAt ?? b.createdAt));
+
+  const fallback: ComposerHistoryEntry[] = [];
+  for (const s of siblingSessions) {
+    collectPromptHistory(s.messages, fallback);
+  }
+  return fallback.length > 50 ? fallback.slice(-50) : fallback;
 }
 
 function buildContextCarryover(
@@ -394,9 +466,13 @@ export default function App() {
   }, []);
   const [changedFiles, setChangedFiles] = useState<string[]>([]);
   const [fileNumStats, setFileNumStats] = useState<
-    { path: string; added: number; deleted: number; status: string }[]
+    { path: string; added: number; deleted: number; status: string; staged?: boolean; is_binary?: boolean }[]
   >([]);
-  const [externalDiffFile, setExternalDiffFile] = useState<{ id: number; path: string } | null>(null);
+  const [workspaceTabs, setWorkspaceTabs] = useState<WorkspaceTab[]>([]);
+  const [activeWorkspaceTabId, setActiveWorkspaceTabId] = useState<string>("");
+  const [confirmDiscardAll, setConfirmDiscardAll] = useState(false);
+  const [discardFileTarget, setDiscardFileTarget] = useState<string | null>(null);
+  const [externalDiffFile] = useState<{ id: number; path: string } | null>(null);
   const [quotaPopoverOpen, setQuotaPopoverOpen] = useState(false);
   const quotaPopoverRef = useRef<HTMLDivElement | null>(null);
   const [diffStat, setDiffStat] = useState("");
@@ -444,6 +520,8 @@ export default function App() {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [changesExpanded, setChangesExpanded] = useState(false);
   const [dismissedChangesKey, setDismissedChangesKey] = useState("");
+  const [stepsExpanded, setStepsExpanded] = useState(false);
+  const [dismissedStepsKey, setDismissedStepsKey] = useState("");
   const [byokProviders, setByokProviders] = useState<
     { id: string; label: string; default_model: string }[]
   >([]);
@@ -493,6 +571,7 @@ export default function App() {
   const menuRef = useRef<HTMLDivElement | null>(null);
   const extMenuRef = useRef<HTMLDivElement | null>(null);
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
+  const composerHistoryRef = useRef<Map<string, ComposerHistoryState>>(new Map());
   const scrollEndRef = useRef<HTMLDivElement | null>(null);
   const chatScrollRef = useRef<HTMLDivElement | null>(null);
   const closedStackRef = useRef<AgentSession[]>([]);
@@ -506,6 +585,7 @@ export default function App() {
   const [findQuery, setFindQuery] = useState("");
   const sessionsRef = useRef<AgentSession[]>([]);
   sessionsRef.current = sessions;
+  const promptClipBundleRef = useRef<{ text: string; attachments: string[] } | null>(null);
   const lastSavedSessionsRef = useRef<Map<string, AgentSession>>(new Map());
   const pendingStreamEventsRef = useRef<AgentStreamEvent[]>([]);
   const streamRafRef = useRef<number | null>(null);
@@ -801,6 +881,12 @@ export default function App() {
 
   const handleComposerPaste = useCallback(
     async (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+      // Restore full prompt bundle (text + attachments) copied from inside Handoff!
+      const pastedText = e.clipboardData?.getData("text/plain") ?? "";
+      const bundle = promptClipBundleRef.current;
+      if (bundle && bundle.attachments.length > 0 && pastedText === bundle.text) {
+        setAttachments((prev) => Array.from(new Set([...prev, ...bundle.attachments])));
+      }
       const items = Array.from(e.clipboardData?.items ?? []);
       const files: File[] = [];
       for (const it of items) {
@@ -875,9 +961,42 @@ export default function App() {
     [notify]
   );
 
+  const openWorkspaceFile = useCallback(
+    (rawPath: string, line?: number) => {
+      const cwd = activeSession?.cwd || "";
+      const isAbs = /^[A-Za-z]:[\\/]/.test(rawPath) || rawPath.startsWith("/");
+      const sep = cwd.includes("\\") ? "\\" : "/";
+      const full = isAbs
+        ? rawPath
+        : `${cwd.replace(/[\\/]+$/, "")}${sep}${rawPath.replace(/[\\/]+/g, sep)}`;
+      const title = full.split(/[\\/]/).pop() || full;
+      const id = `file:${full.toLowerCase()}`;
+      setWorkspaceTabs((prev) => {
+        const existing = prev.find((t) => t.id === id);
+        if (existing) {
+          return prev.map((t) => (t.id === id ? { ...t, line } : t));
+        }
+        return [...prev, { id, kind: "file", title, filePath: full, line }];
+      });
+      setActiveWorkspaceTabId(id);
+    },
+    [activeSession?.cwd]
+  );
+
+  const openWorkspaceDiff = useCallback((relPath: string) => {
+    const clean = relPath.replace(/\\/g, "/");
+    const title = clean.split("/").pop() || clean;
+    const id = `diff:${clean.toLowerCase()}`;
+    setWorkspaceTabs((prev) => {
+      if (prev.some((t) => t.id === id)) return prev;
+      return [...prev, { id, kind: "diff", title, filePath: clean }];
+    });
+    setActiveWorkspaceTabId(id);
+  }, []);
+
   const refreshGitInfo = useCallback((cwd: string, includeDiffStat = false) => {
     // Consolidated: derive changedFiles & numStat from the single cached git_file_numstat call
-    invoke<{ path: string; added: number; deleted: number; status: string }[]>("git_file_numstat", { cwd })
+    invoke<{ path: string; added: number; deleted: number; status: string; staged?: boolean; is_binary?: boolean }[]>("git_file_numstat", { cwd })
       .then((list) => {
         const items = Array.isArray(list) ? list : [];
         setFileNumStats(items);
@@ -1870,6 +1989,7 @@ export default function App() {
     const text = draft.trim();
     if (!text || !activeSession) return;
     const attach = [...attachments];
+    composerHistoryRef.current.delete(activeSession.id);
     setDraft("");
     setAttachments([]);
     isNearBottomRef.current = true;
@@ -1892,6 +2012,108 @@ export default function App() {
     } else {
       dispatchPrompt(activeSession.id, text, attach);
     }
+  };
+
+  const handleComposerHistoryKey = (
+    e: React.KeyboardEvent<HTMLTextAreaElement>
+  ): boolean => {
+    if (
+      (e.key !== "ArrowUp" && e.key !== "ArrowDown") ||
+      e.shiftKey ||
+      e.ctrlKey ||
+      e.metaKey ||
+      e.altKey ||
+      e.nativeEvent.isComposing ||
+      !activeSession
+    ) {
+      return false;
+    }
+
+    const el = e.currentTarget;
+    const sid = activeSession.id;
+    const state = composerHistoryRef.current.get(sid);
+    const inHistory = Boolean(
+      state &&
+        draft === state.loadedText &&
+        sameAttachmentList(attachments, state.loadedAttachments)
+    );
+    if (state && !inHistory) {
+      composerHistoryRef.current.delete(sid);
+    }
+
+    const moveCaretToEnd = (len: number) => {
+      window.requestAnimationFrame(() => {
+        const node = composerRef.current;
+        if (node && document.activeElement === node) {
+          node.setSelectionRange(len, len);
+        }
+      });
+    };
+
+    if (e.key === "ArrowUp") {
+      const history = buildComposerHistory(activeSession, sessionsRef.current);
+      if (history.length === 0) return false;
+
+      let targetIdx: number;
+      let draftText: string;
+      let draftAttachments: string[];
+
+      if (!inHistory || !state) {
+        const collapsed = el.selectionStart === el.selectionEnd;
+        const onFirstLine = !el.value.slice(0, el.selectionStart).includes("\n");
+        if (!collapsed || !onFirstLine) return false;
+        draftText = draft;
+        draftAttachments = [...attachments];
+        targetIdx = history.length - 1;
+      } else {
+        draftText = state.draftText;
+        draftAttachments = state.draftAttachments;
+        targetIdx = Math.min(history.length - 1, Math.max(0, state.index - 1));
+        if (targetIdx === state.index) {
+          e.preventDefault();
+          return true;
+        }
+      }
+
+      const entry = history[targetIdx];
+      e.preventDefault();
+      composerHistoryRef.current.set(sid, {
+        index: targetIdx,
+        draftText,
+        draftAttachments,
+        loadedText: entry.text,
+        loadedAttachments: [...entry.attachments],
+      });
+      setDraft(entry.text);
+      setAttachments([...entry.attachments]);
+      moveCaretToEnd(entry.text.length);
+      return true;
+    }
+
+    // ArrowDown
+    if (!inHistory || !state) return false;
+    const history = buildComposerHistory(activeSession, sessionsRef.current);
+    e.preventDefault();
+    if (state.index < history.length - 1) {
+      const targetIdx = state.index + 1;
+      const entry = history[targetIdx];
+      composerHistoryRef.current.set(sid, {
+        index: targetIdx,
+        draftText: state.draftText,
+        draftAttachments: state.draftAttachments,
+        loadedText: entry.text,
+        loadedAttachments: [...entry.attachments],
+      });
+      setDraft(entry.text);
+      setAttachments([...entry.attachments]);
+      moveCaretToEnd(entry.text.length);
+    } else {
+      composerHistoryRef.current.delete(sid);
+      setDraft(state.draftText);
+      setAttachments([...state.draftAttachments]);
+      moveCaretToEnd(state.draftText.length);
+    }
+    return true;
   };
 
   const updateActiveSession = (patch: Partial<AgentSession>) => {
@@ -2897,6 +3119,14 @@ export default function App() {
                           type="button"
                           onClick={() => {
                             copyText(m.text);
+                            if (m.attachments && m.attachments.length > 0) {
+                              promptClipBundleRef.current = {
+                                text: m.text,
+                                attachments: [...m.attachments],
+                              };
+                            } else {
+                              promptClipBundleRef.current = null;
+                            }
                             setCopiedUserMsgId(m.id);
                             window.setTimeout(
                               () => setCopiedUserMsgId((cur) => (cur === m.id ? null : cur)),
@@ -2908,7 +3138,11 @@ export default function App() {
                           {copiedUserMsgId === m.id ? (
                             <>
                               <Check size={10} className="text-emerald-400" />
-                              <span className="text-emerald-400">Copied</span>
+                              <span className="text-emerald-400">
+                                {m.attachments && m.attachments.length > 0
+                                  ? "Copied + files"
+                                  : "Copied"}
+                              </span>
                             </>
                           ) : (
                             "Copy"
@@ -2976,7 +3210,7 @@ export default function App() {
                                 />
                               ) : null
                             ) : !m.authError && !m.quotaError && !m.error && !m.cancelled ? (
-                              <MarkdownView key={`tx-${bi}`} text={b.text} />
+                              <MarkdownView key={`tx-${bi}`} text={b.text} onOpenFile={openWorkspaceFile} />
                             ) : null
                           )}
                         </div>
@@ -3119,7 +3353,7 @@ export default function App() {
                         </div>
                       ) : m.cancelled ? (
                         <div className="space-y-1.5">
-                          {m.text ? <MarkdownView text={m.text} /> : null}
+                          {m.text ? <MarkdownView text={m.text} onOpenFile={openWorkspaceFile} /> : null}
                           <div className="inline-flex items-center gap-1.5 rounded-md bg-zinc-900 px-2.5 py-1 text-[11px] text-zinc-400 ring-1 ring-zinc-800">
                             Stopped by user
                           </div>
@@ -3129,7 +3363,7 @@ export default function App() {
                           {m.text}
                         </div>
                       ) : m.text ? (
-                        m.blocks && m.blocks.length > 0 ? null : <MarkdownView text={m.text} />
+                        m.blocks && m.blocks.length > 0 ? null : <MarkdownView text={m.text} onOpenFile={openWorkspaceFile} />
                       ) : activeSession.status === "running" ? (
                         <div className="inline-flex items-center gap-2 text-xs text-zinc-500">
                           <Loader2 size={12} className="animate-spin text-accent-400" />
@@ -3359,69 +3593,284 @@ export default function App() {
                 />
 
                 {(() => {
+                  let latestSteps: { title: string; status: string }[] | null = null;
+                  let latestStepsKey = "";
+                  for (let mi = activeSession.messages.length - 1; mi >= 0; mi--) {
+                    const tools = activeSession.messages[mi].tools ?? [];
+                    for (let ti = tools.length - 1; ti >= 0; ti--) {
+                      const t = tools[ti];
+                      if (!t.name.toLowerCase().includes("update_steps")) continue;
+                      try {
+                        const obj = JSON.parse(t.input);
+                        const arr = Array.isArray(obj?.steps) ? obj.steps : null;
+                        if (arr && arr.length > 0) {
+                          const steps = arr
+                            .filter((s: unknown) => typeof s === "object" && s !== null)
+                            .map((s: Record<string, unknown>) => ({
+                              title: String(s.title ?? s.content ?? "Step"),
+                              status: String(s.status ?? "pending"),
+                            }));
+                          latestSteps = steps;
+                          latestStepsKey = `${activeSession.id}::${mi}::${ti}::${steps.length}::${steps.filter((x: { status: string }) => x.status === "done").length}`;
+                          break;
+                        }
+                      } catch {
+                        /* ignore */
+                      }
+                    }
+                    if (latestSteps) break;
+                  }
+                  if (!latestSteps || latestSteps.length === 0 || dismissedStepsKey === latestStepsKey) {
+                    return null;
+                  }
+                  const doneCount = latestSteps.filter((s) => s.status === "done").length;
+                  const pct = Math.round((doneCount / latestSteps.length) * 100);
+                  const activeStep = latestSteps.find((s) => s.status === "in_progress");
+                  return (
+                    <div className="mb-2 overflow-hidden rounded-xl border border-zinc-800/90 bg-zinc-900/90 text-[11.5px] shadow-lg">
+                      {stepsExpanded && (
+                        <div className="max-h-52 space-y-1.5 overflow-y-auto border-b border-zinc-800/80 px-3 py-2.5 text-[11px]">
+                          {latestSteps.map((st, idx) => (
+                            <div key={idx} className="flex items-center gap-2">
+                              {st.status === "done" ? (
+                                <CheckCircle2 size={12} className="shrink-0 text-emerald-400" />
+                              ) : st.status === "in_progress" ? (
+                                <Loader2 size={12} className="shrink-0 animate-spin text-accent-400" />
+                              ) : st.status === "failed" ? (
+                                <XCircle size={12} className="shrink-0 text-rose-400" />
+                              ) : (
+                                <Circle size={12} className="shrink-0 text-zinc-600" />
+                              )}
+                              <span
+                                className={`min-w-0 flex-1 truncate ${
+                                  st.status === "done"
+                                    ? "text-zinc-500 line-through"
+                                    : st.status === "in_progress"
+                                      ? "font-medium text-zinc-100"
+                                      : "text-zinc-400"
+                                }`}
+                              >
+                                {st.title}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                      <div className="relative flex items-center justify-between gap-2 px-3 py-1.5">
+                        <div
+                          className="pointer-events-none absolute inset-x-0 bottom-0 h-[1.5px] bg-zinc-800/80"
+                        >
+                          <div
+                            className="h-full bg-emerald-500/80 transition-all"
+                            style={{ width: `${pct}%` }}
+                          />
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setStepsExpanded((v) => !v)}
+                          className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                        >
+                          <ListChecks size={12} className="shrink-0 text-zinc-400" />
+                          <span className="shrink-0 font-medium text-zinc-200">Steps</span>
+                          <span className="shrink-0 rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-[9.5px] text-zinc-300">
+                            {doneCount}/{latestSteps.length}
+                          </span>
+                          {activeStep && (
+                            <span className="min-w-0 truncate text-[11px] text-zinc-400">
+                              · {activeStep.title}
+                            </span>
+                          )}
+                          <ChevronRight
+                            size={12}
+                            className={`shrink-0 text-zinc-500 transition-transform ${
+                              stepsExpanded ? "-rotate-90" : "rotate-90"
+                            }`}
+                          />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setDismissedStepsKey(latestStepsKey);
+                            setStepsExpanded(false);
+                          }}
+                          className="shrink-0 rounded p-0.5 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200"
+                          aria-label="Dismiss steps"
+                        >
+                          <X size={11} />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })()}
+
+                {(() => {
                   if (!appPrefs.showChangedFilesBar) return null;
                   const toolEdited = extractEditedFiles(
                     activeSession.messages.flatMap((m) => m.tools ?? [])
                   );
+                  const normCwd = activeSession.cwd.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+                  const toRel = (fp: string) => {
+                    const n = fp.replace(/\\/g, "/");
+                    return n.toLowerCase().startsWith(normCwd + "/") ? n.slice(normCwd.length + 1) : n;
+                  };
                   const statMap = new Map(
                     fileNumStats.map((st) => [st.path.replace(/\\/g, "/").toLowerCase(), st])
                   );
-                  const gitPaths = fileNumStats.length > 0
-                    ? fileNumStats.map((s) => s.path)
-                    : changedFiles.map((l) => l.slice(3).trim()).filter(Boolean);
+                  const toolSet = new Set(toolEdited.map((t) => toRel(t).toLowerCase()));
+                  const gitPaths =
+                    fileNumStats.length > 0
+                      ? fileNumStats.map((s) => s.path)
+                      : changedFiles.map((l) => l.slice(3).trim()).filter(Boolean);
                   const merged = Array.from(
-                    new Set([...gitPaths, ...toolEdited.map((t) => t.replace(/\\/g, "/"))])
-                  );
+                    new Set([...gitPaths.map(toRel), ...toolEdited.map(toRel)])
+                  ).filter(Boolean);
                   const key = `${activeSession.id}::${merged.join("|")}`;
                   if (merged.length === 0 || dismissedChangesKey === key) return null;
+
+                  let conflictCount = 0;
+                  let stagedCount = 0;
+                  for (const rel of merged) {
+                    const st = statMap.get(rel.toLowerCase());
+                    if (st?.status === "U") conflictCount++;
+                    if (st?.staged) stagedCount++;
+                  }
+
                   return (
                     <div className="mb-2 overflow-hidden rounded-xl border border-zinc-800/90 bg-zinc-900/90 text-[11.5px] shadow-lg">
                       {changesExpanded && (
-                        <div className="max-h-52 divide-y divide-zinc-800/50 overflow-y-auto border-b border-zinc-800/80">
-                          {merged.map((fp) => {
-                            const norm = fp.replace(/\\/g, "/");
-                            const st =
-                              statMap.get(norm.toLowerCase()) ??
-                              statMap.get(
-                                norm
-                                  .toLowerCase()
-                                  .replace(`${activeSession.cwd.replace(/\\/g, "/").toLowerCase()}/`, "")
-                              );
-                            const base = norm.split("/").pop() || norm;
-                            const relPath =
-                              st?.path ??
-                              norm.replace(
-                                new RegExp(
-                                  `^${activeSession.cwd.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\\\\/g, "[\\\\/]")}[\\\\/]?`,
-                                  "i"
-                                ),
-                                ""
-                              );
+                        <div className="max-h-56 divide-y divide-zinc-800/50 overflow-y-auto border-b border-zinc-800/80">
+                          {merged.map((relPath) => {
+                            const st = statMap.get(relPath.toLowerCase());
+                            const base = relPath.split("/").pop() || relPath;
+                            const status = st?.is_binary ? "BIN" : st?.status || (toolSet.has(relPath.toLowerCase()) ? "E" : "M");
+                            const statusCls =
+                              status === "U"
+                                ? "border-rose-500/60 text-rose-300 bg-rose-500/15"
+                                : status === "A" || status === "E"
+                                  ? "border-emerald-500/50 text-emerald-300 bg-emerald-500/10"
+                                  : status === "D"
+                                    ? "border-rose-500/50 text-rose-300 bg-rose-500/10"
+                                    : status === "BIN"
+                                      ? "border-zinc-600 text-zinc-300 bg-zinc-800"
+                                      : "border-amber-500/50 text-amber-300 bg-amber-500/10";
+                            const isConfirming = discardFileTarget === relPath;
+                            const fromTurn = toolSet.has(relPath.toLowerCase());
                             return (
-                              <button
-                                key={fp}
-                                type="button"
-                                onClick={() => {
-                                  setInspectorTab("files");
-                                  setInspectorOpen(true);
-                                  setExternalDiffFile({ id: Date.now(), path: relPath });
-                                }}
-                                className="flex w-full items-center gap-2.5 px-3 py-1.5 text-left transition hover:bg-zinc-800/60"
+                              <div
+                                key={relPath}
+                                className="group flex w-full items-center gap-2 px-3 py-1.5 transition hover:bg-zinc-800/50"
                               >
-                                <span className="flex h-4 w-4 shrink-0 items-center justify-center rounded border border-amber-500/50 text-[8px] text-amber-400">
-                                  •
+                                <span
+                                  className={`flex h-4 min-w-[20px] shrink-0 items-center justify-center rounded border px-1 font-mono text-[9px] font-semibold ${statusCls}`}
+                                >
+                                  {status}
                                 </span>
-                                <span className="flex w-[74px] shrink-0 items-center gap-1.5 font-mono text-[10.5px] tabular-nums">
+                                <span className="flex w-[72px] shrink-0 items-center gap-1.5 font-mono text-[10.5px] tabular-nums">
                                   <span className="text-emerald-400">+{st?.added ?? 0}</span>
                                   <span className="text-rose-400">-{st?.deleted ?? 0}</span>
                                 </span>
-                                <span className="shrink-0 text-[11.5px] font-medium text-zinc-100">
-                                  {base}
-                                </span>
-                                <span className="min-w-0 truncate font-mono text-[10.5px] text-zinc-500">
-                                  {relPath}
-                                </span>
-                              </button>
+                                <button
+                                  type="button"
+                                  onClick={() => openWorkspaceDiff(relPath)}
+                                  className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+                                  title={`Review diff for ${relPath}`}
+                                >
+                                  <span className="shrink-0 font-medium text-zinc-100 hover:underline">
+                                    {base}
+                                  </span>
+                                  <span className="min-w-0 truncate font-mono text-[10.5px] text-zinc-500">
+                                    {relPath}
+                                  </span>
+                                  {fromTurn && (
+                                    <span className="shrink-0 rounded bg-accent-500/15 px-1 py-0.5 text-[9px] font-medium text-accent-300">
+                                      agent
+                                    </span>
+                                  )}
+                                  {st?.staged && (
+                                    <span className="shrink-0 rounded bg-sky-500/15 px-1 py-0.5 text-[9px] font-medium text-sky-300">
+                                      staged
+                                    </span>
+                                  )}
+                                </button>
+                                <div className="flex shrink-0 items-center gap-1">
+                                  {isConfirming ? (
+                                    <>
+                                      <button
+                                        type="button"
+                                        onClick={() => setDiscardFileTarget(null)}
+                                        className="rounded px-1.5 py-0.5 text-[10px] text-zinc-400 hover:bg-zinc-800"
+                                      >
+                                        Cancel
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setDiscardFileTarget(null);
+                                          invoke("git_discard_file", { cwd: activeSession.cwd, filePath: relPath })
+                                            .then(() => {
+                                              refreshGitInfo(activeSession.cwd, inspectorOpen);
+                                              notify(
+                                                st?.status === "A"
+                                                  ? `Moved ${base} to Recycle Bin`
+                                                  : `Discarded ${base}`
+                                              );
+                                            })
+                                            .catch((e) => notify(String(e)));
+                                        }}
+                                        className="rounded bg-rose-600 px-1.5 py-0.5 text-[10px] font-medium text-white hover:bg-rose-500"
+                                      >
+                                        Confirm
+                                      </button>
+                                    </>
+                                  ) : (
+                                    <>
+                                      <button
+                                        type="button"
+                                        onClick={() => openWorkspaceFile(relPath)}
+                                        className="rounded px-1.5 py-0.5 text-[10px] text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
+                                        title="Open file in editor"
+                                      >
+                                        Open
+                                      </button>
+                                      {st?.staged ? (
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            invoke("git_unstage_file", { cwd: activeSession.cwd, filePath: relPath })
+                                              .then(() => refreshGitInfo(activeSession.cwd, inspectorOpen))
+                                              .catch((e) => notify(String(e)))
+                                          }
+                                          className="rounded px-1.5 py-0.5 text-[10px] text-amber-300 hover:bg-zinc-800"
+                                          title="Unstage file"
+                                        >
+                                          Unstage
+                                        </button>
+                                      ) : (
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            invoke("git_stage_file", { cwd: activeSession.cwd, filePath: relPath })
+                                              .then(() => refreshGitInfo(activeSession.cwd, inspectorOpen))
+                                              .catch((e) => notify(String(e)))
+                                          }
+                                          className="rounded px-1.5 py-0.5 text-[10px] text-emerald-300 hover:bg-zinc-800"
+                                          title="Stage / accept file"
+                                        >
+                                          Stage
+                                        </button>
+                                      )}
+                                      <button
+                                        type="button"
+                                        onClick={() => setDiscardFileTarget(relPath)}
+                                        className="rounded px-1.5 py-0.5 text-[10px] text-zinc-400 hover:bg-zinc-800 hover:text-rose-300"
+                                        title="Discard changes (Recycle Bin for untracked)"
+                                      >
+                                        Discard
+                                      </button>
+                                    </>
+                                  )}
+                                </div>
+                              </div>
                             );
                           })}
                         </div>
@@ -3433,42 +3882,86 @@ export default function App() {
                           className="flex min-w-0 items-center gap-1.5 whitespace-nowrap font-medium text-zinc-200 hover:text-white"
                         >
                           <span className="truncate">
-                            {merged.length} File{merged.length === 1 ? "" : "s"} With Changes
+                            {merged.length} File{merged.length === 1 ? "" : "s"} Changed
                           </span>
                           <ChevronRight
                             size={12}
                             className={`shrink-0 text-zinc-400 transition-transform ${changesExpanded ? "-rotate-90" : "rotate-90"}`}
                           />
                           {(numStat.added > 0 || numStat.deleted > 0) && (
-                            <span className="ml-1 shrink-0 font-mono text-[10.5px]">
+                            <span className="ml-1 shrink-0 font-mono text-[10.5px] tabular-nums">
                               <span className="text-emerald-400">+{numStat.added}</span>{" "}
                               <span className="text-rose-400">-{numStat.deleted}</span>
                             </span>
                           )}
+                          {stagedCount > 0 && (
+                            <span className="rounded bg-sky-500/15 px-1.5 py-0.5 text-[9.5px] font-medium text-sky-300">
+                              {stagedCount} staged
+                            </span>
+                          )}
+                          {conflictCount > 0 && (
+                            <span className="rounded bg-rose-500/20 px-1.5 py-0.5 text-[9.5px] font-semibold text-rose-300">
+                              {conflictCount} conflict{conflictCount === 1 ? "" : "s"}
+                            </span>
+                          )}
                         </button>
-                        <div className="flex shrink-0 items-center gap-2">
+                        <div className="flex shrink-0 items-center gap-1.5">
                           <button
                             type="button"
                             onClick={() => {
-                              setInspectorTab("files");
-                              setInspectorOpen(true);
-                              if (merged[0]) {
-                                setExternalDiffFile({ id: Date.now(), path: merged[0] });
-                              }
+                              if (merged[0]) openWorkspaceDiff(merged[0]);
                             }}
-                            className="whitespace-nowrap rounded-md px-2 py-0.5 text-[11px] font-medium text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
+                            className="whitespace-nowrap rounded-md px-2 py-0.5 text-[11px] font-medium text-zinc-200 hover:bg-zinc-800"
                           >
                             Review
                           </button>
+                          {confirmDiscardAll ? (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDiscardAll(false)}
+                                className="whitespace-nowrap rounded-md px-2 py-0.5 text-[11px] text-zinc-400 hover:bg-zinc-800"
+                              >
+                                Cancel
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setConfirmDiscardAll(false);
+                                  invoke("git_discard_all", { cwd: activeSession.cwd })
+                                    .then(() => {
+                                      refreshGitInfo(activeSession.cwd, inspectorOpen);
+                                      notify("Discarded all changes (untracked moved to Recycle Bin)");
+                                    })
+                                    .catch((e) => notify(String(e)));
+                                }}
+                                className="whitespace-nowrap rounded-md bg-rose-600 px-2 py-0.5 text-[11px] font-semibold text-white hover:bg-rose-500"
+                              >
+                                Confirm Discard All
+                              </button>
+                            </>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDiscardAll(true)}
+                              className="whitespace-nowrap rounded-md px-2 py-0.5 text-[11px] font-medium text-zinc-400 hover:bg-zinc-800 hover:text-rose-300"
+                            >
+                              Discard All
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => {
-                              setDismissedChangesKey(key);
-                              setChangesExpanded(false);
+                              invoke("git_stage_all", { cwd: activeSession.cwd })
+                                .then(() => {
+                                  refreshGitInfo(activeSession.cwd, inspectorOpen);
+                                  notify("Staged all changes");
+                                })
+                                .catch((e) => notify(String(e)));
                             }}
-                            className="whitespace-nowrap rounded-md px-2 py-0.5 text-[11px] font-medium text-zinc-400 hover:bg-zinc-800 hover:text-rose-300"
+                            className="whitespace-nowrap rounded-md bg-zinc-100 px-2.5 py-0.5 text-[11px] font-semibold text-zinc-950 hover:opacity-90"
                           >
-                            Dismiss
+                            Stage All
                           </button>
                           <button
                             type="button"
@@ -3476,9 +3969,10 @@ export default function App() {
                               setDismissedChangesKey(key);
                               setChangesExpanded(false);
                             }}
-                            className="whitespace-nowrap rounded-md bg-zinc-100 px-2.5 py-0.5 text-[11px] font-semibold text-zinc-950 hover:opacity-90"
+                            title="Hide this bar (does not discard or stage files)"
+                            className="whitespace-nowrap rounded-md px-1.5 py-0.5 text-[11px] text-zinc-500 hover:bg-zinc-800 hover:text-zinc-300"
                           >
-                            Accept all
+                            Hide
                           </button>
                         </div>
                       </div>
@@ -3631,6 +4125,7 @@ export default function App() {
                     onChange={(e) => setDraft(e.target.value)}
                     onPaste={handleComposerPaste}
                     onKeyDown={(e) => {
+                      if (handleComposerHistoryKey(e)) return;
                       const submit =
                         sendKey === "ctrl+enter"
                           ? e.key === "Enter" && (e.ctrlKey || e.metaKey)
@@ -3973,24 +4468,29 @@ export default function App() {
                       })()}
                       {activeSession.status === "running" && (
                         <button
+                          type="button"
                           onClick={() => {
                             invoke("stop_session", { sessionId: activeSession.id }).catch(() => {});
-                            notify("Stopping…");
                           }}
                           className="flex h-7 w-7 items-center justify-center rounded-full bg-rose-500/20 text-rose-300 transition hover:bg-rose-500/35"
                           title="Stop turn"
+                          aria-label="Stop turn"
                         >
                           <Square size={10} fill="currentColor" />
                         </button>
                       )}
-                      <button
-                        disabled={!draft.trim()}
-                        onClick={handleSendOrQueue}
-                        className="flex h-7 w-7 items-center justify-center rounded-full bg-zinc-100 text-zinc-950 transition hover:opacity-90 disabled:bg-zinc-800 disabled:text-zinc-500"
-                        title={activeSession.status === "running" ? "Queue prompt" : "Send"}
-                      >
-                        <ArrowUp size={14} strokeWidth={2.5} />
-                      </button>
+                      {(activeSession.status !== "running" || draft.trim().length > 0) && (
+                        <button
+                          type="button"
+                          disabled={!draft.trim()}
+                          onClick={handleSendOrQueue}
+                          className="flex h-7 w-7 items-center justify-center rounded-full bg-zinc-100 text-zinc-950 transition hover:opacity-90 disabled:bg-zinc-800 disabled:text-zinc-500"
+                          title={activeSession.status === "running" ? "Queue prompt" : "Send"}
+                          aria-label={activeSession.status === "running" ? "Queue prompt" : "Send"}
+                        >
+                          <ArrowUp size={14} strokeWidth={2.5} />
+                        </button>
+                      )}
                     </div>
                   </div>
                 </div>
@@ -4241,6 +4741,37 @@ export default function App() {
         </Suspense>
       )}
 
+      {workspaceTabs.length > 0 && activeSession && (
+        <Suspense fallback={null}>
+          <WorkspaceViewer
+            tabs={workspaceTabs}
+            activeTabId={activeWorkspaceTabId}
+            cwd={activeSession.cwd}
+            wrapDiffs={appPrefs.wrapDiffs}
+            onSelectTab={setActiveWorkspaceTabId}
+            onCloseTab={(id) => {
+              setWorkspaceTabs((prev) => {
+                const next = prev.filter((t) => t.id !== id);
+                if (activeWorkspaceTabId === id) {
+                  setActiveWorkspaceTabId(next[next.length - 1]?.id ?? "");
+                }
+                return next;
+              });
+            }}
+            onCloseAll={() => {
+              setWorkspaceTabs([]);
+              setActiveWorkspaceTabId("");
+            }}
+            onOpenFile={openWorkspaceFile}
+            onRefreshGit={() => refreshGitInfo(activeSession.cwd, inspectorOpen)}
+            onSendComments={(formatted) => {
+              setDraft((prev) => (prev.trim() ? `${prev.trim()}\n\n${formatted}` : formatted));
+            }}
+            notify={notify}
+          />
+        </Suspense>
+      )}
+
       {tabCtxMenu && (() => {
         const target = sessions.find((s) => s.id === tabCtxMenu.tid);
         if (!target) return null;
@@ -4338,6 +4869,15 @@ export default function App() {
           </div>
         );
       })()}
+
+      <GlobalContextMenu
+        onNewSession={() => spawnSession(activeSession?.provider ?? "agy")}
+        onOpenPalette={() => setPaletteOpen(true)}
+        onOpenSettings={() => {
+          setSettingsInitialTab("general");
+          setOverlay("settings");
+        }}
+      />
 
       <TooltipHost />
       </div>

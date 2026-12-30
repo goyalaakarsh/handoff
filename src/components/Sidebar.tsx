@@ -139,8 +139,34 @@ export const Sidebar: React.FC<Props> = React.memo(({
   const [dragOverWs, setDragOverWs] = React.useState<string | null>(null);
   const [rowMenuState, setRowMenuState] = React.useState<{ id: string; x: number; y: number } | null>(null);
   const [projMenuState, setProjMenuState] = React.useState<{ cwd: string; x: number; y: number } | null>(null);
+  const [hoverPreview, setHoverPreview] = React.useState<{ session: AgentSession; x: number; y: number } | null>(null);
+  const hoverTimerRef = React.useRef<number | null>(null);
   const rowMenuRef = React.useRef<HTMLDivElement>(null);
   const projMenuRef = React.useRef<HTMLDivElement>(null);
+
+  const clearHoverPreview = () => {
+    if (hoverTimerRef.current !== null) {
+      window.clearTimeout(hoverTimerRef.current);
+      hoverTimerRef.current = null;
+    }
+    setHoverPreview(null);
+  };
+
+  const scheduleHoverPreview = (session: AgentSession, el: HTMLElement) => {
+    clearHoverPreview();
+    if (rowMenuState || projMenuState || renamingId) return;
+    hoverTimerRef.current = window.setTimeout(() => {
+      const z = getCurrentZoom() || 1;
+      const r = el.getBoundingClientRect();
+      const vw = window.innerWidth / z;
+      const vh = window.innerHeight / z;
+      const cardW = 264;
+      const cardH = 128;
+      const x = Math.min(Math.max(8, r.right / z + 12), vw - cardW - 8);
+      const y = Math.min(Math.max(8, r.top / z - 8), vh - cardH - 12);
+      setHoverPreview({ session, x, y });
+    }, 380);
+  };
   const [filterMenuOpen, setFilterMenuOpen] = React.useState(false);
   const filterMenuRef = React.useRef<HTMLDivElement>(null);
 
@@ -228,8 +254,11 @@ export const Sidebar: React.FC<Props> = React.memo(({
         tabIndex={isRenaming ? -1 : 0}
         aria-current={isActive ? "true" : undefined}
         onClick={() => {
+          clearHoverPreview();
           onSelectSession(s.id);
         }}
+        onMouseEnter={(e) => scheduleHoverPreview(s, e.currentTarget)}
+        onMouseLeave={clearHoverPreview}
         onKeyDown={(e) => {
           if (isRenaming) return;
           if (e.key === "Enter" || e.key === " ") {
@@ -408,9 +437,14 @@ export const Sidebar: React.FC<Props> = React.memo(({
       <div className="space-y-2 p-2.5">
         <button
           onClick={() => onNewSession(activeSession?.provider ?? "claude")}
-          className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-zinc-100 px-3 py-1.5 text-[11.5px] font-semibold text-zinc-950 transition hover:opacity-90"
+          className="group/new flex w-full items-center justify-between gap-1.5 rounded-lg bg-zinc-100 px-3 py-1.5 text-[11.5px] font-semibold text-zinc-950 transition hover:opacity-90"
         >
-          <Plus size={13} strokeWidth={2.5} /> New session
+          <span className="flex items-center gap-1.5">
+            <Plus size={13} strokeWidth={2.5} /> New session
+          </span>
+          <span className="font-mono text-[9.5px] font-medium text-zinc-600 opacity-0 transition-opacity group-hover/new:opacity-100">
+            Ctrl+Shift+N
+          </span>
         </button>
 
         {/* Search + group toggle */}
@@ -719,6 +753,51 @@ export const Sidebar: React.FC<Props> = React.memo(({
           </div>
         )}
       </div>
+
+      {/* Rich Chat Thread Hover Preview Card */}
+      {hoverPreview && !rowMenuState && !projMenuState && (
+        <div
+          style={{ left: hoverPreview.x, top: hoverPreview.y }}
+          className="pointer-events-none fixed z-[115] w-[264px] rounded-xl border border-zinc-700/80 bg-zinc-900/95 p-3 shadow-2xl backdrop-blur-sm"
+        >
+          <div className="line-clamp-2 text-[12.5px] font-medium leading-snug text-zinc-100">
+            {hoverPreview.session.title}
+          </div>
+          <div className="mt-2 space-y-1 text-[11px] text-zinc-400">
+            <div className="flex items-center gap-2">
+              <Folder size={11} className="shrink-0 text-zinc-500" />
+              <span className="truncate">{folderLabel(hoverPreview.session.cwd)}</span>
+            </div>
+            <div className="flex items-center gap-2">
+              <Clock size={11} className="shrink-0 text-zinc-500" />
+              <span>
+                Updated{" "}
+                {new Date(
+                  hoverPreview.session.updatedAt ?? hoverPreview.session.createdAt
+                ).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}
+              </span>
+            </div>
+            <div className="flex items-center gap-2">
+              <span
+                className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                  hoverPreview.session.status === "running"
+                    ? "animate-pulse bg-accent-400"
+                    : hoverPreview.session.status === "error"
+                      ? "bg-rose-400"
+                      : getProviderMeta(hoverPreview.session.provider).dot
+                }`}
+              />
+              <span className="truncate">
+                {hoverPreview.session.status === "running"
+                  ? "Running…"
+                  : hoverPreview.session.status === "error"
+                    ? "Needs attention"
+                    : `${getProviderMeta(hoverPreview.session.provider).label} · ${hoverPreview.session.messages.length} msg${hoverPreview.session.messages.length === 1 ? "" : "s"}`}
+              </span>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Fixed-position Session Context Menu (never clips/scrolls sidebar) */}
       {rowMenuState && (() => {

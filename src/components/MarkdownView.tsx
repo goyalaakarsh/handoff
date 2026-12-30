@@ -1,12 +1,31 @@
 import React, { useMemo, useState } from "react";
 import { Check, Copy } from "lucide-react";
 import { copyText } from "../clipboard";
+import { highlightCodeMultilineTokens } from "./viewers/syntax";
 
 interface Props {
   text: string;
+  onOpenFile?: (path: string, line?: number) => void;
 }
 
-function renderInline(line: string, keyPrefix: string): React.ReactNode[] {
+const FILE_REF_RE =
+  /^(?:[A-Za-z]:[\\/])?(?:[\w.-]+[\\/])*[\w.-]+\.(?:ts|tsx|js|jsx|mjs|cjs|rs|py|go|java|kt|c|h|cpp|hpp|cs|json|toml|yaml|yml|xml|html|css|scss|sql|md|mdx|sh|ps1|bat|env|txt|pdf|png|jpg|jpeg|webp|svg|ttf|otf|woff2?|docx|pptx|xlsx|csv)(?::(\d+))?$/i;
+
+function parseFileRef(raw: string): { path: string; line?: number } | null {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 260 || /\s/.test(trimmed)) return null;
+  const m = trimmed.match(FILE_REF_RE);
+  if (!m) return null;
+  const line = m[1] ? parseInt(m[1], 10) : undefined;
+  const path = line !== undefined ? trimmed.slice(0, -(m[1].length + 1)) : trimmed;
+  return { path, line };
+}
+
+function renderInline(
+  line: string,
+  keyPrefix: string,
+  onOpenFile?: (path: string, line?: number) => void
+): React.ReactNode[] {
   const nodes: React.ReactNode[] = [];
   // Matches `code`, ***bold italic***, **bold**, *italic*, ~~strike~~, [label](url)
   const re = /(`[^`]+`|\*\*\*[^*]+\*\*\*|\*\*[^*]+\*\*|\*[^*]+\*|~~[^~]+~~|\[[^\]]+\]\([^)]+\))/g;
@@ -20,40 +39,56 @@ function renderInline(line: string, keyPrefix: string): React.ReactNode[] {
     }
     const tok = match[0];
     if (tok.startsWith("`") && tok.endsWith("`")) {
-      nodes.push(
-        <code
-          key={`${keyPrefix}-c-${idx++}`}
-          className="rounded bg-zinc-900 px-1 py-0.5 font-mono text-[0.9em] text-accent-300 ring-1 ring-zinc-800/70"
-        >
-          {tok.slice(1, -1)}
-        </code>
-      );
+      const inner = tok.slice(1, -1);
+      const ref = onOpenFile ? parseFileRef(inner) : null;
+      if (ref && onOpenFile) {
+        nodes.push(
+          <button
+            key={`${keyPrefix}-c-${idx++}`}
+            type="button"
+            onClick={() => onOpenFile(ref.path, ref.line)}
+            title={`Open ${ref.path}${ref.line ? ` at line ${ref.line}` : ""}`}
+            className="rounded bg-zinc-900 px-1 py-0.5 font-mono text-[0.9em] text-accent-300 underline decoration-accent-500/40 underline-offset-2 ring-1 ring-zinc-800/70 transition hover:bg-zinc-800 hover:decoration-accent-400"
+          >
+            {inner}
+          </button>
+        );
+      } else {
+        nodes.push(
+          <code
+            key={`${keyPrefix}-c-${idx++}`}
+            className="rounded bg-zinc-900 px-1 py-0.5 font-mono text-[0.9em] text-accent-300 ring-1 ring-zinc-800/70"
+          >
+            {inner}
+          </code>
+        );
+      }
     } else if (tok.startsWith("***") && tok.endsWith("***")) {
       const inner = tok.slice(3, -3);
       nodes.push(
         <strong key={`${keyPrefix}-bi-${idx++}`} className="font-semibold italic text-zinc-100">
-          {renderInline(inner, `${keyPrefix}-bi-${idx}`)}
+          {renderInline(inner, `${keyPrefix}-bi-${idx}`, onOpenFile)}
         </strong>
       );
     } else if (tok.startsWith("**") && tok.endsWith("**")) {
       const inner = tok.slice(2, -2);
       nodes.push(
         <strong key={`${keyPrefix}-b-${idx++}`} className="font-semibold text-zinc-100">
-          {renderInline(inner, `${keyPrefix}-b-${idx}`)}
+          {renderInline(inner, `${keyPrefix}-b-${idx}`, onOpenFile)}
         </strong>
       );
     } else if (tok.startsWith("*") && tok.endsWith("*")) {
       const inner = tok.slice(1, -1);
       nodes.push(
         <em key={`${keyPrefix}-i-${idx++}`} className="italic text-zinc-200">
-          {renderInline(inner, `${keyPrefix}-i-${idx}`)}
+          {renderInline(inner, `${keyPrefix}-i-${idx}`, onOpenFile)}
         </em>
       );
     } else if (tok.startsWith("~~") && tok.endsWith("~~")) {
       const inner = tok.slice(2, -2);
       nodes.push(
         <del key={`${keyPrefix}-s-${idx++}`} className="text-zinc-500 line-through">
-          {renderInline(inner, `${keyPrefix}-s-${idx}`)}
+          {renderInline(inner, `${keyPrefix}-s-${idx}`, onOpenFile)}
         </del>
       );
     } else if (tok.startsWith("[")) {
@@ -88,55 +123,6 @@ function renderInline(line: string, keyPrefix: string): React.ReactNode[] {
   return nodes;
 }
 
-const KEYWORDS =
-  /\b(const|let|var|function|return|if|else|for|while|match|switch|case|break|continue|async|await|try|catch|finally|throw|new|class|interface|type|enum|struct|impl|fn|pub|mod|use|from|import|export|default|true|false|null|undefined|None|Some|Ok|Err|def|elif|pass|with|as|in|of|self|this)\b/;
-
-function langUsesHashComment(lang: string): boolean {
-  const l = lang.toLowerCase();
-  return ["py", "python", "sh", "bash", "zsh", "ps1", "powershell", "yaml", "yml", "toml", "rb", "ruby", "r", "makefile", "dockerfile", "ini", "conf"].includes(l);
-}
-
-function highlightLine(line: string, lineIdx: number, lang: string): React.ReactNode[] {
-  const re = langUsesHashComment(lang)
-    ? /(\/\/.*$|#.*$|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|\b\d+(?:\.\d+)?\b|\b(?:const|let|var|function|return|if|else|for|while|match|switch|case|break|continue|async|await|try|catch|finally|throw|new|class|interface|type|enum|struct|impl|fn|pub|mod|use|from|import|export|default|true|false|null|undefined|None|Some|Ok|Err|def|elif|pass|with|as|in|of|self|this)\b)/g
-    : /(\/\/.*$|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|\b\d+(?:\.\d+)?\b|\b(?:const|let|var|function|return|if|else|for|while|match|switch|case|break|continue|async|await|try|catch|finally|throw|new|class|interface|type|enum|struct|impl|fn|pub|mod|use|from|import|export|default|true|false|null|undefined|None|Some|Ok|Err|def|elif|pass|with|as|in|of|self|this)\b)/g;
-  const nodes: React.ReactNode[] = [];
-  let last = 0;
-  let m: RegExpExecArray | null;
-  let idx = 0;
-
-  while ((m = re.exec(line)) !== null) {
-    if (m.index > last) {
-      nodes.push(line.slice(last, m.index));
-    }
-    const tok = m[0];
-    let cls = "";
-    if (tok.startsWith("//") || tok.startsWith("#")) {
-      cls = "text-zinc-500 italic";
-    } else if (tok.startsWith('"') || tok.startsWith("'") || tok.startsWith("`")) {
-      cls = "text-emerald-300";
-    } else if (/^\d/.test(tok)) {
-      cls = "text-amber-300";
-    } else if (KEYWORDS.test(tok)) {
-      cls = "text-sky-300 font-medium";
-    }
-    nodes.push(
-      cls ? (
-        <span key={`${lineIdx}-${idx++}`} className={cls}>
-          {tok}
-        </span>
-      ) : (
-        tok
-      )
-    );
-    last = re.lastIndex;
-  }
-  if (last < line.length) {
-    nodes.push(line.slice(last));
-  }
-  return nodes;
-}
-
 const CodeBlock: React.FC<{ lang: string; code: string }> = ({ lang, code }) => {
   const [copied, setCopied] = useState(false);
   const handleCopy = () => {
@@ -144,7 +130,7 @@ const CodeBlock: React.FC<{ lang: string; code: string }> = ({ lang, code }) => 
     setCopied(true);
     window.setTimeout(() => setCopied(false), 1400);
   };
-  const lines = code.split("\n");
+  const tokenizedLines = useMemo(() => highlightCodeMultilineTokens(code, lang), [code, lang]);
 
   return (
     <div className="my-2.5 overflow-hidden rounded-xl border border-zinc-800/90 bg-zinc-900/70">
@@ -171,10 +157,26 @@ const CodeBlock: React.FC<{ lang: string; code: string }> = ({ lang, code }) => 
       </div>
       <pre className="overflow-x-auto p-3 font-mono text-[11.5px] leading-[1.6] text-zinc-200">
         <code>
-          {lines.map((ln, idx) => (
+          {tokenizedLines.map((spans, idx) => (
             <div key={idx}>
-              {highlightLine(ln, idx, lang)}
-              {ln === "" ? "\n" : ""}
+              {spans.length === 0
+                ? "\n"
+                : spans.map((sp, si) =>
+                    sp.color || sp.italic || sp.bold ? (
+                      <span
+                        key={si}
+                        style={{
+                          color: sp.color,
+                          fontStyle: sp.italic ? "italic" : undefined,
+                          fontWeight: sp.bold ? 500 : undefined,
+                        }}
+                      >
+                        {sp.text}
+                      </span>
+                    ) : (
+                      sp.text
+                    )
+                  )}
             </div>
           ))}
         </code>
@@ -210,7 +212,7 @@ function isListItem(line: string): boolean {
   return /^\s*(?:[-*]|\d+\.)\s+/.test(line);
 }
 
-export const MarkdownView: React.FC<Props> = React.memo(({ text }) => {
+export const MarkdownView: React.FC<Props> = React.memo(({ text, onOpenFile }) => {
   const blocks = useMemo(() => {
     const out: React.ReactNode[] = [];
     const lines = text.replace(/\r\n/g, "\n").split("\n");
@@ -266,7 +268,7 @@ export const MarkdownView: React.FC<Props> = React.memo(({ text }) => {
                       style={{ textAlign: aligns[ci] ?? "left" }}
                       className="border-b border-zinc-800 px-3 py-2 font-semibold"
                     >
-                      {renderInline(h, `th-${tk}-${ci}`)}
+                      {renderInline(h, `th-${tk}-${ci}`, onOpenFile)}
                     </th>
                   ))}
                 </tr>
@@ -283,7 +285,7 @@ export const MarkdownView: React.FC<Props> = React.memo(({ text }) => {
                         style={{ textAlign: aligns[ci] ?? "left" }}
                         className="px-3 py-1.5 text-zinc-300"
                       >
-                        {renderInline(row[ci] ?? "", `td-${tk}-${ri}-${ci}`)}
+                        {renderInline(row[ci] ?? "", `td-${tk}-${ri}-${ci}`, onOpenFile)}
                       </td>
                     ))}
                   </tr>
@@ -299,7 +301,7 @@ export const MarkdownView: React.FC<Props> = React.memo(({ text }) => {
       const hMatch = line.match(/^(#{1,4})\s+(.*)$/);
       if (hMatch) {
         const level = hMatch[1].length;
-        const content = renderInline(hMatch[2], `h-${bKey}`);
+        const content = renderInline(hMatch[2], `h-${bKey}`, onOpenFile);
         const cls =
           level === 1
             ? "mt-5 mb-2.5 text-[18px] font-semibold tracking-tight text-zinc-100"
@@ -330,7 +332,7 @@ export const MarkdownView: React.FC<Props> = React.memo(({ text }) => {
             className="my-2 border-l-2 border-accent-500/50 pl-3 text-[12.5px] leading-6 text-zinc-400"
           >
             {qLines.map((ql, idx) => (
-              <div key={idx}>{renderInline(ql, `ql-${qk}-${idx}`)}</div>
+              <div key={idx}>{renderInline(ql, `ql-${qk}-${idx}`, onOpenFile)}</div>
             ))}
           </blockquote>
         );
@@ -408,7 +410,7 @@ export const MarkdownView: React.FC<Props> = React.memo(({ text }) => {
                   <span className="mt-[10px] h-1 w-1 shrink-0 rounded-full bg-zinc-500" />
                 )}
                 <div className={it.checked ? "min-w-0 flex-1 text-zinc-400 line-through" : "min-w-0 flex-1"}>
-                  {renderInline(it.body, `li-${lk}-${idx}`)}
+                  {renderInline(it.body, `li-${lk}-${idx}`, onOpenFile)}
                 </div>
               </li>
             ))}
@@ -445,7 +447,7 @@ export const MarkdownView: React.FC<Props> = React.memo(({ text }) => {
           {pLines.map((pl, idx) => (
             <React.Fragment key={idx}>
               {idx > 0 && <br />}
-              {renderInline(pl, `p-${pk}-${idx}`)}
+              {renderInline(pl, `p-${pk}-${idx}`, onOpenFile)}
             </React.Fragment>
           ))}
         </p>
@@ -453,7 +455,7 @@ export const MarkdownView: React.FC<Props> = React.memo(({ text }) => {
     }
 
     return out;
-  }, [text]);
+  }, [text, onOpenFile]);
 
   return <div className="space-y-0.5 break-words">{blocks}</div>;
 });

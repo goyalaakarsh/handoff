@@ -539,6 +539,79 @@ async fn export_db_backup() -> Result<String, String> {
 }
 
 #[tauri::command]
+async fn git_diff_file_info(
+    cwd: String,
+    file_path: String,
+    mode: Option<String>,
+) -> agents::FileDiffInfo {
+    tauri::async_runtime::spawn_blocking(move || {
+        agents::git_diff_file_info(&cwd, &file_path, mode.as_deref())
+    })
+    .await
+    .unwrap_or_else(|_| agents::FileDiffInfo {
+        diff: String::new(),
+        is_untracked: false,
+        is_binary: false,
+        total_lines: 0,
+        truncated: false,
+        status: "M".into(),
+    })
+}
+
+#[tauri::command]
+async fn git_file_head_content(cwd: String, file_path: String) -> Option<String> {
+    tauri::async_runtime::spawn_blocking(move || agents::git_file_head_content(&cwd, &file_path))
+        .await
+        .ok()
+        .flatten()
+}
+
+#[tauri::command]
+async fn git_image_diff_data_urls(
+    cwd: String,
+    file_path: String,
+) -> Result<agents::ImageDiffResult, String> {
+    tauri::async_runtime::spawn_blocking(move || agents::git_image_diff_data_urls(&cwd, &file_path))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn git_stage_hunk(cwd: String, patch: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || agents::git_stage_hunk(&cwd, &patch))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn git_unstage_hunk(cwd: String, patch: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || agents::git_unstage_hunk(&cwd, &patch))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn git_discard_hunk(cwd: String, patch: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || agents::git_discard_hunk(&cwd, &patch))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn git_stage_all(cwd: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || agents::git_stage_all(&cwd))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn git_discard_all(cwd: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || agents::git_discard_all(&cwd))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 async fn git_full_diff(cwd: String) -> String {
     tauri::async_runtime::spawn_blocking(move || agents::git_full_diff(&cwd))
         .await
@@ -630,17 +703,76 @@ async fn save_pasted_file(name: String, bytes: Vec<u8>) -> Result<String, String
 }
 
 #[tauri::command]
+async fn inspect_file_text(
+    path: String,
+    max_bytes: Option<u64>,
+) -> Result<agents::FileInspectResult, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let cfg = agents::load_config();
+        let allowed = agents::default_allowed_roots(&cfg);
+        if !agents::is_path_within_allowed(&path, &allowed) {
+            return Err("Access denied: file is outside configured workspaces.".into());
+        }
+        agents::inspect_file_text(&path, max_bytes)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn get_file_mtime_ms(path: String) -> Result<u64, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let cfg = agents::load_config();
+        let allowed = agents::default_allowed_roots(&cfg);
+        if !agents::is_path_within_allowed(&path, &allowed) {
+            return Err("Access denied: file is outside configured workspaces.".into());
+        }
+        agents::get_file_mtime_ms(&path)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn read_file_bytes_base64(path: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let cfg = agents::load_config();
+        let allowed = agents::default_allowed_roots(&cfg);
+        if !agents::is_path_within_allowed(&path, &allowed) {
+            return Err("Access denied: file is outside configured workspaces.".into());
+        }
+        agents::read_file_bytes_base64(&path)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 async fn read_image_data_url(path: String) -> Result<String, String> {
-    tauri::async_runtime::spawn_blocking(move || agents::read_image_data_url(&path))
-        .await
-        .map_err(|e| e.to_string())?
+    tauri::async_runtime::spawn_blocking(move || {
+        let cfg = agents::load_config();
+        let allowed = agents::default_allowed_roots(&cfg);
+        if !agents::is_path_within_allowed(&path, &allowed) {
+            return Err("Access denied: file is outside configured workspaces.".into());
+        }
+        agents::read_image_data_url(&path)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
 async fn read_file_data_url(path: String) -> Result<String, String> {
-    tauri::async_runtime::spawn_blocking(move || agents::read_file_data_url(&path))
-        .await
-        .map_err(|e| e.to_string())?
+    tauri::async_runtime::spawn_blocking(move || {
+        let cfg = agents::load_config();
+        let allowed = agents::default_allowed_roots(&cfg);
+        if !agents::is_path_within_allowed(&path, &allowed) {
+            return Err("Access denied: file is outside configured workspaces.".into());
+        }
+        agents::read_file_data_url(&path)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -713,23 +845,72 @@ async fn pick_binary_file(title: String) -> Option<String> {
     .flatten()
 }
 
-#[tauri::command]
-async fn pick_folder(title: String) -> Option<String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let script = format!(
-            "Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.FolderBrowserDialog; $d.Description = '{}'; if ($d.ShowDialog() -eq 'OK') {{ $d.SelectedPath }}",
-            title.replace('\'', "''")
-        );
-        let out = agents::silent_cmd("powershell")
-            .args(["-NoProfile", "-STA", "-Command", &script])
-            .output()
+#[cfg(windows)]
+fn pick_folder_windows(title: &str, owner_hwnd: Option<isize>) -> Option<String> {
+    use windows::core::{PCWSTR, PWSTR};
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::System::Com::{
+        CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_INPROC_SERVER,
+        COINIT_APARTMENTTHREADED,
+    };
+    use windows::Win32::UI::Shell::{
+        FileOpenDialog, IFileOpenDialog, FOS_FORCEFILESYSTEM, FOS_PATHMUSTEXIST, FOS_PICKFOLDERS,
+        SIGDN_FILESYSPATH,
+    };
+
+    struct ComGuard(bool);
+    impl Drop for ComGuard {
+        fn drop(&mut self) {
+            if self.0 {
+                unsafe { CoUninitialize() };
+            }
+        }
+    }
+
+    unsafe {
+        let hr = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let _guard = ComGuard(hr.is_ok());
+
+        let dialog: IFileOpenDialog =
+            CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+        let opts = dialog.GetOptions().ok()?;
+        dialog
+            .SetOptions(opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST)
             .ok()?;
-        let p = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        if p.is_empty() { None } else { Some(p) }
-    })
-    .await
-    .ok()
-    .flatten()
+
+        let wide_title: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
+        let _ = dialog.SetTitle(PCWSTR(wide_title.as_ptr()));
+
+        let owner = owner_hwnd.map(|h| HWND(h as *mut core::ffi::c_void));
+        if dialog.Show(owner).is_err() {
+            return None;
+        }
+
+        let item = dialog.GetResult().ok()?;
+        let display: PWSTR = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+        let path = display.to_string().ok();
+        CoTaskMemFree(Some(display.0 as *const core::ffi::c_void));
+        path.filter(|p| !p.trim().is_empty())
+    }
+}
+
+#[tauri::command]
+async fn pick_folder(window: tauri::Window, title: String) -> Option<String> {
+    #[cfg(windows)]
+    {
+        let owner_hwnd = window.hwnd().ok().map(|h| h.0 as isize);
+        // Dedicated OS thread so STA COM init never conflicts with Tokio pool threads.
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(pick_folder_windows(&title, owner_hwnd));
+        });
+        rx.await.ok().flatten()
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (window, title);
+        None
+    }
 }
 
 #[tauri::command]
@@ -813,6 +994,14 @@ pub fn run() {
             git_changed_files,
             git_diff_summary,
             git_diff_file,
+            git_diff_file_info,
+            git_file_head_content,
+            git_image_diff_data_urls,
+            git_stage_hunk,
+            git_unstage_hunk,
+            git_discard_hunk,
+            git_stage_all,
+            git_discard_all,
             git_numstat,
             git_file_numstat,
             export_db_backup,
@@ -823,6 +1012,9 @@ pub fn run() {
             git_commit,
             list_dir,
             read_file_text,
+            inspect_file_text,
+            get_file_mtime_ms,
+            read_file_bytes_base64,
             write_file_text,
             save_pasted_image,
             save_pasted_file,

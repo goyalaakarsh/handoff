@@ -20,6 +20,17 @@ export default defineConfig({
         manualChunks: {
           "react-vendor": ["react", "react-dom"],
           "xterm-vendor": ["@xterm/xterm", "@xterm/addon-fit", "@xterm/addon-web-links"],
+          "codemirror-vendor": [
+            "@codemirror/state",
+            "@codemirror/view",
+            "@codemirror/commands",
+            "@codemirror/language",
+            "@codemirror/search",
+            "@codemirror/autocomplete",
+            "@lezer/highlight",
+          ],
+          "office-vendor": ["docx-preview", "xlsx", "jszip"],
+          "pdfjs-vendor": ["pdfjs-dist"],
           icons: ["lucide-react"],
         },
       },

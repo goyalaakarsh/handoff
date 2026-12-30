@@ -94,8 +94,7 @@ export const FileEditorModal: React.FC<Props> = ({ filePath, onClose }) => {
                 <button
                   type="button"
                   onClick={() => {
-                    const dir = filePath.replace(/[\\/][^\\/]+$/, "");
-                    invoke("open_target", { target: dir, kind: "explorer" }).catch(() => {});
+                    invoke("open_target", { target: filePath, kind: "reveal" }).catch(() => {});
                   }}
                   className="rounded-md p-1.5 text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-100"
                   aria-label="Reveal in Explorer"
