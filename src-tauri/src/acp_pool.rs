@@ -372,6 +372,26 @@ fn spawn_acp_command(exe: &str, cwd: &str, provider: &str, config_dir: Option<&s
     cmd
 }
 
+/// Returns true only when an active, non-cancelled turn is running.
+/// Drops ACP `session/load` history replay chunks and post-cancel trailing events.
+fn should_forward_turn_state(has_active_turn: bool, cancelled: bool) -> bool {
+    has_active_turn && !cancelled
+}
+
+fn should_skip_for_inactive_turn(update: &AcpUpdate) -> bool {
+    matches!(
+        update,
+        AcpUpdate::Text(_)
+            | AcpUpdate::Thought(_)
+            | AcpUpdate::Plan(_)
+            | AcpUpdate::ToolCall { .. }
+            | AcpUpdate::ToolCallUpdate { .. }
+            | AcpUpdate::Usage { .. }
+            | AcpUpdate::PermissionRequest { .. }
+            | AcpUpdate::QuestionRequest { .. }
+    )
+}
+
 impl AcpPool {
     /// Start a lightweight background task that reaps idle ACP workers.
     pub fn start_idle_reaper(&self) {
@@ -474,7 +494,32 @@ impl AcpPool {
                 raw_log.push('\n');
                 let _ = std::fs::write(&log_path, &raw_log);
                 *w_out.last_used.lock().await = Instant::now();
-                match parse_acp_line(&line) {
+                let parsed = parse_acp_line(&line);
+                if should_skip_for_inactive_turn(&parsed) {
+                    let turn_live = {
+                        let g = w_out.active_turn.lock().await;
+                        should_forward_turn_state(
+                            g.is_some(),
+                            g.as_ref().is_some_and(|t| t.cancelled),
+                        )
+                    };
+                    if !turn_live {
+                        // Answer blocked RPC requests immediately so server never hangs on replay.
+                        match parsed {
+                            AcpUpdate::PermissionRequest { id, .. } => {
+                                let _ = w_out
+                                    .write_line(&build_permission_cancelled_response(&id))
+                                    .await;
+                            }
+                            AcpUpdate::QuestionRequest { id, .. } => {
+                                let _ = w_out.write_line(&build_question_response(&id, "")).await;
+                            }
+                            _ => {}
+                        }
+                        continue;
+                    }
+                }
+                match parsed {
                     AcpUpdate::InitOk { .. } => {
                         if let Some(tx) = w_out.init_waiter.lock().await.take() {
                             let _ = tx.send(Ok(()));
@@ -1282,5 +1327,25 @@ mod tests {
             ..a.clone()
         };
         assert_ne!(a, b);
+    }
+
+    #[test]
+    fn drops_replay_and_cancelled_turn_updates() {
+        assert!(!should_forward_turn_state(false, false));
+        assert!(!should_forward_turn_state(false, true));
+        assert!(!should_forward_turn_state(true, true));
+        assert!(should_forward_turn_state(true, false));
+
+        assert!(should_skip_for_inactive_turn(&AcpUpdate::Text("hi".into())));
+        assert!(should_skip_for_inactive_turn(&AcpUpdate::Thought("hmm".into())));
+        assert!(should_skip_for_inactive_turn(&AcpUpdate::Plan("step 1".into())));
+        assert!(should_skip_for_inactive_turn(&AcpUpdate::Usage {
+            input_tokens: Some(10),
+            output_tokens: Some(5),
+            cached_tokens: None,
+            thinking_tokens: None,
+        }));
+        assert!(!should_skip_for_inactive_turn(&AcpUpdate::SessionId("s1".into())));
+        assert!(!should_skip_for_inactive_turn(&AcpUpdate::Done { stop_reason: "end_turn".into() }));
     }
 }
