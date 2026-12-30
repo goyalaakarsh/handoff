@@ -492,11 +492,14 @@ pub fn git_full_diff(cwd: &str) -> String {
 
 /// Get HEAD content of a file (for live git gutter markers in CodeMirror).
 pub fn git_file_head_content(cwd: &str, file_path: &str) -> Option<String> {
-    let rel = file_path.trim().replace('\\', "/");
+    let (repo_cwd, rel) = resolve_git_target(cwd, file_path);
+    if rel.is_empty() || !is_git_repo(&repo_cwd) {
+        return None;
+    }
     let spec = format!("HEAD:{rel}");
     let out = silent_cmd("git")
         .args(["show", &spec])
-        .current_dir(cwd)
+        .current_dir(&repo_cwd)
         .output()
         .ok()?;
     if !out.status.success() {

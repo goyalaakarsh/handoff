@@ -45,6 +45,7 @@ interface Props {
   toolEditedFiles?: string[];
   diffStat: string;
   externalDiffFile?: { id: number; path: string } | null;
+  externalPreviewFile?: { id: number; path: string; line?: number } | null;
   modeSignal?: { id: number; mode: "tree" | "changes" } | null;
   allThoughts: string[];
   allTools: ToolCallItem[];
@@ -57,6 +58,15 @@ interface Props {
   maxAllowedWidth?: number;
   onWidthChange?: (w: number) => void;
   notify: (msg: string) => void;
+}
+
+interface DiffInfoPayload {
+  diff: string;
+  is_untracked: boolean;
+  is_binary: boolean;
+  total_lines: number;
+  truncated: boolean;
+  status: string;
 }
 
 function parsePorcelainPath(line: string): string {
@@ -73,10 +83,10 @@ export const Inspector: React.FC<Props> = React.memo(({
   toolEditedFiles = [],
   diffStat,
   externalDiffFile,
+  externalPreviewFile,
   modeSignal,
   wrapDiffs = false,
   onIsolateWorktree,
-  onOpenFile,
   onRefreshGit,
   isOverlayDrawer = false,
   maxAllowedWidth = MAX_INSPECTOR_W,
@@ -97,17 +107,61 @@ export const Inspector: React.FC<Props> = React.memo(({
   const effectivePanelW = Math.min(maxAllowedWidth, Math.max(MIN_INSPECTOR_W, panelWidth));
   const [selectedFile, setSelectedFile] = useState<string | null>(null);
   const [fileDiff, setFileDiff] = useState("");
+  const [diffMeta, setDiffMeta] = useState<{ isUntracked: boolean; totalLines: number; truncated: boolean }>({
+    isUntracked: false,
+    totalLines: 0,
+    truncated: false,
+  });
   const [loadingDiff, setLoadingDiff] = useState(false);
   const [commitMsg, setCommitMsg] = useState("");
   const [committing, setCommitting] = useState(false);
   const [worktrees, setWorktrees] = useState<WorktreeEntry[]>([]);
   const [previewPath, setPreviewPath] = useState<string | null>(null);
+  const [previewLine, setPreviewLine] = useState<number | null>(null);
   const [previewDirty, setPreviewDirty] = useState(false);
   const [copiedPreviewPath, setCopiedPreviewPath] = useState(false);
 
-  const openInlinePreview = useCallback((fullPath: string) => {
-    onOpenFile(fullPath);
-  }, [onOpenFile]);
+  const openInlinePreview = useCallback((fullPath: string, line?: number) => {
+    setPreviewDirty(false);
+    setPreviewLine(line ?? null);
+    setPreviewPath(fullPath);
+  }, []);
+
+  const getRelPath = useCallback(
+    (fullPath: string) => {
+      const normCwd = session.cwd.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+      const normFile = fullPath.replace(/\\/g, "/");
+      if (normFile.toLowerCase().startsWith(normCwd + "/")) {
+        return normFile.slice(normCwd.length + 1);
+      }
+      return null;
+    },
+    [session.cwd]
+  );
+
+  const getGitStatusForFullPath = useCallback(
+    (fullPath: string): string | null => {
+      const rel = getRelPath(fullPath);
+      if (!rel) return null;
+      const relKey = rel.toLowerCase();
+      for (const f of changedFiles) {
+        const p = parsePorcelainPath(f).replace(/\\/g, "/").toLowerCase();
+        if (p === relKey) {
+          const x = f[0] ?? " ";
+          const y = f[1] ?? " ";
+          if (x === "?" && y === "?") return "??";
+          return f.slice(0, 2).trim() || "M";
+        }
+      }
+      for (const fp of toolEditedFiles) {
+        if (fp.replace(/\\/g, "/").toLowerCase() === fullPath.replace(/\\/g, "/").toLowerCase()) {
+          return "E";
+        }
+      }
+      return null;
+    },
+    [changedFiles, toolEditedFiles, getRelPath]
+  );
 
   useEffect(() => {
     invoke<WorktreeEntry[]>("git_list_worktrees", { repoPath: session.cwd })
@@ -133,22 +187,62 @@ export const Inspector: React.FC<Props> = React.memo(({
   useEffect(() => {
     setSelectedFile(null);
     setFileDiff("");
+    setPreviewPath(null);
+    setPreviewLine(null);
     setTreeCache({});
     setExpanded({});
   }, [session.id, session.cwd]);
 
+  const fetchDiffInfo = useCallback(
+    (rel: string | null) => {
+      setSelectedFile(rel);
+      setLoadingDiff(true);
+      if (!rel) {
+        invoke<string>("git_full_diff", { cwd: session.cwd })
+          .then((txt) => {
+            setFileDiff(txt);
+            setDiffMeta({ isUntracked: false, totalLines: 0, truncated: false });
+          })
+          .catch(() => {
+            setFileDiff("");
+            setDiffMeta({ isUntracked: false, totalLines: 0, truncated: false });
+          })
+          .finally(() => setLoadingDiff(false));
+        return;
+      }
+      invoke<DiffInfoPayload>("git_diff_file_info", { cwd: session.cwd, filePath: rel, mode: "auto" })
+        .then((res) => {
+          setFileDiff(res?.diff ?? "");
+          setDiffMeta({
+            isUntracked: Boolean(res?.is_untracked),
+            totalLines: res?.total_lines ?? 0,
+            truncated: Boolean(res?.truncated),
+          });
+        })
+        .catch(() => {
+          setFileDiff("");
+          setDiffMeta({ isUntracked: false, totalLines: 0, truncated: false });
+        })
+        .finally(() => setLoadingDiff(false));
+    },
+    [session.cwd]
+  );
+
   useEffect(() => {
     if (!externalDiffFile) return;
     setPreviewPath(null);
+    setPreviewLine(null);
     setFilesMode("changes");
     const rel = externalDiffFile.path.replace(/\\/g, "/");
-    setSelectedFile(rel);
-    setLoadingDiff(true);
-    invoke<string>("git_diff_file", { cwd: session.cwd, filePath: rel })
-      .then((txt) => setFileDiff(txt))
-      .catch(() => setFileDiff(""))
-      .finally(() => setLoadingDiff(false));
-  }, [externalDiffFile?.id, session.cwd]);
+    fetchDiffInfo(rel);
+  }, [externalDiffFile?.id, fetchDiffInfo]);
+
+  useEffect(() => {
+    if (!externalPreviewFile) return;
+    setPreviewDirty(false);
+    setPreviewLine(externalPreviewFile.line ?? null);
+    setPreviewPath(externalPreviewFile.path);
+  }, [externalPreviewFile?.id]);
 
   useEffect(() => {
     if (!modeSignal) return;
@@ -247,19 +341,8 @@ export const Inspector: React.FC<Props> = React.memo(({
     });
   };
 
-  const loadDiff = async (path: string | null) => {
-    setSelectedFile(path);
-    setLoadingDiff(true);
-    try {
-      const txt = path
-        ? await invoke<string>("git_diff_file", { cwd: session.cwd, filePath: path })
-        : await invoke<string>("git_full_diff", { cwd: session.cwd });
-      setFileDiff(txt);
-    } catch {
-      setFileDiff("");
-    } finally {
-      setLoadingDiff(false);
-    }
+  const loadDiff = (path: string | null) => {
+    fetchDiffInfo(path);
   };
 
   const startResize = (e: React.MouseEvent) => {
@@ -317,9 +400,18 @@ export const Inspector: React.FC<Props> = React.memo(({
       >
         <span className="h-full w-[1px] bg-transparent transition-colors group-hover/resizer:w-[2px] group-hover/resizer:bg-zinc-500/70" />
       </div>
-      {previewPath && (
+      {previewPath && (() => {
+        const previewGitStatus = getGitStatusForFullPath(previewPath);
+        const previewRel = getRelPath(previewPath);
+        const statusBadgeCls =
+          previewGitStatus === "??" || previewGitStatus === "A" || previewGitStatus === "E"
+            ? "border-emerald-500/50 bg-emerald-500/15 text-emerald-300"
+            : previewGitStatus?.includes("D")
+              ? "border-rose-500/50 bg-rose-500/15 text-rose-300"
+              : "border-amber-500/50 bg-amber-500/15 text-amber-300";
+        return (
         <div className="flex min-h-0 flex-1 flex-col bg-zinc-950">
-          <div className="flex h-[38px] shrink-0 items-center justify-between gap-2 border-b border-zinc-800 bg-zinc-900/60 px-3">
+          <div className="flex h-[38px] shrink-0 items-center justify-between gap-1.5 border-b border-zinc-800 bg-zinc-900/60 px-2.5">
             {previewDirty ? (
               <ConfirmButton
                 confirmLabel="Discard"
@@ -339,10 +431,29 @@ export const Inspector: React.FC<Props> = React.memo(({
             )}
             <span className="flex min-w-0 flex-1 items-center gap-1.5 font-mono text-[11px] font-semibold text-zinc-100" title={previewPath}>
               <span className="truncate">{previewPath.split(/[\\/]/).pop()}</span>
+              {previewGitStatus && (
+                <span className={`shrink-0 rounded border px-1 py-0.25 font-sans text-[9.5px] font-semibold leading-none ${statusBadgeCls}`}>
+                  {previewGitStatus === "??" ? "A" : previewGitStatus}
+                </span>
+              )}
               {previewDirty && (
                 <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-400" />
               )}
             </span>
+            {previewGitStatus && previewRel && (
+              <button
+                type="button"
+                onClick={() => {
+                  setPreviewPath(null);
+                  setFilesMode("changes");
+                  fetchDiffInfo(previewRel);
+                }}
+                className="shrink-0 rounded border border-zinc-700/80 bg-zinc-900 px-1.5 py-0.5 text-[10px] font-medium text-zinc-300 hover:bg-zinc-800 hover:text-zinc-100"
+                title="View git diff in Changes tab"
+              >
+                Diff
+              </button>
+            )}
             <button
               type="button"
               onClick={() => {
@@ -361,12 +472,16 @@ export const Inspector: React.FC<Props> = React.memo(({
             <FilePreview
               filePath={previewPath}
               cwd={session.cwd}
+              jumpToLine={previewLine}
+              gitStatus={previewGitStatus}
               onSaved={() => onRefreshGit()}
               onDirtyChange={setPreviewDirty}
+              onOpenFile={(p, ln) => openInlinePreview(p, ln)}
             />
           </div>
         </div>
-      )}
+        );
+      })()}
       {!previewPath && (
       <>
       <div
@@ -697,6 +812,15 @@ export const Inspector: React.FC<Props> = React.memo(({
                       filePath={selectedFile ?? undefined}
                       cwd={session.cwd}
                       wrap={wrapDiffs}
+                      isUntracked={diffMeta.isUntracked}
+                      totalSourceLines={diffMeta.totalLines}
+                      sourceTruncated={diffMeta.truncated}
+                      onOpenFileAtLine={(ln) => {
+                        if (!selectedFile) return;
+                        const sep = session.cwd.includes("\\") ? "\\" : "/";
+                        const full = `${session.cwd.replace(/[\\/]+$/, "")}${sep}${selectedFile.replace(/\//g, sep)}`;
+                        openInlinePreview(full, ln);
+                      }}
                       onHunkChanged={() => {
                         onRefreshGit();
                         loadDiff(selectedFile);

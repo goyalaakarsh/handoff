@@ -223,6 +223,103 @@ select:focus-visible {
   background-position: 0 0, 0 8px, 8px -8px, -8px 0;
 }
 
+/* Bulletproof CodeMirror 6 layout & git gutter fallback (never collapse to stacked gutters) */
+.cm-editor {
+  position: relative;
+  display: flex !important;
+  flex-direction: column;
+  height: 100%;
+  width: 100%;
+  min-height: 0;
+  background-color: var(--color-zinc-950);
+  color: var(--color-zinc-200);
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+.cm-editor .cm-scroller {
+  display: flex !important;
+  flex-direction: row !important;
+  align-items: flex-start !important;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  font-family: var(--font-mono);
+  line-height: 1.6;
+}
+.cm-editor .cm-gutters {
+  position: sticky;
+  left: 0;
+  z-index: 2;
+  display: flex !important;
+  flex-direction: row !important;
+  flex-shrink: 0;
+  min-height: 100%;
+  background-color: var(--color-zinc-950);
+  color: var(--color-zinc-600);
+  border-right: 1px solid var(--color-zinc-800);
+  user-select: none;
+}
+.cm-editor .cm-gutter {
+  display: flex !important;
+  flex-direction: column;
+  flex-shrink: 0;
+}
+.cm-editor .cm-gutterElement {
+  box-sizing: border-box;
+  white-space: nowrap;
+}
+.cm-editor .cm-lineNumbers .cm-gutterElement {
+  padding: 0 6px 0 8px;
+  min-width: 30px;
+  text-align: right;
+  font-family: var(--font-mono);
+  color: var(--color-zinc-600);
+}
+.cm-editor .cm-foldGutter .cm-gutterElement {
+  padding: 0 2px;
+  width: 14px;
+  text-align: center;
+  color: var(--color-zinc-600);
+  cursor: pointer;
+}
+.cm-editor .cm-content {
+  display: block;
+  flex: 1 0 auto;
+  min-width: 0;
+  margin: 0;
+  padding: 8px 0;
+  outline: none;
+  white-space: pre;
+  font-family: var(--font-mono);
+  color: var(--color-zinc-200);
+  caret-color: var(--color-accent-400);
+}
+.cm-editor.cm-wrapping .cm-content,
+.cm-editor .cm-lineWrapping {
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+.cm-editor .cm-line {
+  display: block;
+  padding: 0 10px 0 8px;
+}
+.cm-editor .ho-cm-git-gutter {
+  width: 4px;
+}
+.cm-editor .ho-cm-git-gutter .cm-gutterElement {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+}
+.cm-editor .ho-cm-line-add {
+  background-color: rgba(16, 185, 129, 0.12);
+}
+.cm-editor .ho-cm-line-mod {
+  background-color: rgba(245, 158, 11, 0.10);
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

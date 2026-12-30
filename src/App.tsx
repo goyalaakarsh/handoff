@@ -657,6 +657,7 @@ export default function App() {
   const [confirmDiscardAll, setConfirmDiscardAll] = useState(false);
   const [discardFileTarget, setDiscardFileTarget] = useState<string | null>(null);
   const [externalDiffFile, setExternalDiffFile] = useState<{ id: number; path: string } | null>(null);
+  const [externalPreviewFile, setExternalPreviewFile] = useState<{ id: number; path: string; line?: number } | null>(null);
   const [quotaPopoverOpen, setQuotaPopoverOpen] = useState(false);
   const quotaPopoverRef = useRef<HTMLDivElement | null>(null);
   const [diffStat, setDiffStat] = useState("");
@@ -1190,16 +1191,9 @@ export default function App() {
       const full = isAbs
         ? rawPath
         : `${cwd.replace(/[\\/]+$/, "")}${sep}${rawPath.replace(/[\\/]+/g, sep)}`;
-      const title = full.split(/[\\/]/).pop() || full;
-      const id = `file:${full.toLowerCase()}`;
-      setWorkspaceTabs((prev) => {
-        const existing = prev.find((t) => t.id === id);
-        if (existing) {
-          return prev.map((t) => (t.id === id ? { ...t, line } : t));
-        }
-        return [...prev, { id, kind: "file", title, filePath: full, line }];
-      });
-      setActiveWorkspaceTabId(id);
+      setInspectorTab("files");
+      setExternalPreviewFile({ id: Date.now(), path: full, line });
+      setInspectorOpen(true);
     },
     [activeSession?.cwd]
   );
@@ -3520,13 +3514,14 @@ export default function App() {
           )}
           diffStat={diffStat}
           externalDiffFile={externalDiffFile}
+          externalPreviewFile={externalPreviewFile}
           modeSignal={filesModeSignal}
           allThoughts={allThoughts}
           allTools={allTools}
           wrapDiffs={appPrefs.wrapDiffs}
           onIsolateWorktree={isolateInWorktree}
           onOpenFile={(path) => {
-            setEditingFile(path);
+            openWorkspaceFile(path);
           }}
           onRefreshGit={() => refreshGitInfo(activeSession.cwd)}
           onRunInTerminal={runInTerminal}
@@ -4718,13 +4713,10 @@ export default function App() {
                                       <button
                                         type="button"
                                         onClick={() => {
-                                          const cwd = activeSession.cwd.replace(/[\\/]+$/, "");
-                                          const sep = cwd.includes("\\") ? "\\" : "/";
-                                          const full = `${cwd}${sep}${relPath.replace(/[\\/]+/g, sep)}`;
-                                          setEditingFile(full);
+                                          openWorkspaceFile(relPath);
                                         }}
                                         className="rounded px-1.5 py-0.5 text-[10px] text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
-                                        title="Open file in editor"
+                                        title="Open file in Files panel"
                                       >
                                         Open
                                       </button>
@@ -5635,7 +5627,7 @@ export default function App() {
             fontFamily={appPrefs.codeFont}
             pendingCommand={pendingTermCmd}
             onPendingConsumed={() => setPendingTermCmd(null)}
-            onOpenFile={(path) => setEditingFile(path)}
+            onOpenFile={(path) => openWorkspaceFile(path)}
             maxAllowedHeight={layoutBudget.maxTerminalH}
             onClose={() => setTerminalOpen(false)}
           />

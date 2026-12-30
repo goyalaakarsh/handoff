@@ -85,15 +85,19 @@ interface Props {
   filePath: string;
   cwd?: string;
   jumpToLine?: number | null;
+  gitStatus?: string | null;
   onSaved?: () => void;
   onDirtyChange?: (dirty: boolean) => void;
   onOpenFile?: (path: string, line?: number) => void;
 }
 
+const normalizeEol = (s: string) => s.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+
 export const FilePreview: React.FC<Props> = ({
   filePath,
   cwd,
   jumpToLine = null,
+  gitStatus = null,
   onSaved,
   onDirtyChange,
   onOpenFile,
@@ -124,7 +128,7 @@ export const FilePreview: React.FC<Props> = ({
     (kind === "code" || kind === "markdown") &&
     !inspectMeta?.is_binary &&
     !inspectMeta?.truncated &&
-    text !== savedText;
+    normalizeEol(text) !== normalizeEol(savedText);
 
   useEffect(() => {
     onDirtyChange?.(dirty);
@@ -401,14 +405,14 @@ export const FilePreview: React.FC<Props> = ({
 
   // Code & Markdown views powered by CodeMirror 6
   return (
-    <div className="flex h-full flex-col bg-zinc-950">
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-zinc-800 bg-zinc-900/50 px-3 py-1.5 text-[11px]">
-        <div className="flex items-center gap-1 rounded-md border border-zinc-800 bg-zinc-950 p-0.5">
+    <div className="@container flex h-full flex-col bg-zinc-950">
+      <div className="flex shrink-0 flex-nowrap items-center justify-between gap-1.5 overflow-x-auto border-b border-zinc-800 bg-zinc-900/50 px-2 py-1 text-[11px]">
+        <div className="flex shrink-0 items-center gap-0.5 rounded-md border border-zinc-800 bg-zinc-950 p-0.5">
           {kind === "markdown" && (
             <button
               type="button"
               onClick={() => setMode("preview")}
-              className={`inline-flex items-center gap-1 rounded px-2 py-0.5 font-medium transition ${
+              className={`inline-flex items-center gap-1 whitespace-nowrap rounded px-2 py-0.5 font-medium transition ${
                 mode === "preview" ? "bg-zinc-800 text-zinc-100" : "text-zinc-400 hover:text-zinc-200"
               }`}
             >
@@ -418,7 +422,7 @@ export const FilePreview: React.FC<Props> = ({
           <button
             type="button"
             onClick={() => setMode("edit")}
-            className={`inline-flex items-center gap-1 rounded px-2 py-0.5 font-medium transition ${
+            className={`inline-flex items-center gap-1 whitespace-nowrap rounded px-2 py-0.5 font-medium transition ${
               mode === "edit" || kind !== "markdown"
                 ? "bg-zinc-800 text-zinc-100"
                 : "text-zinc-400 hover:text-zinc-200"
@@ -429,7 +433,7 @@ export const FilePreview: React.FC<Props> = ({
           </button>
         </div>
 
-        <div className="flex items-center gap-1">
+        <div className="flex shrink-0 items-center gap-0.5">
           <button
             type="button"
             onClick={() => setWrap((w) => !w)}
@@ -447,10 +451,11 @@ export const FilePreview: React.FC<Props> = ({
               setCopied(true);
               window.setTimeout(() => setCopied(false), 1200);
             }}
-            className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
+            className="inline-flex items-center gap-1 whitespace-nowrap rounded px-1.5 py-0.5 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
+            title={copied ? "Copied" : "Copy file contents"}
           >
             {copied ? <Check size={11} className="text-emerald-400" /> : <Copy size={11} />}
-            {copied ? "Copied" : "Copy"}
+            <span className="hidden @[340px]:inline">{copied ? "Copied" : "Copy"}</span>
           </button>
           <button
             type="button"
@@ -465,7 +470,7 @@ export const FilePreview: React.FC<Props> = ({
               type="button"
               onClick={handleSave}
               disabled={saving}
-              className="inline-flex items-center gap-1 rounded bg-accent-600 px-2.5 py-0.5 font-medium text-white hover:bg-accent-500 disabled:opacity-50"
+              className="ml-0.5 inline-flex items-center gap-1 whitespace-nowrap rounded bg-accent-600 px-2 py-0.5 font-medium text-white hover:bg-accent-500 disabled:opacity-50"
             >
               {saving ? <Loader2 size={11} className="animate-spin" /> : <Save size={11} />}
               Save
@@ -532,6 +537,7 @@ export const FilePreview: React.FC<Props> = ({
               readOnly={Boolean(inspectMeta?.truncated)}
               wrap={wrap}
               headContent={headContent}
+              markAllAdded={gitStatus === "A" || gitStatus === "??" || gitStatus === "UNTRACKED"}
               jumpToLine={jumpToLine}
               onChange={(val) => setText(val)}
               onCursorChange={setCursor}
@@ -541,18 +547,18 @@ export const FilePreview: React.FC<Props> = ({
         )}
       </div>
 
-      <div className="flex shrink-0 items-center justify-between border-t border-zinc-800/80 bg-zinc-900/50 px-3 py-1 font-mono text-[10px] text-zinc-500">
-        <div className="flex items-center gap-3">
+      <div className="flex shrink-0 flex-nowrap items-center justify-between gap-2 overflow-hidden whitespace-nowrap border-t border-zinc-800/80 bg-zinc-900/50 px-2.5 py-1 font-mono text-[10px] text-zinc-500">
+        <div className="flex shrink-0 items-center gap-2">
           <span>
-            Ln {cursor.line}, Col {cursor.col}
+            {cursor.line}:{cursor.col}
           </span>
-          <span className="uppercase">{lang}</span>
-          {dirty && <span className="text-amber-400">● Modified</span>}
+          <span className="uppercase text-zinc-400">{lang}</span>
+          {dirty && <span className="text-amber-400">● Mod</span>}
         </div>
-        <div className="flex items-center gap-3">
+        <div className="flex shrink-0 items-center gap-2">
           {inspectMeta && (
             <>
-              <span>{inspectMeta.encoding}</span>
+              <span className="hidden @[300px]:inline">{inspectMeta.encoding}</span>
               <span>{inspectMeta.eol}</span>
               <span>{formatBytes(inspectMeta.size)}</span>
             </>

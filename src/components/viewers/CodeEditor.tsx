@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useRef } from "react";
 import { Compartment, EditorState, RangeSetBuilder } from "@codemirror/state";
 import {
+  Decoration,
+  type DecorationSet,
   EditorView,
   GutterMarker,
   gutter,
@@ -15,6 +17,10 @@ import { gotoLine, highlightSelectionMatches, search, searchKeymap } from "@code
 import { closeBrackets, closeBracketsKeymap } from "@codemirror/autocomplete";
 import { diffLines } from "diff";
 import { getLanguageSupport, HANDOFF_SYNTAX_EXT } from "./syntax";
+
+function normalizeEol(s: string): string {
+  return s.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+}
 
 class GitBarMarker extends GutterMarker {
   constructor(private readonly kind: "add" | "mod" | "del") {
@@ -35,20 +41,35 @@ class GitBarMarker extends GutterMarker {
 const addMarker = new GitBarMarker("add");
 const modMarker = new GitBarMarker("mod");
 const delMarker = new GitBarMarker("del");
+const addLineDeco = Decoration.line({ class: "ho-cm-line-add" });
+const modLineDeco = Decoration.line({ class: "ho-cm-line-mod" });
 
-function buildGitGutterExtension(headContent: string | null, currentContent: string) {
-  if (headContent === null) return [];
-  const changes = diffLines(headContent, currentContent);
+function computeGitLineKinds(
+  headContent: string | null,
+  currentContent: string,
+  markAllAdded = false
+): Map<number, "add" | "mod" | "del"> {
   const lineKinds = new Map<number, "add" | "mod" | "del">();
+  const normCur = normalizeEol(currentContent);
+  if (headContent === null) {
+    if (markAllAdded && normCur.length > 0) {
+      const total = normCur.split("\n").length;
+      for (let i = 1; i <= total; i++) lineKinds.set(i, "add");
+    }
+    return lineKinds;
+  }
+  const normHead = normalizeEol(headContent);
+  if (normHead === normCur) return lineKinds;
+  const changes = diffLines(normHead, normCur);
   let newLine = 1;
 
   for (let i = 0; i < changes.length; i++) {
     const c = changes[i];
-    const lines = c.value.replace(/\r\n/g, "\n").split("\n");
+    const lines = c.value.split("\n");
     const count = lines[lines.length - 1] === "" ? lines.length - 1 : lines.length;
     if (c.removed && i + 1 < changes.length && changes[i + 1].added) {
       const next = changes[i + 1];
-      const nextLines = next.value.replace(/\r\n/g, "\n").split("\n");
+      const nextLines = next.value.split("\n");
       const nCount = nextLines[nextLines.length - 1] === "" ? nextLines.length - 1 : nextLines.length;
       for (let k = 0; k < nCount; k++) lineKinds.set(newLine + k, "mod");
       newLine += nCount;
@@ -62,16 +83,26 @@ function buildGitGutterExtension(headContent: string | null, currentContent: str
       newLine += count;
     }
   }
+  return lineKinds;
+}
 
-  return gutter({
+function buildGitGutterExtension(
+  headContent: string | null,
+  currentContent: string,
+  markAllAdded = false
+) {
+  const lineKinds = computeGitLineKinds(headContent, currentContent, markAllAdded);
+  if (lineKinds.size === 0) return [];
+
+  const sortedEntries = Array.from(lineKinds.entries()).sort((a, b) => a[0] - b[0]);
+
+  const gutterExt = gutter({
     class: "ho-cm-git-gutter",
     markers: (view) => {
       const builder = new RangeSetBuilder<GutterMarker>();
       const docLines = view.state.doc.lines;
-      const sorted = Array.from(lineKinds.entries())
-        .filter(([ln]) => ln >= 1 && ln <= docLines)
-        .sort((a, b) => a[0] - b[0]);
-      for (const [ln, kind] of sorted) {
+      for (const [ln, kind] of sortedEntries) {
+        if (ln < 1 || ln > docLines) continue;
         const info = view.state.doc.line(ln);
         builder.add(info.from, info.from, kind === "add" ? addMarker : kind === "mod" ? modMarker : delMarker);
       }
@@ -79,6 +110,19 @@ function buildGitGutterExtension(headContent: string | null, currentContent: str
     },
     initialSpacer: () => addMarker,
   });
+
+  const lineDecoExt = EditorView.decorations.of((view): DecorationSet => {
+    const builder = new RangeSetBuilder<Decoration>();
+    const docLines = view.state.doc.lines;
+    for (const [ln, kind] of sortedEntries) {
+      if (kind === "del" || ln < 1 || ln > docLines) continue;
+      const info = view.state.doc.line(ln);
+      builder.add(info.from, info.from, kind === "add" ? addLineDeco : modLineDeco);
+    }
+    return builder.finish();
+  });
+
+  return [gutterExt, lineDecoExt];
 }
 
 const HANDOFF_CM_THEME = EditorView.theme({
@@ -139,7 +183,7 @@ const HANDOFF_CM_THEME = EditorView.theme({
     border: "1px solid var(--color-zinc-700)",
     borderRadius: "4px",
   },
-  ".cm-ho-git-gutter": {
+  ".ho-cm-git-gutter": {
     width: "4px",
   },
 });
@@ -150,6 +194,7 @@ interface Props {
   readOnly?: boolean;
   wrap?: boolean;
   headContent?: string | null;
+  markAllAdded?: boolean;
   jumpToLine?: number | null;
   onChange?: (val: string) => void;
   onCursorChange?: (pos: { line: number; col: number }) => void;
@@ -162,6 +207,7 @@ export const CodeEditor: React.FC<Props> = ({
   readOnly = false,
   wrap = false,
   headContent = null,
+  markAllAdded = false,
   jumpToLine = null,
   onChange,
   onCursorChange,
@@ -185,7 +231,7 @@ export const CodeEditor: React.FC<Props> = ({
     if (!hostRef.current) return;
     const langExt = getLanguageSupport(lang);
     const state = EditorState.create({
-      doc: value,
+      doc: normalizeEol(value),
       extensions: [
         lineNumbers(),
         highlightActiveLineGutter(),
@@ -202,7 +248,7 @@ export const CodeEditor: React.FC<Props> = ({
         langComp.of(langExt ? [langExt] : []),
         readOnlyComp.of(EditorState.readOnly.of(readOnly)),
         wrapComp.of(wrap ? EditorView.lineWrapping : []),
-        gitGutterComp.of(buildGitGutterExtension(headContent, value)),
+        gitGutterComp.of(buildGitGutterExtension(headContent, value, markAllAdded)),
         keymap.of([
           {
             key: "Mod-s",
@@ -246,9 +292,10 @@ export const CodeEditor: React.FC<Props> = ({
     const v = viewRef.current;
     if (!v) return;
     const cur = v.state.doc.toString();
-    if (cur !== value) {
+    const normVal = normalizeEol(value);
+    if (cur !== normVal) {
       v.dispatch({
-        changes: { from: 0, to: cur.length, insert: value },
+        changes: { from: 0, to: cur.length, insert: normVal },
       });
     }
   }, [value]);
@@ -275,8 +322,10 @@ export const CodeEditor: React.FC<Props> = ({
   useEffect(() => {
     const v = viewRef.current;
     if (!v) return;
-    v.dispatch({ effects: gitGutterComp.reconfigure(buildGitGutterExtension(headContent, value)) });
-  }, [headContent, value, gitGutterComp]);
+    v.dispatch({
+      effects: gitGutterComp.reconfigure(buildGitGutterExtension(headContent, value, markAllAdded)),
+    });
+  }, [headContent, value, markAllAdded, gitGutterComp]);
 
   useEffect(() => {
     const v = viewRef.current;
