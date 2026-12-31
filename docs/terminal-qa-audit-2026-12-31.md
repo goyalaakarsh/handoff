@@ -332,3 +332,42 @@ Currently loaded addons: **Fit + WebLinks only** (`TerminalPanel.tsx:124-126`). 
 - **Backend probe:** `docs/terminal-audit-evidence/probe-src/` (standalone cargo project; `cargo run` for the 6-scenario probe, `cargo run --bin probe2` for encoding/exit). Raw output: `probe-output.txt`, `probe2-output.txt`.
 - **Frontend harness result:** `harness-result.json` (full automated assertion output); screenshots `harness-terminal.png` / `harness-full.png`. The harness was a temporary Vite entry + mocked `@tauri-apps/api/{core,event}`; it has been removed from the working tree.
 - **Live environment:** Windows 11, WebView2 Runtime `159.0.4402.78`, PowerShell `5.1.26100.10248`, pwsh `7.7.1`, Node `22.22.2`, Rust `1.101.0`, `portable-pty 0.8.1`, xterm `6.0.0`.
+
+---
+
+## 6. Fix status (applied 2026-12-31)
+
+All 15 findings are fixed. Verification: `npx tsc --noEmit` → 0, `vite build` → 0,
+`cargo test --lib` → **53 passed / 0 failed** (10 of them new `pty::` tests).
+
+| # | Finding | Fix |
+|---|---------|-----|
+| BUG-01 | No natural-exit detection | Dedicated waiter thread polls `try_wait` every 100 ms, drains 80 ms of final output, drops the master to unblock the reader, then emits `handoff-pty-exit { code, reason, success }`. Frontend marks the tab `exited`, shows the code, and offers **Restart**. |
+| BUG-02 | `taskkill`-less close orphans the tree | `PtyManager::kill` / `shutdown_all` run `crate::agents::kill_process_tree(pid)` (`taskkill /T /F`) before dropping the PTY; `App` shutdown hook already calls `shutdown_all`. |
+| BUG-03 | Ctrl+V pastes twice | Single paste path: `Ctrl+V` is *not* intercepted, xterm's native/bracketed paste runs exactly once; `Ctrl+Shift+V` uses `term.paste()`. Copy now clears the selection so the next `Ctrl+C` really sends SIGINT. |
+| BUG-04 | Cold start spawns two shells | `spawnInFlightRef` guard + `queuedCmdsRef` drain: a pending command arriving mid-spawn is queued instead of spawning a second shell, and the queue is flushed into the first shell. |
+| BUG-05 | Split multibyte sequences corrupt | `Utf8Decoder` keeps the incomplete tail between reads. Tests: every split point of a multibyte string, byte-at-a-time, truncated lead held, invalid bytes → U+FFFD **and never parked as pending**. |
+| BUG-06 | ~19 k IPC events per build log | Reader → bounded `sync_channel(256)` (backpressure) → flusher coalescing at 16 ms / 32 KB → `handoff-pty-data`. |
+| BUG-07 | Listener / PTY leaks on rapid toggle | `disposedRef` checked in every callback, single `initializedRef` mount path, all timeouts/rAF tracked in `timeoutsRef`/`flushRafRef` and cleared on unmount, every `spawnedIdsRef` id is `pty_kill`ed. |
+| BUG-08 | Shortcut routing inconsistent | `data-terminal-root` scope in `App` returns early for all chords except `Ctrl+\`` and `Ctrl+Alt+T`; terminal-side `attachCustomKeyEventHandler` owns copy/paste/search/tabs/`Ctrl+\`. |
+| BUG-09 | Hardcoded PowerShell 5.1 | `detect_shells()` → pwsh 7 → PS 5.1 → cmd → Git Bash → WSL, with `is_posix`; `pty_list_shells` exposes them to the shell picker; `agents::open_target("terminal")` uses `resolve_shell_profile` too. |
+| BUG-10 | Ctrl+click path non-functional | Custom `registerLinkProvider` resolves `path:line:col`, verifies existence with `pty_path_exists`, and opens via `open_workspace_file`. URLs go through `WebLinksAddon` → `open_target(..., "browser")`. |
+| BUG-11 | No cwd / title tracking | OSC 0/2 (title) and OSC 7 (cwd) handlers update the tab label and the status-line path per tab. |
+| BUG-12 | Light-theme contrast holes | `getTermTheme()` derives the whole xterm palette from `data-theme` / `data-accent`; a `MutationObserver` re-applies it live. |
+| BUG-13 | Feature gap | **Search** (`addon-search` + find bar, plain `Ctrl+F` now opens it), **context menu** (copy / paste / select-all / find / clear / duplicate / restart / close), copy-on-select on `mouseup`, middle-click paste, **Unicode11**, **WebGL** renderer (canvas fallback), bell, activity dot, double-click rename, middle-click close, restart-after-exit, per-tab shell selector, status line (`shell · cwd · cols×rows · UTF-8 · px · exit code`), per-terminal font size, `role="region"` + `aria-label` + arrow-key tab navigation — and **side-by-side splits** (see below). |
+| BUG-14 | Resize / initial size | `estimateGridSize` measures the real advance width on a canvas and uses xterm's `ceil(fontSize × lineHeight)` with correct padding, so the shell is born at the right size; drag handle is a visible 2 px line, double-click resets, **maximize/restore** button, height persisted **per workspace**. |
+| BUG-15 | Robustness backlog | Per-tab writer lock (no head-of-line blocking), poison-safe `map_err` on every lock, exit `code`/`reason`, `readText()` paste fallback in `clipboard.ts`, terminal no longer gated on `activeSession`, 10 unit tests, external opener de-hardcoded, web links routed externally. |
+
+### Splits (the one BUG-13 item that needed new design)
+
+- `TabItem.pane: 0 | 1`; `paneActive: [id|null, id|null]` + `focusedPane` replace the single
+  `activeTabId` (still derived as `paneActive[focusedPane]`, so ~30 call sites keep working).
+- `focusTab(id, pane?)` is the single entry point for activation; `cycleTab`, `closeTab` and
+  the tab strip all stay inside their own pane.
+- Two host divs + a draggable 4 px divider (`splitRatio`, clamped 0.2–0.8, double-click resets).
+  Both hosts are `ResizeObserver`-watched and refit independently; the visibility effect shows
+  each pane's own active tab.
+- `Ctrl+\` or the header button toggles: opening spawns a fresh shell straight into pane 1,
+  closing **moves** pane-1 tabs (and their live xterm elements, so scrollback survives) back
+  into pane 0 — no shell is killed.
+- A split that runs out of shells folds itself away; a stale pane-1 focus slot is healed.

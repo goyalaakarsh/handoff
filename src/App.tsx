@@ -860,6 +860,14 @@ export default function App() {
       "data-reduce-motion",
       appPrefs.reduceMotion ? "true" : "false"
     );
+    document.documentElement.setAttribute(
+      "data-density",
+      appPrefs.uiDensity || "comfortable"
+    );
+    document.documentElement.style.setProperty(
+      "--chat-font-size",
+      `${appPrefs.chatFontSize || 13}px`
+    );
     const ui = (appPrefs.uiFont || "Instrument Sans").trim();
     const code = (appPrefs.codeFont || "Geist Mono").trim();
     document.documentElement.style.setProperty(
@@ -1565,8 +1573,11 @@ export default function App() {
                 ? `${getProviderMeta(s.provider).label} hit an error in "${s.title}"`
                 : `${getProviderMeta(s.provider).label} finished "${s.title}"`;
               notify(msg);
+              const shouldNotify = hadError
+                ? appPrefsRef.current.notifyErrors
+                : appPrefsRef.current.notificationsEnabled;
               if (
-                appPrefsRef.current.notificationsEnabled &&
+                shouldNotify &&
                 typeof Notification !== "undefined" &&
                 Notification.permission === "granted"
               ) {
@@ -5841,6 +5852,15 @@ export default function App() {
           <TerminalPanel
             cwd={activeSession?.cwd ?? cfg.workspaces[0] ?? "E:\\Projects"}
             fontFamily={appPrefs.codeFont}
+            terminalPrefs={{
+              shellId: appPrefs.terminalShell,
+              fontSize: appPrefs.terminalFontSize,
+              cursorStyle: appPrefs.terminalCursorStyle,
+              cursorBlink: appPrefs.terminalCursorBlink,
+              scrollback: appPrefs.terminalScrollback,
+              lineHeight: appPrefs.terminalLineHeight,
+              copyOnSelect: appPrefs.terminalCopyOnSelect,
+            }}
             pendingCommand={pendingTermCmd}
             onPendingConsumed={() => setPendingTermCmd(null)}
             onOpenFile={(path, line) => openWorkspaceFile(path, line)}
@@ -5871,6 +5891,7 @@ export default function App() {
             onSidebarModeChange={setSidebarMode}
             prefs={appPrefs}
             onPrefsChange={setAppPrefs}
+            onResetPrefs={() => setAppPrefs(DEFAULT_APP_PREFS)}
             sessions={sessions}
             agents={agents}
             agyQuota={agyQuota}

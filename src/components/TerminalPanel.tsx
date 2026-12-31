@@ -6,10 +6,12 @@ import { FitAddon } from "@xterm/addon-fit";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import { SearchAddon } from "@xterm/addon-search";
 import { Unicode11Addon } from "@xterm/addon-unicode11";
+import { WebglAddon } from "@xterm/addon-webgl";
 import "@xterm/xterm/css/xterm.css";
 import {
   ChevronDown,
   ChevronUp,
+  Columns2,
   Copy,
   Eraser,
   Maximize2,
@@ -20,7 +22,7 @@ import {
   Terminal as TerminalIcon,
   X,
 } from "lucide-react";
-import { copyText } from "../clipboard";
+import { copyText, readText } from "../clipboard";
 import { getCurrentZoom } from "../zoom";
 import {
   DEFAULT_TERMINAL_H,
@@ -48,12 +50,16 @@ interface PtyExitPayload {
   reason?: string;
 }
 
+/** A terminal lives in one of at most two side-by-side panes. */
+type Pane = 0 | 1;
+
 interface TabItem {
   id: string;
   label: string;
   customName?: boolean;
   cwd: string;
   shell: ShellProfile;
+  pane: Pane;
   exited?: boolean;
   exitCode?: number | null;
   exitReason?: string;
@@ -69,9 +75,20 @@ interface ContextMenuState {
   tabId: string;
 }
 
+export interface TerminalPrefs {
+  shellId?: string;
+  fontSize?: number;
+  cursorStyle?: "bar" | "block" | "underline";
+  cursorBlink?: boolean;
+  scrollback?: number;
+  lineHeight?: number;
+  copyOnSelect?: boolean;
+}
+
 interface Props {
   cwd: string;
   fontFamily?: string;
+  terminalPrefs?: TerminalPrefs;
   pendingCommand?: { id: number; command: string } | null;
   onPendingConsumed?: () => void;
   onOpenFile?: (path: string, line?: number) => void;
@@ -184,14 +201,35 @@ function getTermTheme() {
   };
 }
 
-function estimateGridSize(host: HTMLDivElement | null, fontSize: number): { cols: number; rows: number } {
+function estimateGridSize(
+  host: HTMLDivElement | null,
+  fontSize: number,
+  fontStack: string,
+  lineHeight: number
+): { cols: number; rows: number } {
   if (!host) return { cols: 100, rows: 14 };
   const rect = host.getBoundingClientRect();
   if (rect.width < 40 || rect.height < 40) return { cols: 100, rows: 14 };
-  const charW = fontSize * 0.6;
-  const lineH = fontSize * 1.4;
-  const cols = Math.max(20, Math.min(400, Math.floor((rect.width - 16) / charW)));
-  const rows = Math.max(6, Math.min(160, Math.floor((rect.height - 12) / lineH)));
+  // Measure the real advance width instead of guessing `0.6em`, and use the
+  // same ceil() xterm applies, so the shell is born at the right size and the
+  // first prompt never has to reflow.
+  let charW = fontSize * 0.6;
+  const lineH = Math.ceil(fontSize * lineHeight);
+  try {
+    const canvas = document.createElement("canvas");
+    const ctx = canvas.getContext("2d");
+    if (ctx) {
+      ctx.font = `${fontSize}px ${fontStack}`;
+      const w = ctx.measureText("WWWWWWWWWW").width / 10;
+      if (Number.isFinite(w) && w > 0) charW = w;
+    }
+  } catch {
+    /* fall back to the 0.6em estimate */
+  }
+  const padX = 12; // px-1.5 on both sides
+  const padY = 8; // py-1 on both sides
+  const cols = Math.max(20, Math.min(400, Math.floor((rect.width - padX) / charW)));
+  const rows = Math.max(6, Math.min(160, Math.floor((rect.height - padY) / lineH)));
   return { cols, rows };
 }
 
@@ -241,6 +279,7 @@ interface TermEntry {
 export const TerminalPanel: React.FC<Props> = ({
   cwd,
   fontFamily,
+  terminalPrefs,
   pendingCommand,
   onPendingConsumed,
   onOpenFile,
@@ -248,17 +287,30 @@ export const TerminalPanel: React.FC<Props> = ({
   onClose,
 }) => {
   const [tabs, setTabs] = useState<TabItem[]>([]);
-  const [activeTabId, setActiveTabId] = useState<string | null>(null);
+  /** Which tab is showing in each pane (index = pane). */
+  const [paneActive, setPaneActive] = useState<[string | null, string | null]>([null, null]);
+  /** Which pane currently owns keyboard focus. */
+  const [focusedPane, setFocusedPane] = useState<Pane>(0);
+  const activeTabId = paneActive[focusedPane];
+  const [splitOpen, setSplitOpenState] = useState(false);
+  const [splitRatio, setSplitRatio] = useState(0.5);
   const [shells, setShells] = useState<ShellProfile[]>([]);
   const [defaultShellId, setDefaultShellId] = useState<string>(() => {
+    if (terminalPrefs?.shellId) return terminalPrefs.shellId;
     try {
       return localStorage.getItem(SHELL_PREF_KEY) || "";
     } catch {
       return "";
     }
   });
+  useEffect(() => {
+    if (terminalPrefs?.shellId !== undefined) {
+      setDefaultShellId(terminalPrefs.shellId);
+    }
+  }, [terminalPrefs?.shellId]);
   const [shellMenuOpen, setShellMenuOpen] = useState(false);
   const [fontSize, setFontSize] = useState<number>(() => {
+    if (typeof terminalPrefs?.fontSize === "number") return terminalPrefs.fontSize;
     try {
       const n = parseFloat(localStorage.getItem(FONT_SIZE_KEY) || String(DEFAULT_FONT_SIZE));
       return Number.isFinite(n)
@@ -268,6 +320,11 @@ export const TerminalPanel: React.FC<Props> = ({
       return DEFAULT_FONT_SIZE;
     }
   });
+  useEffect(() => {
+    if (typeof terminalPrefs?.fontSize === "number") {
+      setFontSize(Math.min(MAX_FONT_SIZE, Math.max(MIN_FONT_SIZE, terminalPrefs.fontSize)));
+    }
+  }, [terminalPrefs?.fontSize]);
   const [panelHeight, setPanelHeight] = useState<number>(() => loadSavedHeight(cwd));
   const [maximized, setMaximized] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
@@ -283,7 +340,8 @@ export const TerminalPanel: React.FC<Props> = ({
     ? maxAllowedHeight
     : Math.min(maxAllowedHeight, Math.max(MIN_TERMINAL_H, panelHeight));
 
-  const hostRef = useRef<HTMLDivElement | null>(null);
+  const viewportRef = useRef<HTMLDivElement | null>(null);
+  const paneHostRefs = useRef<(HTMLDivElement | null)[]>([null, null]);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const shellMenuRef = useRef<HTMLDivElement | null>(null);
   const termsRef = useRef<Map<string, TermEntry>>(new Map());
@@ -291,9 +349,17 @@ export const TerminalPanel: React.FC<Props> = ({
   const tabCwdRef = useRef<Map<string, string>>(new Map());
   const tabsRef = useRef<TabItem[]>([]);
   const activeTabIdRef = useRef<string | null>(null);
+  const paneActiveRef = useRef<[string | null, string | null]>([null, null]);
+  const focusedPaneRef = useRef<Pane>(0);
+  /** Mirrors `splitOpen` so callbacks can read it without a re-render. */
+  const splitOpenRef = useRef(false);
   const counterRef = useRef(0);
   const initializedRef = useRef(false);
   const disposedRef = useRef(false);
+  /** >0 while a `pty_spawn` is still in flight (prevents a 2nd shell). */
+  const spawnInFlightRef = useRef(0);
+  /** Commands handed over while the first shell is still coming up. */
+  const queuedCmdsRef = useRef<string[]>([]);
   const consumedPendingIdRef = useRef<number | null>(null);
   const pendingOutputRef = useRef<Map<string, string>>(new Map());
   const flushRafRef = useRef<number | null>(null);
@@ -302,11 +368,32 @@ export const TerminalPanel: React.FC<Props> = ({
 
   tabsRef.current = tabs;
   activeTabIdRef.current = activeTabId;
+  paneActiveRef.current = paneActive;
+  focusedPaneRef.current = focusedPane;
+
+  const setSplitOpen = useCallback((v: boolean) => {
+    splitOpenRef.current = v;
+    setSplitOpenState(v);
+  }, []);
 
   const showNotice = useCallback((msg: string) => {
     setNotice(msg);
     if (noticeTimerRef.current) window.clearTimeout(noticeTimerRef.current);
     noticeTimerRef.current = window.setTimeout(() => setNotice(null), 4000);
+  }, []);
+
+  /**
+   * Focus a tab, switching to the pane it lives in. `pane` may be supplied
+   * when the tab has not been committed to `tabsRef` yet (fresh spawn).
+   */
+  const focusTab = useCallback((id: string | null, pane?: Pane) => {
+    if (!id) return;
+    const p: Pane =
+      pane ?? (tabsRef.current.find((t) => t.id === id)?.pane ?? 0);
+    setFocusedPane(p);
+    setPaneActive((prev) =>
+      prev[p] === id ? prev : p === 0 ? [id, prev[1]] : [prev[0], id]
+    );
   }, []);
 
   // Load workspace-specific height when cwd changes
@@ -353,14 +440,20 @@ export const TerminalPanel: React.FC<Props> = ({
     }
     setTabs((prev) => {
       const idx = prev.findIndex((t) => t.id === tabId);
+      const closingPane: Pane = prev[idx]?.pane ?? 0;
       const next = prev.filter((t) => t.id !== tabId);
       if (activeTabIdRef.current === tabId) {
-        const pick = next[Math.min(idx, next.length - 1)]?.id ?? null;
-        setActiveTabId(pick);
+        // Stay inside the pane that lost the tab when it still has siblings.
+        const siblings = next.filter((t) => t.pane === closingPane);
+        const pick =
+          siblings[Math.min(Math.max(idx, 0), siblings.length - 1)]?.id ??
+          next[0]?.id ??
+          null;
+        focusTab(pick, closingPane);
       }
       return next;
     });
-  }, []);
+  }, [focusTab]);
 
   const openSearch = useCallback(() => {
     setSearchOpen(true);
@@ -371,16 +464,17 @@ export const TerminalPanel: React.FC<Props> = ({
   }, []);
 
   const cycleTab = useCallback((delta: number) => {
-    const list = tabsRef.current;
+    const pane = focusedPaneRef.current;
+    const list = tabsRef.current.filter((t) => t.pane === pane);
     if (list.length < 2) return;
     const cur = list.findIndex((t) => t.id === activeTabIdRef.current);
     const next = (cur + delta + list.length) % list.length;
-    setActiveTabId(list[next].id);
-  }, []);
+    focusTab(list[next].id, pane);
+  }, [focusTab]);
 
   const attachTermInstance = useCallback(
-    (tabId: string, initialCwd: string, shell: ShellProfile) => {
-      const host = hostRef.current;
+    (tabId: string, initialCwd: string, shell: ShellProfile, pane: Pane = 0) => {
+      const host = paneHostRefs.current[pane];
       if (!host || termsRef.current.has(tabId)) return termsRef.current.get(tabId);
 
       const el = document.createElement("div");
@@ -395,12 +489,12 @@ export const TerminalPanel: React.FC<Props> = ({
       const term = new Terminal({
         fontFamily: resolvedFont,
         fontSize,
-        lineHeight: 1.4,
-        cursorBlink: true,
-        cursorStyle: "bar",
+        lineHeight: terminalPrefs?.lineHeight ?? 1.4,
+        cursorBlink: terminalPrefs?.cursorBlink !== false,
+        cursorStyle: terminalPrefs?.cursorStyle ?? "bar",
         cursorWidth: 2,
         cursorInactiveStyle: "outline",
-        scrollback: 10000,
+        scrollback: terminalPrefs?.scrollback ?? 10000,
         smoothScrollDuration: 60,
         allowProposedApi: true,
         theme: getTermTheme(),
@@ -513,6 +607,14 @@ export const TerminalPanel: React.FC<Props> = ({
 
       term.open(el);
 
+      // Hardware-accelerated renderer. Falls back to the canvas renderer when
+      // WebGL is unavailable (GPU-blocked / headless WebView2).
+      try {
+        term.loadAddon(new WebglAddon());
+      } catch {
+        /* keep the default renderer */
+      }
+
       // Clean custom key handler:
       // - Ctrl+C copies selection AND clears it so next Ctrl+C sends SIGINT
       // - Ctrl+V is NOT intercepted so xterm handles native/bracketed paste exactly once!
@@ -539,12 +641,16 @@ export const TerminalPanel: React.FC<Props> = ({
         }
         if (ctrl && ev.shiftKey && key === "v") {
           ev.preventDefault();
-          navigator.clipboard
-            .readText()
-            .then((txt) => {
-              if (txt) term.paste(txt);
-            })
-            .catch(() => {});
+          readText().then((txt) => {
+            if (txt) term.paste(txt);
+          });
+          return false;
+        }
+        if (ctrl && !ev.shiftKey && !ev.altKey && key === "f") {
+          // xterm would swallow Ctrl+F as an ASCII control byte with no search
+          // behind it — give it a real meaning inside the terminal.
+          ev.preventDefault();
+          openSearch();
           return false;
         }
         if (ctrl && ev.shiftKey && key === "f") {
@@ -554,8 +660,14 @@ export const TerminalPanel: React.FC<Props> = ({
         }
         if (ctrl && ev.shiftKey && key === "t") {
           ev.preventDefault();
-          // Trigger via custom event to avoid stale closure
-          host.dispatchEvent(new CustomEvent("ho-term-new-tab"));
+          // Custom event avoids a stale closure over `createTab`
+          el.dispatchEvent(new CustomEvent("ho-term-new-tab", { bubbles: true }));
+          return false;
+        }
+        if (ctrl && ev.key === "\\") {
+          // Toggle the side-by-side split
+          ev.preventDefault();
+          el.dispatchEvent(new CustomEvent("ho-term-split", { bubbles: true }));
           return false;
         }
         if (ctrl && ev.shiftKey && key === "w") {
@@ -586,6 +698,39 @@ export const TerminalPanel: React.FC<Props> = ({
         setContextMenu({ x: ev.clientX, y: ev.clientY, tabId });
       });
 
+      // Copy-on-select: wait for mouse-up so a drag never clobbers the
+      // clipboard with a half-finished selection.
+      if (terminalPrefs?.copyOnSelect) {
+        el.addEventListener(
+          "mouseup",
+          () => {
+            const sel = term.getSelection();
+            if (sel) copyText(sel);
+          },
+          true
+        );
+      }
+
+      // Middle-click paste (suppress the browser autoscroll first).
+      el.addEventListener(
+        "mousedown",
+        (ev) => {
+          if (ev.button === 1) ev.preventDefault();
+        },
+        true
+      );
+      el.addEventListener(
+        "auxclick",
+        (ev) => {
+          if (ev.button !== 1) return;
+          ev.preventDefault();
+          readText().then((txt) => {
+            if (txt) term.paste(txt);
+          });
+        },
+        true
+      );
+
       // Only send input if shell is still alive
       term.onData((data) => {
         const cur = tabsRef.current.find((t) => t.id === tabId);
@@ -610,13 +755,29 @@ export const TerminalPanel: React.FC<Props> = ({
   );
 
   const createTab = useCallback(
-    async (opts?: { initialCmd?: string; shellId?: string; cwdOverride?: string; replaceTabId?: string }) => {
+    async (opts?: { initialCmd?: string; shellId?: string; cwdOverride?: string; replaceTabId?: string; pane?: Pane }) => {
+      spawnInFlightRef.current += 1;
+      // Tabs land in the focused pane; a split opened just now targets pane 1.
+      const pane: Pane =
+        opts?.pane ??
+        (opts?.replaceTabId
+          ? tabsRef.current.find((t) => t.id === opts.replaceTabId)?.pane
+          : undefined) ??
+        (splitOpenRef.current ? focusedPaneRef.current : 0);
       const targetCwd =
         opts?.cwdOverride ||
         (activeTabIdRef.current ? tabCwdRef.current.get(activeTabIdRef.current) : undefined) ||
         cwd;
       const chosenShellId = opts?.shellId || defaultShellId || undefined;
-      const dims = estimateGridSize(hostRef.current, fontSize);
+      const fontStack = fontFamily
+        ? `'${fontFamily}', 'Geist Mono', ui-monospace, SFMono-Regular, monospace`
+        : "'Geist Mono', ui-monospace, SFMono-Regular, monospace";
+      const dims = estimateGridSize(
+        paneHostRefs.current[pane],
+        fontSize,
+        fontStack,
+        terminalPrefs?.lineHeight ?? 1.4
+      );
 
       if (opts?.initialCmd && looksPosixOnly(opts.initialCmd)) {
         const matched = shells.find((s) => s.id === chosenShellId) ?? shells[0];
@@ -648,6 +809,7 @@ export const TerminalPanel: React.FC<Props> = ({
           label: `${res.shell.label} ${counterRef.current}`,
           cwd: res.cwd,
           shell: res.shell,
+          pane,
           cols: dims.cols,
           rows: dims.rows,
         };
@@ -656,6 +818,10 @@ export const TerminalPanel: React.FC<Props> = ({
           const oldId = opts.replaceTabId;
           spawnedIdsRef.current.delete(oldId);
           tabCwdRef.current.delete(oldId);
+          pendingOutputRef.current.delete(oldId);
+          // Always release the previous PTY — "Restart" on a live shell must
+          // not orphan its process tree.
+          invoke("pty_kill", { tabId: oldId }).catch(() => {});
           const oldInst = termsRef.current.get(oldId);
           if (oldInst) {
             oldInst.term.dispose();
@@ -666,11 +832,27 @@ export const TerminalPanel: React.FC<Props> = ({
         } else {
           setTabs((prev) => [...prev, newTab]);
         }
-        setActiveTabId(res.tab_id);
+        focusTab(res.tab_id, pane);
+
+        // Commands queued while this shell was starting up.
+        const queuedCmds = queuedCmdsRef.current.splice(0);
+        if (queuedCmds.length > 0) {
+          invoke("pty_write", {
+            tabId: res.tab_id,
+            data: queuedCmds.map((c) => `${c}\r\n`).join(""),
+          }).catch(() => {});
+        }
 
         scheduleTimeout(() => {
-          const inst = attachTermInstance(res.tab_id, res.cwd, res.shell);
-          if (inst) {
+          // The pane host may not be in the DOM yet right after a split opens.
+          const tryAttach = (attempt: number) => {
+            const inst = attachTermInstance(res.tab_id, res.cwd, res.shell, pane);
+            if (!inst) {
+              if (attempt < 40 && !disposedRef.current) {
+                scheduleTimeout(() => tryAttach(attempt + 1), 50);
+              }
+              return;
+            }
             // Flush any buffered output that arrived before attach
             const buffered = pendingOutputRef.current.get(res.tab_id);
             if (buffered) {
@@ -697,28 +879,92 @@ export const TerminalPanel: React.FC<Props> = ({
             } catch {
               /* ignore */
             }
-          }
+          };
+          tryAttach(0);
         }, 0);
 
         return res.tab_id;
       } catch (e) {
         showNotice(`Failed to spawn shell: ${String(e)}`);
         return null;
+      } finally {
+        spawnInFlightRef.current = Math.max(0, spawnInFlightRef.current - 1);
       }
     },
-    [cwd, defaultShellId, fontSize, shells, showNotice, attachTermInstance, scheduleTimeout]
+    [cwd, defaultShellId, fontSize, fontFamily, terminalPrefs?.lineHeight, shells, showNotice, attachTermInstance, scheduleTimeout, focusTab]
   );
 
-  // Listen for custom new-tab event dispatched from xterm key handler
+  /** Fold the right-hand pane back into pane 0 without killing any shell. */
+  const closeSplit = useCallback(() => {
+    setSplitOpen(false);
+    const host0 = paneHostRefs.current[0];
+    setTabs((prev) =>
+      prev.some((t) => t.pane === 1)
+        ? prev.map((t) => (t.pane === 1 ? { ...t, pane: 0 } : t))
+        : prev
+    );
+    // Move the live xterm elements across so their scrollback survives.
+    if (host0) {
+      for (const [id, inst] of termsRef.current) {
+        if (tabsRef.current.find((t) => t.id === id)?.pane === 1) {
+          host0.appendChild(inst.el);
+        }
+      }
+    }
+    const alive = (id: string | null) =>
+      id && tabsRef.current.some((t) => t.id === id) ? id : null;
+    const fallback =
+      alive(paneActiveRef.current[0]) ??
+      alive(paneActiveRef.current[1]) ??
+      tabsRef.current[0]?.id ??
+      null;
+    setPaneActive([fallback, null]);
+    setFocusedPane(0);
+  }, [setSplitOpen]);
+
+  const toggleSplit = useCallback(() => {
+    if (splitOpenRef.current) {
+      closeSplit();
+      return;
+    }
+    setSplitOpen(true);
+    void createTab({ pane: 1 });
+  }, [closeSplit, createTab, setSplitOpen]);
+
+  // A split with no shells in it is not a split — fold it away.
   useEffect(() => {
-    const host = hostRef.current;
-    if (!host) return;
-    const handler = () => {
-      createTab();
+    if (!splitOpen) return;
+    if (spawnInFlightRef.current > 0) return;
+    if (tabs.some((t) => t.pane === 1)) return;
+    closeSplit();
+  }, [splitOpen, tabs, closeSplit]);
+
+  // Pane 1 must never keep a stale focus slot once the split is gone.
+  useEffect(() => {
+    if (splitOpen) return;
+    setFocusedPane(0);
+    setPaneActive((prev) => {
+      const alive = (id: string | null) =>
+        id && tabsRef.current.some((t) => t.id === id) ? id : null;
+      const keep =
+        alive(prev[0]) ?? alive(prev[1]) ?? tabsRef.current[0]?.id ?? null;
+      return prev[1] === null && prev[0] === keep ? prev : [keep, null];
+    });
+  }, [splitOpen]);
+
+  // Listen for the custom events dispatched from the xterm key handler
+  useEffect(() => {
+    const vp = viewportRef.current;
+    if (!vp) return;
+    const onNew = () => createTab();
+    const onSplit = () => toggleSplit();
+    vp.addEventListener("ho-term-new-tab", onNew);
+    vp.addEventListener("ho-term-split", onSplit);
+    return () => {
+      vp.removeEventListener("ho-term-new-tab", onNew);
+      vp.removeEventListener("ho-term-split", onSplit);
     };
-    host.addEventListener("ho-term-new-tab", handler);
-    return () => host.removeEventListener("ho-term-new-tab", handler);
-  }, [createTab]);
+  }, [createTab, toggleSplit]);
 
   // Single initialization path on mount (fixes cold-start double-spawn race!)
   useEffect(() => {
@@ -732,6 +978,15 @@ export const TerminalPanel: React.FC<Props> = ({
     createTab({ initialCmd });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Never leave a dead panel: if the last tab is closed, bring a shell back.
+  useEffect(() => {
+    if (!initializedRef.current || disposedRef.current) return;
+    if (tabs.length > 0) return;
+    if (spawnInFlightRef.current > 0) return;
+    createTab({ pane: 0 });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tabs.length]);
 
   // Subsequent pending commands (when already mounted)
   useEffect(() => {
@@ -749,9 +1004,13 @@ export const TerminalPanel: React.FC<Props> = ({
       }
       invoke("pty_write", {
         tabId: targetId,
-        data: `${pendingCommand.command}${activeTab.shell.is_posix ? "\n" : "\r\n"}`,
+        data: `${pendingCommand.command}\r\n`,
       }).catch(() => {});
       termsRef.current.get(targetId)?.term.focus();
+    } else if (spawnInFlightRef.current > 0) {
+      // A shell is still coming up — hand the command over once it is ready
+      // instead of racing it with a second spawn.
+      queuedCmdsRef.current.push(pendingCommand.command);
     } else {
       createTab({ initialCmd: pendingCommand.command });
     }
@@ -833,15 +1092,21 @@ export const TerminalPanel: React.FC<Props> = ({
     };
   }, []);
 
-  // Switch visible tab element, clear activity dot, fit & focus
+  // Show each pane's active tab, then fit & focus the focused one
   useEffect(() => {
+    const activeOf = (p: Pane) => paneActiveRef.current[p];
     for (const [id, inst] of termsRef.current.entries()) {
-      inst.el.style.display = id === activeTabId ? "block" : "none";
-      if (id === activeTabId) {
+      const pane: Pane = tabsRef.current.find((t) => t.id === id)?.pane ?? 0;
+      inst.el.style.display = id === activeOf(pane) ? "block" : "none";
+    }
+    const tid = activeTabId;
+    if (tid) {
+      const inst = termsRef.current.get(tid);
+      if (inst) {
         try {
           inst.fit.fit();
           invoke("pty_resize", {
-            tabId: id,
+            tabId: tid,
             cols: inst.term.cols,
             rows: inst.term.rows,
           }).catch(() => {});
@@ -850,20 +1115,18 @@ export const TerminalPanel: React.FC<Props> = ({
           /* ignore */
         }
       }
-    }
-    if (activeTabId) {
       setTabs((prev) =>
-        prev.map((t) => (t.id === activeTabId && t.hasActivity ? { ...t, hasActivity: false } : t))
+        prev.map((t) => (t.id === tid && t.hasActivity ? { ...t, hasActivity: false } : t))
       );
     }
-  }, [activeTabId]);
+  }, [activeTabId, focusedPane, splitOpen]);
 
   // Auto-resize on container resize AND zoom changes
   useEffect(() => {
-    const host = hostRef.current;
-    if (!host) return;
-    const refit = () => {
-      const tid = activeTabIdRef.current;
+    const hosts = paneHostRefs.current.filter(Boolean) as HTMLDivElement[];
+    if (hosts.length === 0) return;
+    const refitPane = (p: Pane) => {
+      const tid = paneActiveRef.current[p];
       if (!tid) return;
       const inst = termsRef.current.get(tid);
       if (!inst) return;
@@ -883,17 +1146,21 @@ export const TerminalPanel: React.FC<Props> = ({
         /* ignore */
       }
     };
+    const refit = () => {
+      refitPane(0);
+      refitPane(1);
+    };
     const ro = new ResizeObserver(refit);
-    ro.observe(host);
+    for (const h of hosts) ro.observe(h);
     const onZoom = () => window.requestAnimationFrame(refit);
     window.addEventListener("handoff-zoom-change", onZoom);
     return () => {
       ro.disconnect();
       window.removeEventListener("handoff-zoom-change", onZoom);
     };
-  }, []);
+  }, [splitOpen, splitRatio]);
 
-  // Sync live font family & font size changes
+  // Sync live font family, size, cursor, lineHeight & scrollback changes
   useEffect(() => {
     const nextFont = fontFamily
       ? `'${fontFamily}', 'Geist Mono', ui-monospace, SFMono-Regular, monospace`
@@ -901,6 +1168,14 @@ export const TerminalPanel: React.FC<Props> = ({
     for (const inst of termsRef.current.values()) {
       inst.term.options.fontFamily = nextFont;
       inst.term.options.fontSize = fontSize;
+      if (terminalPrefs?.lineHeight) inst.term.options.lineHeight = terminalPrefs.lineHeight;
+      if (terminalPrefs?.cursorStyle) inst.term.options.cursorStyle = terminalPrefs.cursorStyle;
+      if (typeof terminalPrefs?.cursorBlink === "boolean") {
+        inst.term.options.cursorBlink = terminalPrefs.cursorBlink;
+      }
+      if (typeof terminalPrefs?.scrollback === "number") {
+        inst.term.options.scrollback = terminalPrefs.scrollback;
+      }
       try {
         inst.fit.fit();
       } catch {
@@ -912,7 +1187,14 @@ export const TerminalPanel: React.FC<Props> = ({
     } catch {
       /* ignore */
     }
-  }, [fontFamily, fontSize]);
+  }, [
+    fontFamily,
+    fontSize,
+    terminalPrefs?.lineHeight,
+    terminalPrefs?.cursorStyle,
+    terminalPrefs?.cursorBlink,
+    terminalPrefs?.scrollback,
+  ]);
 
   // Sync xterm theme when data-theme or data-accent changes
   useEffect(() => {
@@ -1027,6 +1309,25 @@ export const TerminalPanel: React.FC<Props> = ({
     window.addEventListener("mouseup", onUp);
   };
 
+  const startSplitDrag = (e: React.MouseEvent) => {
+    e.preventDefault();
+    const vp = viewportRef.current;
+    if (!vp) return;
+    const rect = vp.getBoundingClientRect();
+    const apply = (clientX: number) => {
+      if (rect.width <= 0) return;
+      const r = (clientX - rect.left) / rect.width;
+      setSplitRatio(Math.min(0.8, Math.max(0.2, r)));
+    };
+    const onMove = (ev: MouseEvent) => apply(ev.clientX);
+    const onUp = () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  };
+
   const resetHeight = () => {
     setMaximized(false);
     const next = Math.min(maxAllowedHeight, DEFAULT_TERMINAL_H);
@@ -1050,11 +1351,11 @@ export const TerminalPanel: React.FC<Props> = ({
     if (e.key === "ArrowRight") {
       e.preventDefault();
       const next = tabs[(idx + 1) % tabs.length];
-      if (next) setActiveTabId(next.id);
+      if (next) focusTab(next.id);
     } else if (e.key === "ArrowLeft") {
       e.preventDefault();
       const next = tabs[(idx - 1 + tabs.length) % tabs.length];
-      if (next) setActiveTabId(next.id);
+      if (next) focusTab(next.id);
     }
   };
 
@@ -1099,8 +1400,15 @@ export const TerminalPanel: React.FC<Props> = ({
         >
           <TerminalIcon size={12} className="ml-1 shrink-0 text-accent-400" />
           {tabs.map((t, idx) => (
+            <React.Fragment key={t.id}>
+              {splitOpen && t.pane === 1 && tabs[idx - 1]?.pane === 0 && (
+                <span
+                  aria-hidden
+                  className="mx-0.5 h-4 w-px shrink-0 bg-zinc-700"
+                  title="Split boundary"
+                />
+              )}
             <div
-              key={t.id}
               onMouseDown={(e) => {
                 if (e.button === 1) {
                   e.preventDefault();
@@ -1116,6 +1424,8 @@ export const TerminalPanel: React.FC<Props> = ({
                   ? "bg-amber-500/20 text-amber-200"
                   : t.id === activeTabId
                   ? "bg-zinc-800 text-zinc-100"
+                  : paneActive[t.pane] === t.id
+                  ? "bg-zinc-800/50 text-zinc-300"
                   : "text-zinc-400 hover:bg-zinc-800/50 hover:text-zinc-200"
               }`}
             >
@@ -1136,7 +1446,7 @@ export const TerminalPanel: React.FC<Props> = ({
                   type="button"
                   role="tab"
                   aria-selected={t.id === activeTabId}
-                  onClick={() => setActiveTabId(t.id)}
+                  onClick={() => focusTab(t.id)}
                   onDoubleClick={() => {
                     setRenamingTabId(t.id);
                     setRenameDraft(t.label);
@@ -1181,6 +1491,7 @@ export const TerminalPanel: React.FC<Props> = ({
                 <X size={10} />
               </button>
             </div>
+            </React.Fragment>
           ))}
 
           {/* New tab + shell selector */}
@@ -1256,6 +1567,23 @@ export const TerminalPanel: React.FC<Props> = ({
             title="Find in terminal (Ctrl+Shift+F)"
           >
             <Search size={11} />
+          </button>
+          <button
+            type="button"
+            onClick={toggleSplit}
+            className={`rounded p-1 transition ${
+              splitOpen
+                ? "bg-zinc-800 text-accent-400"
+                : "text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
+            }`}
+            title={
+              splitOpen
+                ? "Close split (Ctrl+\\)"
+                : "Split terminal side-by-side (Ctrl+\\)"
+            }
+            aria-pressed={splitOpen}
+          >
+            <Columns2 size={11} />
           </button>
           <button
             type="button"
@@ -1375,8 +1703,35 @@ export const TerminalPanel: React.FC<Props> = ({
         </div>
       )}
 
-      {/* Terminal viewport */}
-      <div ref={hostRef} className="min-h-0 flex-1 overflow-hidden px-1.5 py-1" />
+      {/* Terminal viewport (one or two side-by-side panes) */}
+      <div ref={viewportRef} className="flex min-h-0 flex-1 overflow-hidden">
+        <div
+          ref={(el) => {
+            paneHostRefs.current[0] = el;
+          }}
+          style={splitOpen ? { width: `${Math.round(splitRatio * 100)}%` } : undefined}
+          className={`min-h-0 overflow-hidden px-1.5 py-1 ${splitOpen ? "shrink-0" : "flex-1"}`}
+        />
+        {splitOpen && (
+          <>
+            <div
+              role="separator"
+              aria-orientation="vertical"
+              aria-label="Resize terminal split (double-click to reset)"
+              title="Drag to resize split · Double-click to reset"
+              onMouseDown={startSplitDrag}
+              onDoubleClick={() => setSplitRatio(0.5)}
+              className="group/vspl w-1 shrink-0 cursor-col-resize bg-zinc-800/80 hover:bg-accent-500/70"
+            />
+            <div
+              ref={(el) => {
+                paneHostRefs.current[1] = el;
+              }}
+              className="min-h-0 flex-1 overflow-hidden px-1.5 py-1"
+            />
+          </>
+        )}
+      </div>
 
       {/* Compact status line */}
       <div className="flex h-[20px] shrink-0 items-center justify-between gap-2 border-t border-zinc-800/70 bg-zinc-900/40 px-2.5 font-mono text-[10px] text-zinc-500">
@@ -1446,12 +1801,9 @@ export const TerminalPanel: React.FC<Props> = ({
             type="button"
             onClick={() => {
               const inst = termsRef.current.get(contextMenu.tabId);
-              navigator.clipboard
-                .readText()
-                .then((txt) => {
-                  if (txt) inst?.term.paste(txt);
-                })
-                .catch(() => {});
+              readText().then((txt) => {
+                if (txt) inst?.term.paste(txt);
+              });
               setContextMenu(null);
             }}
             className="flex w-full items-center justify-between px-3 py-1.5 hover:bg-zinc-800"
@@ -1472,7 +1824,7 @@ export const TerminalPanel: React.FC<Props> = ({
           <button
             type="button"
             onClick={() => {
-              setActiveTabId(contextMenu.tabId);
+              focusTab(contextMenu.tabId);
               openSearch();
               setContextMenu(null);
             }}
@@ -1496,7 +1848,7 @@ export const TerminalPanel: React.FC<Props> = ({
             type="button"
             onClick={() => {
               const t = tabs.find((x) => x.id === contextMenu.tabId);
-              createTab({ shellId: t?.shell.id, cwdOverride: t?.cwd });
+              createTab({ shellId: t?.shell.id, cwdOverride: t?.cwd, pane: t?.pane });
               setContextMenu(null);
             }}
             className="flex w-full items-center px-3 py-1.5 hover:bg-zinc-800"

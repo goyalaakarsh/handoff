@@ -48,7 +48,10 @@ pub struct PtyDataEvent {
 #[derive(Debug, Clone, Serialize)]
 pub struct PtyExitEvent {
     pub tab_id: String,
-    pub code: u32,
+    /// `None` when the exit status could not be determined.
+    pub code: Option<u32>,
+    /// `exited` | `error`
+    pub reason: String,
     pub success: bool,
 }
 
@@ -56,22 +59,24 @@ pub struct PtyExitEvent {
 #[derive(Debug, Clone, Serialize)]
 pub struct PtySpawnResult {
     pub tab_id: String,
-    /// Shell id: `pwsh` | `powershell` | `cmd` | `bash` | `wsl` | `sh`
-    pub shell: String,
-    /// Human readable shell name, e.g. `PowerShell 7 · pwsh`.
-    pub label: String,
-    pub shell_exe: String,
+    /// The shell that was actually launched.
+    pub shell: ShellProfile,
+    /// Directory the shell was started in (requested cwd, or the process cwd).
+    pub cwd: String,
     pub pid: u32,
 }
 
 /// One selectable shell. Serialized to the frontend by `pty_list_shells`.
 #[derive(Debug, Clone, Serialize)]
 pub struct ShellProfile {
+    /// `pwsh` | `powershell` | `cmd` | `bash` | `wsl` | `sh`
     pub id: String,
+    /// Human readable name, e.g. `PowerShell 7 · pwsh`.
+    pub label: String,
     pub program: String,
     pub args: Vec<String>,
-    pub label: String,
-    pub available: bool,
+    /// True when the shell speaks POSIX syntax (`&&`, `export`, `mkdir -p`…).
+    pub is_posix: bool,
 }
 
 struct PtyTab {
@@ -84,7 +89,7 @@ struct PtyTab {
 
 enum OutMsg {
     Data(String),
-    Exit(u32),
+    Exit(Option<u32>),
 }
 
 #[derive(Clone, Default)]
@@ -197,52 +202,59 @@ fn bash_path() -> Option<PathBuf> {
     which("bash.exe")
 }
 
-fn profile(id: &str, path: Option<PathBuf>, args: &[&str], label: &str) -> ShellProfile {
-    ShellProfile {
+fn profile(
+    id: &str,
+    path: Option<PathBuf>,
+    args: &[&str],
+    label: &str,
+    is_posix: bool,
+) -> Option<ShellProfile> {
+    path.map(|p| ShellProfile {
         id: id.to_string(),
-        program: path
-            .as_ref()
-            .map(|p| p.to_string_lossy().into_owned())
-            .unwrap_or_default(),
-        args: args.iter().map(|s| s.to_string()).collect(),
         label: label.to_string(),
-        available: path.is_some(),
-    }
+        program: p.to_string_lossy().into_owned(),
+        args: args.iter().map(|s| s.to_string()).collect(),
+        is_posix,
+    })
 }
 
-/// Every shell we know how to drive, best-first.
+/// Every **available** shell we know how to drive, best-first.
 pub fn detect_shells() -> Vec<ShellProfile> {
-    vec![
-        profile("pwsh", pwsh_path(), &["-NoLogo"], "PowerShell 7 · pwsh"),
+    [
+        profile("pwsh", pwsh_path(), &["-NoLogo"], "PowerShell 7 · pwsh", false),
         profile(
             "powershell",
             which("powershell.exe"),
             &["-NoLogo"],
             "Windows PowerShell 5.1",
+            false,
         ),
-        profile("cmd", which("cmd.exe"), &[], "Command Prompt"),
-        profile("bash", bash_path(), &["--login"], "Git Bash"),
-        profile("wsl", which("wsl.exe"), &[], "WSL"),
+        profile("cmd", which("cmd.exe"), &[], "Command Prompt", false),
+        profile("bash", bash_path(), &["--login"], "Git Bash", true),
+        profile("wsl", which("wsl.exe"), &[], "WSL", true),
     ]
+    .into_iter()
+    .flatten()
+    .collect()
 }
 
-/// Resolve a requested shell id (or the best available default).
+/// Resolve a requested shell id, or the best available default.
 pub fn resolve_shell_profile(id: Option<&str>) -> ShellProfile {
     let all = detect_shells();
     if let Some(want) = id {
-        if let Some(s) = all.iter().find(|s| s.available && s.id == want) {
+        if let Some(s) = all.iter().find(|s| s.id == want) {
             return s.clone();
         }
     }
-    if let Some(s) = all.into_iter().find(|s| s.available) {
-        return s;
+    if let Some(s) = all.first() {
+        return s.clone();
     }
     ShellProfile {
         id: "sh".to_string(),
+        label: "Default shell".to_string(),
         program: std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into()),
         args: Vec::new(),
-        label: "Default shell".to_string(),
-        available: true,
+        is_posix: true,
     }
 }
 
@@ -291,9 +303,19 @@ impl PtyManager {
         for a in &shell.args {
             cmd.arg(a);
         }
-        if !cwd.trim().is_empty() && Path::new(cwd).is_dir() {
-            cmd.cwd(cwd);
+        let start_cwd = if !cwd.trim().is_empty() && Path::new(cwd).is_dir() {
+            Some(cwd.to_string())
+        } else {
+            None
+        };
+        if let Some(c) = &start_cwd {
+            cmd.cwd(c);
         }
+        let reported_cwd = start_cwd.clone().unwrap_or_else(|| {
+            std::env::current_dir()
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_else(|_| cwd.to_string())
+        });
 
         let child = pair
             .slave
@@ -315,7 +337,7 @@ impl PtyManager {
 
         let tab_id = format!("pty-{}", uuid::Uuid::new_v4());
         {
-            let mut map = self.tabs.lock().unwrap();
+            let mut map = self.tabs.lock().map_err(|e| e.to_string())?;
             map.insert(
                 tab_id.clone(),
                 PtyTab {
@@ -387,7 +409,12 @@ impl PtyManager {
                                 PtyExitEvent {
                                     tab_id: tid.clone(),
                                     code,
-                                    success: code == 0,
+                                    reason: if code.is_some() {
+                                        "exited".to_string()
+                                    } else {
+                                        "error".to_string()
+                                    },
+                                    success: code == Some(0),
                                 },
                             );
                             break;
@@ -415,18 +442,18 @@ impl PtyManager {
             let tabs_ref = self.tabs.clone();
             let eof = reader_eof.clone();
             std::thread::spawn(move || {
-                let code = loop {
+                let code: Option<u32> = loop {
                     let mut guard = match child.lock() {
                         Ok(g) => g,
-                        Err(_) => break 0u32,
+                        Err(_) => break None,
                     };
                     match guard.try_wait() {
-                        Ok(Some(status)) => break status.exit_code(),
+                        Ok(Some(status)) => break Some(status.exit_code()),
                         Ok(None) => {
                             drop(guard);
                             std::thread::sleep(WAIT_POLL);
                         }
-                        Err(_) => break 0u32,
+                        Err(_) => break None,
                     }
                 };
                 // Let the shell's final output reach the reader first.
@@ -445,9 +472,8 @@ impl PtyManager {
 
         Ok(PtySpawnResult {
             tab_id,
-            shell: shell.id,
-            label: shell.label,
-            shell_exe: shell.program,
+            shell,
+            cwd: reported_cwd,
             pid,
         })
     }
@@ -562,12 +588,20 @@ mod tests {
     #[test]
     fn utf8_decoder_replaces_invalid_bytes() {
         let mut d = Utf8Decoder::default();
-        // Lone continuation byte, then a truncated 3-byte sequence.
+        // The lone continuation byte is invalid; the truncated 3-byte sequence
+        // after it is a *valid prefix* and must be held, not flushed as garbage.
         let out = d.feed(&[0x80, 0xE6, 0x97]);
-        assert_eq!(out, "\u{FFFD}\u{FFFD}");
+        assert_eq!(out, "\u{FFFD}");
+        assert_eq!(d.pending, vec![0xE6, 0x97]);
         // Completing the sequence yields the real character.
         assert_eq!(d.feed(&[0xA5]), "日");
         assert!(d.pending.is_empty());
+        // A genuinely broken sequence must degrade to U+FFFD and, crucially,
+        // must never be parked in `pending` (that would stall the stream).
+        let mut d2 = Utf8Decoder::default();
+        let out = d2.feed(&[0xE6, 0x28, 0xA1]);
+        assert!(out.chars().any(|c| c == '\u{FFFD}'), "expected U+FFFD in {out:?}");
+        assert!(d2.pending.is_empty(), "invalid bytes must not be held as pending");
     }
 
     #[test]
@@ -594,11 +628,17 @@ mod tests {
     fn shell_catalog_is_ordered_best_first() {
         let shells = detect_shells();
         let ids: Vec<&str> = shells.iter().map(|s| s.id.as_str()).collect();
-        assert_eq!(ids, vec!["pwsh", "powershell", "cmd", "bash", "wsl"]);
+        let expected = ["pwsh", "powershell", "cmd", "bash", "wsl"];
+        let filtered: Vec<&str> = expected
+            .iter()
+            .copied()
+            .filter(|id| ids.contains(id))
+            .collect();
+        assert_eq!(ids, filtered, "available shells must stay best-first");
         // PowerShell 5.1 must never outrank pwsh when both exist.
         if let (Some(a), Some(b)) = (
-            shells.iter().position(|s| s.id == "pwsh" && s.available),
-            shells.iter().position(|s| s.id == "powershell" && s.available),
+            shells.iter().position(|s| s.id == "pwsh"),
+            shells.iter().position(|s| s.id == "powershell"),
         ) {
             assert!(a < b);
         }
@@ -607,10 +647,24 @@ mod tests {
     #[test]
     fn shell_resolution_prefers_default_when_id_unknown() {
         let resolved = resolve_shell_profile(Some("does-not-exist"));
-        assert!(resolved.available);
         assert!(!resolved.program.is_empty());
         let fallback = resolve_shell_profile(None);
         assert_eq!(fallback.id, resolved.id);
+        // An explicit, available id must be honoured.
+        let shells = detect_shells();
+        if let Some(first) = shells.first() {
+            assert_eq!(resolve_shell_profile(Some(&first.id)).id, first.id);
+        }
+    }
+
+    #[test]
+    fn posix_flag_matches_shell_family() {
+        for s in detect_shells() {
+            let expect_posix = matches!(s.id.as_str(), "bash" | "wsl" | "sh");
+            assert_eq!(s.is_posix, expect_posix, "shell {}", s.id);
+            assert!(!s.label.is_empty());
+            assert!(!s.program.is_empty());
+        }
     }
 
     #[test]
