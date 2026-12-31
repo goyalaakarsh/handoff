@@ -18,6 +18,7 @@ import {
   Search,
   SlidersHorizontal,
   Split,
+  Star,
   Trash2,
   X,
 } from "lucide-react";
@@ -178,6 +179,7 @@ export const Sidebar: React.FC<Props> = React.memo(({
     }, 380);
   };
   const [filterMenuOpen, setFilterMenuOpen] = React.useState(false);
+  const [onlyStarred, setOnlyStarred] = React.useState(false);
   const filterMenuRef = React.useRef<HTMLDivElement>(null);
 
   React.useEffect(() => {
@@ -344,7 +346,13 @@ export const Sidebar: React.FC<Props> = React.memo(({
         ) : (
           <span className="min-w-0 flex-1 truncate">{s.title}</span>
         )}
-        {s.pinned && !isRenaming && <Pin size={9} className="shrink-0 text-accent-400/80" />}
+        {s.pinned && !isRenaming && (
+          <Star
+            size={10}
+            className="shrink-0 fill-amber-400 text-amber-400 group-hover:hidden group-focus-within:hidden"
+            aria-label="Starred"
+          />
+        )}
         {s.queue.length > 0 && !isRenaming && (
           <span className="shrink-0 rounded bg-amber-500/20 px-1 font-mono text-[9px] text-amber-300">
             {s.queue.length}
@@ -354,6 +362,22 @@ export const Sidebar: React.FC<Props> = React.memo(({
           <span className="shrink-0 font-mono text-[11px] text-zinc-500 group-hover:hidden group-focus-within:hidden">
             {relativeTime(s.updatedAt ?? s.createdAt)}
           </span>
+        )}
+        {!isRenaming && onTogglePin && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onTogglePin(s.id);
+            }}
+            aria-label={s.pinned ? "Unstar chat" : "Star chat"}
+            title={s.pinned ? "Unstar chat (Ctrl+D)" : "Star chat (Ctrl+D)"}
+            className={`hidden h-5 w-5 shrink-0 items-center justify-center rounded transition-colors hover:bg-zinc-700/70 group-hover:flex group-focus-within:flex ${
+              s.pinned ? "text-amber-400" : "text-zinc-500 hover:text-amber-300"
+            }`}
+          >
+            <Star size={11} className={s.pinned ? "fill-amber-400" : ""} />
+          </button>
         )}
         {!isRenaming && (
           <div
@@ -459,6 +483,9 @@ export const Sidebar: React.FC<Props> = React.memo(({
         >
           <Plus size={13} strokeWidth={2.5} className="shrink-0" />
           <span className="whitespace-nowrap">New session</span>
+          <kbd className="ml-auto hidden rounded bg-zinc-950/15 px-1 py-0.5 font-mono text-[9px] font-medium text-zinc-950/70 @[250px]:inline-flex">
+            ^⇧N
+          </kbd>
         </button>
 
         {/* Search + group toggle */}
@@ -497,12 +524,41 @@ export const Sidebar: React.FC<Props> = React.memo(({
               {mode === "status" ? "Activity" : "Workspaces"}
             </button>
           ))}
+          <button
+            type="button"
+            onClick={() => setOnlyStarred((v) => !v)}
+            aria-pressed={onlyStarred}
+            title="Show starred chats only"
+            className={`inline-flex items-center justify-center gap-1 rounded-md px-2 py-1.5 font-medium transition ${
+              onlyStarred
+                ? "bg-amber-500/20 text-amber-300 ring-1 ring-amber-500/40"
+                : "text-zinc-400 hover:text-zinc-200"
+            }`}
+          >
+            <Star size={11} className={onlyStarred ? "fill-amber-400" : ""} />
+          </button>
         </div>
       </div>
 
       {/* Session list */}
       <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
-        {sidebarMode === "status" ? (
+        {onlyStarred ? (
+          <div className="space-y-0.5">
+            <div className="px-2 pb-0.5 text-[10px] font-medium uppercase tracking-wider text-amber-400/90">
+              Starred
+            </div>
+            {groupedSessions.flatMap(([, list]) => list).filter((x) => x.pinned).length === 0 ? (
+              <div className="px-2 py-4 text-center text-[11px] text-zinc-500">
+                No starred chats yet. Click the star icon or press Ctrl+D.
+              </div>
+            ) : (
+              groupedSessions
+                .flatMap(([, list]) => list)
+                .filter((x) => x.pinned)
+                .map(renderRow)
+            )}
+          </div>
+        ) : sidebarMode === "status" ? (
           <div className="space-y-3">
             {statusBuckets.map((b) => (
               <div key={b.key} className="space-y-0.5">

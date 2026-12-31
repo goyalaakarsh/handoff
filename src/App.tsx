@@ -735,6 +735,7 @@ export default function App() {
   const [changesExpanded, setChangesExpanded] = useState(false);
   const [dismissedChangesKey, setDismissedChangesKey] = useState("");
   const [stepsExpanded, setStepsExpanded] = useState(false);
+  const [tasksExpanded, setTasksExpanded] = useState(false);
   const [dismissedStepsKey, setDismissedStepsKey] = useState("");
   const [byokProviders, setByokProviders] = useState<
     { id: string; label: string; default_model: string }[]
@@ -791,6 +792,7 @@ export default function App() {
   const closedStackRef = useRef<AgentSession[]>([]);
   const [isNearBottom, setIsNearBottom] = useState(true);
   const isNearBottomRef = useRef(true);
+  const [isNearTop, setIsNearTop] = useState(true);
   const [activePromptIdx, setActivePromptIdx] = useState(0);
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
   const [copiedUserMsgId, setCopiedUserMsgId] = useState<string | null>(null);
@@ -1093,14 +1095,42 @@ export default function App() {
     });
   }, [sessions]);
 
+  const restoreClipBundleIfMatch = useCallback(
+    (rawPasted: string) => {
+      const norm = (s: string) => s.replace(/\r\n/g, "\n").trim();
+      const pastedNorm = norm(rawPasted);
+      if (!pastedNorm) return;
+      let bundle = promptClipBundleRef.current;
+      if (!bundle) {
+        try {
+          const saved = localStorage.getItem("ho_clip_bundle_v1");
+          if (saved) bundle = JSON.parse(saved);
+        } catch {
+          bundle = null;
+        }
+      }
+      if (bundle && bundle.attachments.length > 0 && pastedNorm === norm(bundle.text)) {
+        setAttachments((prev) => Array.from(new Set([...prev, ...bundle.attachments])));
+        notify(`Restored ${bundle.attachments.length} attachment${bundle.attachments.length === 1 ? "" : "s"}`);
+      }
+    },
+    [setAttachments, notify]
+  );
+
+  useEffect(() => {
+    const onCtxPaste = (ev: Event) => {
+      const txt = (ev as CustomEvent<string>).detail;
+      if (typeof txt === "string") restoreClipBundleIfMatch(txt);
+    };
+    window.addEventListener("handoff-clipboard-paste", onCtxPaste);
+    return () => window.removeEventListener("handoff-clipboard-paste", onCtxPaste);
+  }, [restoreClipBundleIfMatch]);
+
   const handleComposerPaste = useCallback(
     async (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
-      // Restore full prompt bundle (text + attachments) copied from inside Handoff!
+      // Restore full prompt bundle (text + attachments) copied from inside Handoff.
       const pastedText = e.clipboardData?.getData("text/plain") ?? "";
-      const bundle = promptClipBundleRef.current;
-      if (bundle && bundle.attachments.length > 0 && pastedText === bundle.text) {
-        setAttachments((prev) => Array.from(new Set([...prev, ...bundle.attachments])));
-      }
+      restoreClipBundleIfMatch(pastedText);
       const trimmedPaste = pastedText.trim();
       if (
         appPrefs.autoOfferUrlAttach !== false &&
@@ -1732,10 +1762,18 @@ export default function App() {
             }
           } else if (p.kind === "error") {
             const clean = formatReadableError(p.content);
+            const lowerErr = clean.toLowerCase();
+            // Ignore non-fatal background-task idle notices so normal replies are never marked red.
+            if (
+              lowerErr.includes("root agent idle; waiting for") ||
+              lowerErr.includes("waiting for background task")
+            ) {
+              continue;
+            }
             if (clean && !last.text.includes(clean)) {
               mArr[mArr.length - 1] = {
                 ...last,
-                text: last.text ? `${last.text}\n${clean}` : clean,
+                text: last.text ? `${last.text}\n\n${clean}` : clean,
                 error: true,
               };
             }
@@ -2098,6 +2136,20 @@ export default function App() {
         e.preventDefault();
         setHeaderRenameDraft(activeSession.title);
         setHeaderRenaming(true);
+      } else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "d" && activeSession) {
+        e.preventDefault();
+        const next = !activeSession.pinned;
+        updateActiveSession({ pinned: next });
+        notify(next ? "Starred chat" : "Removed star");
+      } else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key === "Home" && chatScrollRef.current) {
+        e.preventDefault();
+        isNearBottomRef.current = false;
+        chatScrollRef.current.scrollTo({ top: 0, behavior: "smooth" });
+      } else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key === "End" && chatScrollRef.current) {
+        e.preventDefault();
+        isNearBottomRef.current = true;
+        setIsNearBottom(true);
+        chatScrollRef.current.scrollTo({ top: chatScrollRef.current.scrollHeight, behavior: "smooth" });
       } else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "p") {
         e.preventDefault();
         setInspectorTab("files");
@@ -3779,7 +3831,10 @@ export default function App() {
                     className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-zinc-200 hover:bg-zinc-800"
                   >
                     <Pin size={12} className="text-zinc-400" />{" "}
-                    {activeSession.pinned ? "Unpin" : "Pin"}
+                    {activeSession.pinned ? "Unstar" : "Star"}
+                    <kbd className="ml-auto rounded bg-zinc-800 px-1 py-0.5 font-mono text-[9.5px] text-zinc-400">
+                      Ctrl+D
+                    </kbd>
                   </button>
                   <button
                     onClick={() => forkSession(activeSession)}
@@ -3868,6 +3923,7 @@ export default function App() {
         >
           {activeSession && activeSession.messages.length > 0 && (
             <PromptDotsNav
+              title={activeSession.title}
               messages={activeSession.messages}
               activeIndex={activePromptIdx}
               onJump={(msgId, idx) => {
@@ -3877,6 +3933,22 @@ export default function App() {
                 if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
               }}
             />
+          )}
+          {!isNearTop && activeSession && activeSession.messages.length > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                isNearBottomRef.current = false;
+                if (chatScrollRef.current) {
+                  chatScrollRef.current.scrollTo({ top: 0, behavior: "smooth" });
+                }
+              }}
+              aria-label="Jump to top"
+              title="Jump to top (Ctrl+Home)"
+              className="absolute left-1/2 top-3 z-20 flex h-8 w-8 -translate-x-1/2 items-center justify-center rounded-full border border-zinc-700 bg-zinc-900/95 text-zinc-200 shadow-lg transition hover:bg-zinc-800 hover:text-white"
+            >
+              <ArrowUp size={15} />
+            </button>
           )}
           {findOpen && (
             <div className="absolute right-6 top-3 z-30 flex items-center gap-1.5 rounded-xl border border-zinc-700 bg-zinc-900/95 px-2.5 py-1.5 shadow-xl backdrop-blur-sm">
@@ -3915,8 +3987,10 @@ export default function App() {
               const el = e.currentTarget;
               const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
               const near = dist < 80;
+              const nearTop = el.scrollTop < 120;
               isNearBottomRef.current = near;
               setIsNearBottom((prev) => (prev === near ? prev : near));
+              setIsNearTop((prev) => (prev === nearTop ? prev : nearTop));
             }}
             className={
               !activeSession || activeSession.messages.length === 0
@@ -3960,7 +4034,7 @@ export default function App() {
                           ))}
                         </div>
                       ) : null}
-                      <div className="max-w-[88%] rounded-2xl bg-zinc-900 px-4 py-3 text-[13.5px] leading-[1.68] text-zinc-100 ring-1 ring-zinc-800/80 sm:max-w-[82%]">
+                      <div className="max-w-[88%] whitespace-pre-wrap break-words rounded-2xl bg-zinc-900 px-4 py-3 text-[13.5px] leading-[1.68] text-zinc-100 ring-1 ring-zinc-800/80 sm:max-w-[82%]">
                         {m.text}
                       </div>
                       <div className="flex items-center gap-1 opacity-0 transition group-hover:opacity-100">
@@ -3969,12 +4043,23 @@ export default function App() {
                           onClick={() => {
                             copyText(m.text);
                             if (m.attachments && m.attachments.length > 0) {
-                              promptClipBundleRef.current = {
+                              const bundle = {
                                 text: m.text,
                                 attachments: [...m.attachments],
                               };
+                              promptClipBundleRef.current = bundle;
+                              try {
+                                localStorage.setItem("ho_clip_bundle_v1", JSON.stringify(bundle));
+                              } catch {
+                                /* ignore */
+                              }
                             } else {
                               promptClipBundleRef.current = null;
+                              try {
+                                localStorage.removeItem("ho_clip_bundle_v1");
+                              } catch {
+                                /* ignore */
+                              }
                             }
                             setCopiedUserMsgId(m.id);
                             window.setTimeout(
@@ -4390,6 +4475,7 @@ export default function App() {
                     }
                   }}
                   aria-label="Jump to bottom"
+                  title="Jump to bottom (Ctrl+End)"
                   className="absolute -top-10 left-1/2 z-20 flex h-8 w-8 -translate-x-1/2 items-center justify-center rounded-full border border-zinc-700 bg-zinc-900 text-zinc-200 shadow-lg transition hover:bg-zinc-800 hover:text-white"
                 >
                   <ArrowDown size={15} />
@@ -4450,6 +4536,105 @@ export default function App() {
                     })
                   }
                 />
+
+                {(() => {
+                  const runningTasks: { id: string; name: string; input: string; isSubagent?: boolean; subagentRole?: string }[] = [];
+                  if (activeSession.status === "running") {
+                    for (let mi = activeSession.messages.length - 1; mi >= 0; mi--) {
+                      const msg = activeSession.messages[mi];
+                      if (msg.role !== "assistant") break;
+                      const tools = msg.tools ?? [];
+                      for (let ti = 0; ti < tools.length; ti++) {
+                        const t = tools[ti];
+                        if (t.status === "running") {
+                          runningTasks.push({
+                            id: t.id || `${mi}-${ti}`,
+                            name: t.name,
+                            input: t.input,
+                            isSubagent: t.isSubagent,
+                            subagentRole: t.subagentRole,
+                          });
+                        }
+                      }
+                      break;
+                    }
+                  }
+                  if (runningTasks.length === 0) return null;
+                  const firstTask = runningTasks[0];
+                  const summarizeTask = (t: { name: string; input: string; subagentRole?: string }) => {
+                    if (t.subagentRole) return t.subagentRole;
+                    try {
+                      const obj = JSON.parse(t.input);
+                      for (const k of ["command", "CommandLine", "toolSummary", "description", "Path", "path", "file_path"]) {
+                        if (typeof obj?.[k] === "string" && obj[k].trim()) return obj[k].trim();
+                      }
+                    } catch {
+                      /* ignore */
+                    }
+                    return t.name;
+                  };
+                  const stopActive = () => {
+                    invoke("stop_session", { sessionId: activeSession.id }).catch(() => {});
+                    notify("Stopping active tasks…");
+                  };
+                  return (
+                    <div className="mb-2 overflow-hidden rounded-xl border border-accent-500/35 bg-zinc-900/90 text-[11.5px] shadow-lg">
+                      {tasksExpanded && (
+                        <div className="max-h-44 divide-y divide-zinc-800/60 overflow-y-auto border-b border-zinc-800/80 text-[11px]">
+                          {runningTasks.map((t) => (
+                            <div key={t.id} className="flex items-center gap-2 px-3 py-1.5">
+                              <Loader2 size={11} className="shrink-0 animate-spin text-accent-400" />
+                              <span className="shrink-0 font-mono text-[10.5px] font-medium text-zinc-200">
+                                {t.isSubagent ? "Subagent" : t.name.split(/\s+/)[0]}
+                              </span>
+                              <span className="min-w-0 flex-1 truncate font-mono text-[10.5px] text-zinc-400">
+                                {summarizeTask(t)}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={stopActive}
+                                className="shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium text-rose-300 transition hover:bg-rose-500/20"
+                                aria-label="Terminate running task"
+                              >
+                                Stop
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                      <div className="flex items-center justify-between gap-2 px-3 py-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setTasksExpanded((v) => !v)}
+                          className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                        >
+                          <Loader2 size={12} className="shrink-0 animate-spin text-accent-400" />
+                          <span className="shrink-0 font-medium text-zinc-200">Running</span>
+                          <span className="shrink-0 rounded bg-accent-500/15 px-1.5 py-0.5 font-mono text-[9.5px] text-accent-300">
+                            {runningTasks.length}
+                          </span>
+                          <span className="min-w-0 truncate font-mono text-[10.5px] text-zinc-400">
+                            · {summarizeTask(firstTask)}
+                          </span>
+                          <ChevronRight
+                            size={12}
+                            className={`shrink-0 text-zinc-500 transition-transform ${
+                              tasksExpanded ? "-rotate-90" : "rotate-90"
+                            }`}
+                          />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={stopActive}
+                          className="shrink-0 rounded-md border border-rose-500/40 bg-rose-500/10 px-2 py-0.5 text-[10px] font-semibold text-rose-300 transition hover:bg-rose-500/25"
+                          aria-label="Terminate all running tasks"
+                        >
+                          Terminate
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })()}
 
                 {(() => {
                   let latestSteps: { title: string; status: string }[] | null = null;
@@ -4583,9 +4768,13 @@ export default function App() {
                     statMap.set(st.path.replace(/\\/g, "/").replace(/^\.\//, "").toLowerCase(), st);
                   }
                   const toolSet = new Set(toolEdited.map((t) => toRel(t).toLowerCase()));
-                  // Composer strip is strictly scoped to files touched in THIS session
-                  // (Inspector Files tab handles repo-wide git tracking separately).
-                  const merged = Array.from(new Set(toolEdited.map(toRel))).filter(Boolean);
+                  // In git repos, only show files that are currently uncommitted (committed/pushed
+                  // files clear out automatically). In non-git folders, keep session tool edits.
+                  const isGitRepo = Boolean(activeSession.branch);
+                  const sessionRels = Array.from(new Set(toolEdited.map(toRel))).filter(Boolean);
+                  const merged = isGitRepo
+                    ? sessionRels.filter((rel) => statMap.has(rel.toLowerCase()))
+                    : sessionRels;
                   const key = `${activeSession.id}::${merged.join("|")}`;
                   if (merged.length === 0 || dismissedChangesKey === key) return null;
 

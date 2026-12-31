@@ -731,6 +731,17 @@ impl AcpPool {
                             let _ = tx.send(Err(message.clone()));
                         } else {
                             let lower = message.to_lowercase();
+                            // Non-fatal background-task idle notices from `agy acp` should not turn
+                            // a completed response into a red error box or abort the turn.
+                            if lower.contains("root agent idle; waiting for")
+                                || lower.contains("waiting for background task")
+                            {
+                                let _ = app_out.emit(
+                                    "handoff-event",
+                                    AgentStreamEvent::simple(&sid, "status", &message),
+                                );
+                                continue;
+                            }
                             let kind = if lower.contains("rate limit")
                                 || lower.contains("quota")
                                 || lower.contains("429")

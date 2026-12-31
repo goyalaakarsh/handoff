@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Clipboard, Copy, Scissors, CheckSquare, Plus, Search, Settings, RotateCw } from "lucide-react";
+import { Clipboard, Copy, Image as ImageIcon, Scissors, CheckSquare, Plus, Search, Settings, RotateCw } from "lucide-react";
 import { copyText } from "../clipboard";
 import { getCurrentZoom } from "../zoom";
 
@@ -9,6 +9,7 @@ interface MenuState {
   isEditable: boolean;
   hasSelection: boolean;
   selectedText: string;
+  imageSrc: string | null;
   targetEl: HTMLElement | null;
 }
 
@@ -53,6 +54,11 @@ export const GlobalContextMenu: React.FC<Props> = ({
           ? target.value.slice(target.selectionStart ?? 0, target.selectionEnd ?? 0)
           : "";
       const selectedText = inputSel || sel;
+      const imgEl =
+        target instanceof HTMLImageElement
+          ? target
+          : (target?.closest("img") as HTMLImageElement | null);
+      const imageSrc = imgEl?.currentSrc || imgEl?.src || null;
 
       setMenu({
         x,
@@ -60,6 +66,7 @@ export const GlobalContextMenu: React.FC<Props> = ({
         isEditable,
         hasSelection: selectedText.length > 0,
         selectedText,
+        imageSrc,
         targetEl: target,
       });
     };
@@ -106,6 +113,7 @@ export const GlobalContextMenu: React.FC<Props> = ({
         else el.value = next;
         el.dispatchEvent(new Event("input", { bubbles: true }));
         el.setSelectionRange(start + txt.length, start + txt.length);
+        window.dispatchEvent(new CustomEvent("handoff-clipboard-paste", { detail: txt }));
       }
     } catch {
       /* ignore */
@@ -147,6 +155,37 @@ export const GlobalContextMenu: React.FC<Props> = ({
       const sel = window.getSelection();
       sel?.removeAllRanges();
       sel?.addRange(range);
+    }
+  };
+
+  const doCopyImage = async () => {
+    const src = menu.imageSrc;
+    setMenu(null);
+    if (!src) return;
+    try {
+      const img = new Image();
+      img.crossOrigin = "anonymous";
+      await new Promise<void>((resolve, reject) => {
+        img.onload = () => resolve();
+        img.onerror = () => reject(new Error("Image load failed"));
+        img.src = src;
+      });
+      const canvas = document.createElement("canvas");
+      canvas.width = img.naturalWidth || img.width;
+      canvas.height = img.naturalHeight || img.height;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) throw new Error("Canvas unavailable");
+      ctx.drawImage(img, 0, 0);
+      const blob = await new Promise<Blob | null>((resolve) =>
+        canvas.toBlob(resolve, "image/png")
+      );
+      if (blob && typeof ClipboardItem !== "undefined" && navigator.clipboard?.write) {
+        await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
+        return;
+      }
+      copyText(src);
+    } catch {
+      copyText(src);
     }
   };
 
@@ -196,6 +235,18 @@ export const GlobalContextMenu: React.FC<Props> = ({
         </>
       ) : (
         <>
+          {menu.imageSrc && (
+            <>
+              <button
+                type="button"
+                onClick={doCopyImage}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-zinc-200 hover:bg-zinc-800"
+              >
+                <ImageIcon size={12} className="text-zinc-400" /> Copy Image
+              </button>
+              <div className="my-1 border-t border-zinc-800" />
+            </>
+          )}
           {menu.hasSelection && (
             <>
               <button
