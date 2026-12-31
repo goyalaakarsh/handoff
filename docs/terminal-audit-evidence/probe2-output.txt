@@ -1,0 +1,10 @@
+LINE: [?9001h[?1004h[?25l[2J[m[HPS C:\Users\Aakarsh Goyal>[1C]0;C:\WINDOWS\System32\WindowsPowerShell\v1.0\powershell.exe[?25h[?25l[93mc[?25h[m[?25l[93mchcp[37m; [Console][?25h[m[?25l[91m[1;26H> [93mchcp[37m; [Console]::[97mOutputEncoding[37m.[97mWebName[37m; [92m$u [90m= [37m[string]([char][97m0x65E5 [90m+ [37m[char][97m0x672C [90m+ [37m[char]::[97mConvertFromUtf32[37m([97m0x1F680[37m)); [92m$s [90m= -join [37m([char[]]([97m90[90m,[97m90[90m,[97m69[90m,[97m78[90m,[97m68[37m)); [93mWrite-Output [37m([36m"PAYLOAD:" [90m+ [92m$u [90m+ [36m":" [90m+[?25h[?25l[m[1;26H> [93mchcp[37m; [Console]::[97mOutputEncoding[37m.[97mWebName[37m; [92m$u [90m= [37m[string]([char][97m0x65E5 [90m+ [37m[char][97m0x672C [90m+ [37m[char]::[97mConvertFromUtf32[37m([97m0x1F680[37m)); [92m$s [90m= -join [37m([char[]]([97m90[90m,[97m90[90m,[97m69[90m,[97m78[90m,[97m68[37m)); [93mWrite-Output [37m([36m"PAYLOAD:" [90m+ [92m$u [90m+ [36m":" [90m+ [92m$s[37m)
+LINE: [?25h[mActive code page: 437
+LINE: IBM437
+LINE: PAYLOAD:µùÑµ£¼≡ƒÜÇ:ZZEND[?25l
+PAYLOAD BYTES: [50, 41, 59, 4c, 4f, 41, 44, 3a, e6, 97, a5, e6, 9c, ac, f0, 9f, 9a, 80, 3a, 5a, 5a, 45, 4e, 44]
+PAYLOAD LOSSY: PAYLOAD:µùÑµ£¼≡ƒÜÇ:ZZEND
+UTF-8 CJK: true  UTF-8 emoji: true  GBK CJK: false
+try_wait after exit: Some(exit code 0)
+reader done while master held: false
+reader done after master drop: true

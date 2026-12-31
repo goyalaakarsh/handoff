@@ -2109,6 +2109,33 @@ export default function App() {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      // Explicit terminal-focus scope: prevent global app shortcuts (Ctrl+1..9,
+      // Ctrl+Shift+T, Ctrl+W, Ctrl+,, Ctrl+Shift+B, etc.) from hijacking focus
+      // while typing in xterm or interacting with terminal chrome.
+      const activeEl = document.activeElement as HTMLElement | null;
+      const inTerminal = Boolean(
+        activeEl?.closest?.('[data-terminal-root="true"]') ||
+          (e.target as HTMLElement | null)?.closest?.('[data-terminal-root="true"]')
+      );
+      if (inTerminal) {
+        const isToggleTerm = (e.ctrlKey || e.metaKey) && e.key === "`";
+        if (isToggleTerm) {
+          e.preventDefault();
+          setTerminalOpen((v) => !v);
+          return;
+        }
+        if (e.ctrlKey && e.altKey && e.key.toLowerCase() === "t") {
+          e.preventDefault();
+          const targetCwd = activeSession?.cwd ?? cfg.workspaces[0] ?? "E:\\Projects";
+          invoke("open_target", { target: targetCwd, kind: "terminal" }).catch((err) =>
+            notify(String(err))
+          );
+          return;
+        }
+        // Let terminal handle all other chords (copy/paste/search/tabs/signals)
+        return;
+      }
+
       if (e.key === "Escape") {
         // Yield to higher-priority modals/popovers so they close one layer at a time
         if (editingFile || manageModelsOpen || paletteOpen) {
@@ -5809,14 +5836,14 @@ export default function App() {
         </main>
 
       {/* Toggleable Embedded PTY Terminal Drawer (Ctrl+`) */}
-      {terminalOpen && activeSession && (
+      {terminalOpen && (
         <Suspense fallback={null}>
           <TerminalPanel
-            cwd={activeSession.cwd}
+            cwd={activeSession?.cwd ?? cfg.workspaces[0] ?? "E:\\Projects"}
             fontFamily={appPrefs.codeFont}
             pendingCommand={pendingTermCmd}
             onPendingConsumed={() => setPendingTermCmd(null)}
-            onOpenFile={(path) => openWorkspaceFile(path)}
+            onOpenFile={(path, line) => openWorkspaceFile(path, line)}
             maxAllowedHeight={layoutBudget.maxTerminalH}
             onClose={() => setTerminalOpen(false)}
           />

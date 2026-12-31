@@ -19,7 +19,7 @@ use agents::{
 use byok::{ByokMessage, ByokProvider};
 use diagnostics::ProviderDiagnosticReport;
 use extensions::{ExtensionsSnapshot, McpPingResult};
-use pty::PtyManager;
+use pty::{PtyManager, PtySpawnResult, ShellProfile};
 use serde_json::Value;
 use std::sync::atomic::Ordering;
 use store::{ParrotImportResult, PromptPreset, SavedLink, SearchHit};
@@ -229,6 +229,22 @@ async fn diagnose_all_providers() -> Vec<ProviderDiagnosticReport> {
 }
 
 #[tauri::command]
+async fn pty_list_shells() -> Vec<ShellProfile> {
+    tauri::async_runtime::spawn_blocking(pty::detect_shells)
+        .await
+        .unwrap_or_default()
+}
+
+#[tauri::command]
+fn pty_path_exists(path: String) -> bool {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    std::path::Path::new(trimmed).exists()
+}
+
+#[tauri::command]
 async fn pty_spawn(
     app: AppHandle,
     pty: State<'_, PtyManager>,
@@ -236,10 +252,18 @@ async fn pty_spawn(
     cols: u16,
     rows: u16,
     initial_cmd: Option<String>,
-) -> Result<String, String> {
+    shell_id: Option<String>,
+) -> Result<PtySpawnResult, String> {
     let mgr = pty.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        mgr.spawn(app, &cwd, cols, rows, initial_cmd.as_deref())
+        mgr.spawn(
+            app,
+            &cwd,
+            cols,
+            rows,
+            initial_cmd.as_deref(),
+            shell_id.as_deref(),
+        )
     })
     .await
     .map_err(|e| e.to_string())?
@@ -1112,6 +1136,8 @@ pub fn run() {
             respond_question,
             diagnose_provider,
             diagnose_all_providers,
+            pty_list_shells,
+            pty_path_exists,
             pty_spawn,
             pty_write,
             pty_resize,

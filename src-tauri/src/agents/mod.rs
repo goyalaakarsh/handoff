@@ -1557,14 +1557,29 @@ pub fn open_target(target: &str, kind: &str) -> Result<(), String> {
             Ok(())
         }
         "terminal" => {
-            silent_cmd("powershell")
-                .args([
-                    "-NoExit",
-                    "-Command",
-                    &format!("Set-Location '{}'", target.replace('\'', "''")),
-                ])
-                .spawn()
-                .map_err(|e| e.to_string())?;
+            let shell = crate::pty::resolve_shell_profile(None);
+            let escaped = target.replace('\'', "''");
+            if shell.id == "pwsh" || shell.id == "powershell" {
+                silent_cmd(&shell.program)
+                    .args([
+                        "-NoLogo",
+                        "-NoExit",
+                        "-Command",
+                        &format!("Set-Location -LiteralPath '{escaped}'"),
+                    ])
+                    .spawn()
+                    .map_err(|e| e.to_string())?;
+            } else if shell.id == "cmd" {
+                silent_cmd(&shell.program)
+                    .args(["/K", &format!("cd /d \"{target}\"")])
+                    .spawn()
+                    .map_err(|e| e.to_string())?;
+            } else {
+                silent_cmd(&shell.program)
+                    .current_dir(target)
+                    .spawn()
+                    .map_err(|e| e.to_string())?;
+            }
             Ok(())
         }
         "browser" | "default" => {

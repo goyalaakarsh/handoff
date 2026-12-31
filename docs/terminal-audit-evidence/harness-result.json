@@ -1,0 +1,178 @@
+{
+  "startedAt": "2026-12-31T12:42:44.907Z",
+  "mainSpawn": {
+    "spawned": 1,
+    "first": {
+      "id": "pty-test-1",
+      "cwd": "E:\\Projects\\handoff",
+      "cols": 100,
+      "rows": 14,
+      "initialCmd": null,
+      "t": 1913.5
+    },
+    "xtermMounted": true,
+    "initialResizeCalls": 2,
+    "ok": true
+  },
+  "dataRender": {
+    "text": "Handoff terminal audit harnessline 1: hello from mock PTY✔ green OK  ✖ red  日本語 🚀 ┌─┐PROMPT>",
+    "hasMarker": true
+  },
+  "paste": {
+    "writeCount": 2,
+    "payloads": [
+      "\"CLIPBOARD_RAW_MARKER_77\\n\"",
+      "\"NATIVE_PASTE_MARKER_88\\r\""
+    ],
+    "rawCustomWrite": true,
+    "bracketedXtermWrite": true,
+    "verdict": "BUG: Ctrl+V pastes TWICE (raw custom write + bracketed xterm paste); multi-line input runs twice"
+  },
+  "exitBadge": {
+    "tabText": "Shell 1exit",
+    "badgeShown": true,
+    "verdict": "OK: exit badge renders from event"
+  },
+  "resize": {
+    "colsBefore": 147,
+    "recentResizes": [
+      {
+        "tabId": "pty-test-1",
+        "cols": 147,
+        "rows": 10,
+        "t": 1990.300000000745
+      },
+      {
+        "tabId": "pty-test-1",
+        "cols": 147,
+        "rows": 10,
+        "t": 2000
+      },
+      {
+        "tabId": "pty-test-1",
+        "cols": 115,
+        "rows": 10,
+        "t": 3063.4000000003725
+      }
+    ],
+    "verdict": "OK: refit -> 115 cols"
+  },
+  "keyboard": {
+    "results": [
+      {
+        "combo": "Ctrl+W (terminal: delete word / app: close chat tab)",
+        "target": "textarea",
+        "xtermDefaultPrevented": true,
+        "reachedWindowAppHandler": false,
+        "bytesSentToPty": [
+          "\"\\u0017\""
+        ],
+        "routing": "TERMINAL (xterm)"
+      },
+      {
+        "combo": "Ctrl+K (terminal: kill-line / app: command palette)",
+        "target": "textarea",
+        "xtermDefaultPrevented": true,
+        "reachedWindowAppHandler": false,
+        "bytesSentToPty": [
+          "\"\\u000b\""
+        ],
+        "routing": "TERMINAL (xterm)"
+      },
+      {
+        "combo": "Ctrl+F (terminal: search missing / app: find in chat)",
+        "target": "textarea",
+        "xtermDefaultPrevented": true,
+        "reachedWindowAppHandler": false,
+        "bytesSentToPty": [
+          "\"\\u0006\""
+        ],
+        "routing": "TERMINAL (xterm)"
+      },
+      {
+        "combo": "Ctrl+` (app: toggle terminal)",
+        "target": "textarea",
+        "xtermDefaultPrevented": false,
+        "reachedWindowAppHandler": true,
+        "bytesSentToPty": [],
+        "routing": "APP HANDLER"
+      },
+      {
+        "combo": "Ctrl+, (app: settings)",
+        "target": "textarea",
+        "xtermDefaultPrevented": false,
+        "reachedWindowAppHandler": true,
+        "bytesSentToPty": [],
+        "routing": "APP HANDLER"
+      },
+      {
+        "combo": "Ctrl+1 (app: switch chat tab)",
+        "target": "textarea",
+        "xtermDefaultPrevented": false,
+        "reachedWindowAppHandler": true,
+        "bytesSentToPty": [],
+        "routing": "APP HANDLER"
+      },
+      {
+        "combo": "Ctrl+Shift+T (app: restore closed chat)",
+        "target": "textarea",
+        "xtermDefaultPrevented": false,
+        "reachedWindowAppHandler": true,
+        "bytesSentToPty": [],
+        "routing": "APP HANDLER"
+      },
+      {
+        "combo": "Ctrl+Shift+B (app: toggle sidebar)",
+        "target": "textarea",
+        "xtermDefaultPrevented": false,
+        "reachedWindowAppHandler": true,
+        "bytesSentToPty": [],
+        "routing": "APP HANDLER"
+      },
+      {
+        "combo": "Ctrl+C with no selection (should send ETX)",
+        "target": "textarea",
+        "xtermDefaultPrevented": true,
+        "reachedWindowAppHandler": false,
+        "bytesSentToPty": [
+          "\"\\u0003\""
+        ],
+        "routing": "TERMINAL (xterm)"
+      },
+      {
+        "combo": "Ctrl+W while focus on New-Tab button",
+        "target": "newtab",
+        "xtermDefaultPrevented": false,
+        "reachedWindowAppHandler": true,
+        "bytesSentToPty": [],
+        "routing": "APP HANDLER"
+      }
+    ]
+  },
+  "coldSpawn": {
+    "spawnCount": 2,
+    "initialCommands": [
+      null,
+      "echo COLD_START"
+    ],
+    "verdict": "BUG: expected 1 shell, got 2 (empty auto-tab + command tab race)"
+  },
+  "leak": {
+    "listenersBefore": {
+      "d": 1,
+      "e": 1
+    },
+    "listenersAfter": {
+      "d": 2,
+      "e": 2
+    },
+    "leakedListeners": 2,
+    "spawnedShells": 1,
+    "shellsKilledOnUnmount": 0,
+    "leakedSpawnIds": [
+      "pty-test-4"
+    ],
+    "verdict": "BUG: leaked 2 event listener(s) and 1 PTY shell(s) on rapid close"
+  },
+  "done": true
+}

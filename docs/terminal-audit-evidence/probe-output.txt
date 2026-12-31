@@ -1,0 +1,29 @@
+=== HANDOFF PTY LAYER PROBE (portable-pty 0.8.1, Windows ConPTY) ===
+
+[T1] initial_cmd written immediately at spawn ... MARKER SEEN (1437 ms)
+    preview: [?9001h[?1004h[?25l[2J[m[HPS C:\Users\Aakarsh Goyal\AppData\Local\Temp>[1C]0;C:\WINDOWS\System32\WindowsPowerShell\v1.0\powershell.exe[?25h[?25l[93me[?25h[m[93mecho [37mPROBE_INIT_16264\r\n
+
+
+[T2] type exit; does reader reach EOF while master still held? ... NO EOF (reader blocked)  <-- handoff-pty-exit never fires on natural exit; exit badge dead
+
+[T3] per-read String::from_utf8_lossy corruption on split multibyte:
+    naive lossy-per-chunk: worst replacement chars = 4 (e.g. "µùÑµ£¼Φ¬₧∩┐╜∩┐╜∩┐╜∩┐╜ΓöîΓöÇΓöÉ caf├⌐")
+    pending-tail decoder: bad splits = 0/27 (0 = correct)
+
+[T4] tab close -> child.kill() (TerminateProcess on powershell only):
+    grandchild ping.exe PID=23404 spawned; alive before kill: true
+    after child.kill()+drop master: grandchild alive = true  <-- ORPHANED PROCESS (tree not killed)
+SUCCESS: The process with PID 24872 (child process of PID 23404) has been terminated.
+SUCCESS: The process with PID 23404 (child process of PID 27328) has been terminated.
+
+[T5] 20k-line output throughput ... 
+    bytes=195425 (190.8 KB), reader chunks=19386 (max 177 B), drain ~40.1s
+    => in app, each chunk = 1 Tauri event + 1 xterm.write; ~19386 IPC events for one command
+
+[T6] raw bytes for CJK/emoji output through ConPTY:
+    raw payload bytes: [22, 20, 1b, 5b, 39, 30, 6d, 2b, 20, 1b, 5b, 33, 37, 6d, 5b, 63, 68, 61, 72, 5d, 1b, 5b, 39, 37, 6d, 30, 78, 36, 35, 45, 35, 20, 1b, 5b, 39, 30, 6d, 2b, 20, 1b, 5b, 33, 37, 6d, 5b, 63, 68, 61, 72, 5d, 1b, 5b, 39, 37, 6d, 30, 78, 36, 37, 32, 43, 20, 1b, 5b, 39, 30, 6d, 2b, 20, 1b, 5b, 33, 37, 6d, 5b, 63, 68, 61, 72, 5d, 3a, 3a, 1b, 5b, 39, 37, 6d, 43, 6f, 6e, 76, 65, 72, 74, 46, 72, 6f, 6d, 55, 74, 66, 33, 32, 1b, 5b, 33, 37, 6d, 28, 1b, 5b, 39, 37, 6d, 30, 78, 31, 46, 36, 38, 30, 1b, 5b, 33, 37, 6d, 29, 20, 1b, 5b, 39, 30, 6d, 2b, 20, 1b, 5b, 33, 36, 6d, 22]
+    valid UTF-8 decode: Some("\" \u{1b}[90m+ \u{1b}[37m[char]\u{1b}[97m0x65E5 \u{1b}[90m+ \u{1b}[37m[char]\u{1b}[97m0x672C \u{1b}[90m+ \u{1b}[37m[char]::\u{1b}[97mConvertFromUtf32\u{1b}[37m(\u{1b}[97m0x1F680\u{1b}[37m) \u{1b}[90m+ \u{1b}[36m\"")
+    lossy decode: "\" \u{1b}[90m+ \u{1b}[37m[char]\u{1b}[97m0x65E5 \u{1b}[90m+ \u{1b}[37m[char]\u{1b}[97m0x672C \u{1b}[90m+ \u{1b}[37m[char]::\u{1b}[97mConvertFromUtf32\u{1b}[37m(\u{1b}[97m0x1F680\u{1b}[37m) \u{1b}[90m+ \u{1b}[36m\""
+    UTF-8 CJK seq present: false ; UTF-8 emoji seq present: false
+
+=== PROBE COMPLETE ===
